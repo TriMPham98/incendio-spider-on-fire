@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { palmToSurface } from './handPoses.js';
+import { HANG_LINE } from './poses.js';
 
 // ===========================================================================
 // Contact pass for the skinned characters. characterRig.js copies joint rotations from
@@ -39,9 +40,12 @@ function rotateWorld(b, delta) {
 
 const _A = new THREE.Vector3(), _B = new THREE.Vector3(), _C = new THREE.Vector3();
 const _dir = new THREE.Vector3(), _old = new THREE.Vector3(), _pole = new THREE.Vector3(), _nb = new THREE.Vector3();
+const _wgIn = new THREE.Vector3(), _wgTan = new THREE.Vector3(), _wgMid = new THREE.Vector3();
 
-/** Two-bone IK in world space. Keeps the current bend plane; `hint` settles it for a straight limb. */
-function solveLimb(limb, target, hint) {
+/** Two-bone IK in world space. Keeps the current bend plane; `hint` settles it for a straight limb.
+ *  Optional `wallGuard = { point, into, outDir, pad, minInto }` keeps the middle joint (knee/elbow)
+ *  at least `pad` metres outside the wall plane by rotating the bend pole outward along the IK circle. */
+function solveLimb(limb, target, hint, wallGuard = null) {
   const A = pos(limb.upper, _A), B = pos(limb.lower, _B), C = pos(limb.end, _C);
   const la = A.distanceTo(B), lb = B.distanceTo(C);
   _dir.copy(target).sub(A);
@@ -54,6 +58,22 @@ function solveLimb(limb, target, hint) {
   _pole.addScaledVector(_dir, -_pole.dot(_dir)).normalize();
   const x = (la * la - lb * lb + d * d) / (2 * d);
   const y = Math.sqrt(Math.max(0, la * la - x * x));
+  if (wallGuard && y > 1e-4) {
+    _wgMid.copy(A).addScaledVector(_dir, x);
+    const mDepth = _wgMid.sub(wallGuard.point).dot(wallGuard.into);
+    _wgIn.copy(wallGuard.into).addScaledVector(_dir, -wallGuard.into.dot(_dir));
+    const inLen = _wgIn.length();
+    if (inLen > 1e-4) {
+      _wgIn.divideScalar(inLen);
+      const aMax = clamp((-wallGuard.pad - mDepth) / (y * inLen), wallGuard.minInto ?? -0.1, 1);
+      if (_pole.dot(_wgIn) > aMax) {
+        _wgTan.crossVectors(_dir, _wgIn).normalize();
+        if (_wgTan.dot(wallGuard.outDir) < 0) _wgTan.negate();
+        const tAmt = Math.sqrt(Math.max(0, 1 - aMax * aMax));
+        _pole.copy(_wgIn).multiplyScalar(aMax).addScaledVector(_wgTan, tAmt);
+      }
+    }
+  }
   _nb.copy(A).addScaledVector(_dir, x).addScaledVector(_pole, y);
   _old.copy(B).sub(A).normalize();
   rotateWorld(limb.upper, _dq.setFromUnitVectors(_old, _pole.copy(_nb).sub(A).normalize()));
@@ -101,6 +121,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       const joint = leg.toeBone.getWorldPosition(new THREE.Vector3());
       const tip = leg.end.localToWorld(leg.toe.clone());
       leg.droop = (tip.y - joint.y) / tip.distanceTo(joint); // slope from the joint to the tip at rest
+      const ankle = leg.end.getWorldPosition(new THREE.Vector3());
+      leg.ball = [joint.z - ankle.z, ankle.y - floor]; // from the ankle: ahead, down
       const ball = joint.setY(floor + 0.005);
       leg.roll = [leg.sole[0], leg.end.worldToLocal(ball)];
     }
@@ -151,8 +173,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const hand = hands[i];
     arm.hand = hand;
     const reach = arm.lower.getWorldPosition(new THREE.Vector3()).distanceTo(arm.end.getWorldPosition(v));
+    arm.len = reach + arm.upper.getWorldPosition(new THREE.Vector3()).distanceTo(arm.lower.getWorldPosition(t));
     arm.palmLen = reach * 0.32; // wrist to the middle of the palm
     arm.tipLen = reach * 0.62;
+    const knuckle = hand.joints.find((j) => j.finger >= 1 && j.i === 0) ?? hand.joints.find((j) => j.finger === 0);
+    arm.knuckle = knuckle ? knuckle.bone.getWorldPosition(t).distanceTo(v) : reach * 0.4; // v: the wrist
     arm.probes = hand.joints.map((j) => j.bone);
     arm.lock = new THREE.Vector3();
     arm.planted = false;
@@ -164,10 +189,17 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   const fwd = new THREE.Vector3(), right = new THREE.Vector3(), back = new THREE.Vector3();
   const wallInto = new THREE.Vector3(), wallRight = new THREE.Vector3();
   const wallRightR = new THREE.Vector3(), wallUpR = new THREE.Vector3(), runDir = new THREE.Vector3();
+  const limbInto = new THREE.Vector3(), limbRight = new THREE.Vector3();
+  const limbRightR = new THREE.Vector3(), limbUpR = new THREE.Vector3();
+  const lipDir = new THREE.Vector3(), lipRight = new THREE.Vector3();
+  let lip = null; // the ledge under a perch: { dir: out over the drop, front, back: its faces along dir }
+  let wallCr = 1, wallSr = 0;
   const wallPlane = { point: new THREE.Vector3(), normal: new THREE.Vector3() };
   const yawQ = new THREE.Quaternion(), q = new THREE.Quaternion(), keep = new THREE.Quaternion();
   const footBasis = new THREE.Matrix4();
   const hint = new THREE.Vector3(), into = new THREE.Vector3(), push = new THREE.Vector3();
+  const wgOut = new THREE.Vector3();
+  const wallGuard = { point: null, into: null, outDir: wgOut, pad: 0, minInto: -0.1 };
 
   const soleLow = (leg) => {
     let y = Infinity;
@@ -190,14 +222,30 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     target.addScaledVector(t, w);
   }
 
+  // how far the ball of a level-turned foot is ahead of its ankle with the heel lifted by `heel`
+  const ballAhead = (leg, heel) => (leg.ball ? leg.ball[0] * Math.cos(heel) - leg.ball[1] * Math.sin(heel) : 0.1);
+
+  // a point on the ledge the hero perches on: `side` toward box side 1, `over` past the lip, `high` above it
+  function onLip(side, over, high, out) {
+    const edge = lip.front - rootPos.dot(lipDir);
+    return out.copy(rootPos).addScaledVector(lipDir, edge + over).addScaledVector(lipRight, side).addScaledVector(up, high);
+  }
+
   // Standing: each foot stays exactly where it is planted. One that ended up out of place
   // (a stop mid-stride, a turn on the spot) is picked up and stepped home, one at a time.
   function standFoot(i, c, dt, S, low) {
     const leg = legs[i], other = legs[1 - i];
     const side = i === 0 ? -1 : 1;
     const [width, stagger, toeR, toeL] = c.stance;
-    const homeYaw = Math.atan2(fwd.x, fwd.z) + side * (i === 0 ? toeR : toeL);
-    leg.home.copy(rootPos).addScaledVector(right, side * (width + 0.12 * c.crouch) * S).addScaledVector(fwd, (-side * (stagger + 0.12 * c.crouch) - 0.03) * S);
+    const perch = c.perch?.feet[i];
+    const homeYaw = (perch ? Math.atan2(lipDir.x, lipDir.z) : Math.atan2(fwd.x, fwd.z)) + side * (perch ? perch[2] : i === 0 ? toeR : toeL);
+    if (perch) {
+      // the ball of the foot goes on the lip; the ankle stands behind it, by less the higher the heel
+      onLip(side * perch[0] * S, perch[1] * S, 0, leg.home);
+      const back = ballAhead(leg, c.perch.heel[i]) * S;
+      leg.home.x -= Math.sin(homeYaw) * back; leg.home.z -= Math.cos(homeYaw) * back;
+    }
+    else leg.home.copy(rootPos).addScaledVector(right, side * (width + 0.12 * c.crouch) * S).addScaledVector(fwd, (-side * (stagger + 0.12 * c.crouch) - 0.03) * S);
     if (!leg.standing) {
       leg.standing = true;
       leg.step = -1;
@@ -241,6 +289,16 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
   }
 
+  // On a ledge the toes have no ground under them: they close down over the lip.
+  function hookToes(leg, slope, dt) {
+    if (!leg.toeBone) return;
+    _dir.copy(leg.tip).applyMatrix4(leg.toeBone.matrixWorld).sub(pos(leg.toeBone, _A)).normalize();
+    const pitch = Math.asin(clamp(-_dir.y, -1, 1));
+    leg.bend = (leg.bend ?? 0) + (clamp(pitch - slope, -0.8, 0.8) - (leg.bend ?? 0)) * (1 - Math.exp(-dt * 10));
+    _pole.set(-_dir.z, 0, _dir.x).normalize();
+    rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
+  }
+
   function feetOnGround(c, dt, S) {
     const floor = rootPos.y;
     let need = 0;
@@ -256,6 +314,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       if (w > 0) {
         _wq.multiplyQuaternions(yawQ, leg.flat);
         if (standing) _wq.slerp(_dq.setFromAxisAngle(up, leg.yaw).multiply(leg.flat), c.stand);
+        leg.heel = (leg.heel ?? 0) + ((c.perch ? c.perch.heel[i] + c.perchHeel : 0) - (leg.heel ?? 0)) * (1 - Math.exp(-dt * 9));
+        if (leg.heel > 0.01) { // up on the ball of the foot
+          const yaw = standing ? leg.yaw : Math.atan2(fwd.x, fwd.z);
+          _wq.premultiply(_dq.setFromAxisAngle(_pole.set(Math.cos(yaw), 0, -Math.sin(yaw)), leg.heel));
+        }
         q.slerp(_wq, w * (c.flat[i] ?? 1));
         setWorldQuat(leg.end, q);
       }
@@ -273,6 +336,10 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       if (standing) {
         target.x += (leg.lock.x - target.x) * c.stand;
         target.z += (leg.lock.z - target.z) * c.stand;
+        if (c.perch) { // the heel rises and sinks about the ball, which stays where it is
+          const slip = (ballAhead(leg, c.perch.heel[i]) - ballAhead(leg, leg.heel)) * S * c.stand;
+          target.x += Math.sin(leg.yaw) * slip; target.z += Math.cos(leg.yaw) * slip;
+        }
         target.y += lift;
       } else hold(leg, target, w > 0.05, w, 0.3 * S, up);
       leg.w = w;
@@ -283,21 +350,48 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       }
       leg.q = (leg.q ??= new THREE.Quaternion()).copy(q);
     }
+    // a hand that holds the lip draws the body down until the arm reaches
+    for (let i = 0; i < 2; i++) {
+      const h = c.hands[i];
+      if (h.kind !== 'lip') continue;
+      const wrist = lipHold(i, h, S, _C), shoulder = pos(arms[i].upper, _A);
+      const flat = Math.hypot(wrist.x - shoulder.x, wrist.z - shoulder.z), L = arms[i].len * S * 0.985;
+      need = Math.max(need, (shoulder.y - wrist.y - Math.sqrt(Math.max(0, L * L - flat * flat))) * h.w);
+    }
     need = Math.min(need, 0.14 * S);
     drop += (need - drop) * (1 - Math.exp(-dt * 25));
     if (drop > 1e-4) hipRoot.lower(drop / S);
     for (const leg of legs) {
       // knees over the toes, opening wide in a deep crouch
-      hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + 6 * c.crouch));
+      hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + (c.perch ? 14 : 6) * c.crouch));
       solveLimb(leg, leg.target, hint);
       setWorldQuat(leg.end, leg.q);
-      bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
+      if (c.perch && leg.step < 0) hookToes(leg, c.perch.toes, dt);
+      else bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
+    }
+  }
+
+  // Per-limb surface basis (falls back to shared wall basis on flat walls; conforms each
+  // palm/foot flush to its own face when straddling a 90° building corner).
+  function setLimbWallBasis(limb) {
+    if (limb?.normal && limb.normal.lengthSq() > 0.5) {
+      limbInto.copy(limb.normal).negate();
+      limbRight.set(limbInto.z, 0, -limbInto.x);
+      if (limbRight.lengthSq() > 1e-4) limbRight.normalize();
+      else limbRight.copy(wallRight);
+      limbRightR.copy(limbRight).multiplyScalar(wallCr).addScaledVector(up, wallSr);
+      limbUpR.copy(up).multiplyScalar(wallCr).addScaledVector(limbRight, -wallSr);
+    } else {
+      limbInto.copy(wallInto);
+      limbRight.copy(wallRight);
+      limbRightR.copy(wallRightR);
+      limbUpR.copy(wallUpR);
     }
   }
 
   // t = what moves a palm or toe at `from` onto its hold, or `off` metres in front of it
-  function onWall(from, limb, off) {
-    t.copy(limb.point).addScaledVector(wallInto, -off).sub(from);
+  function onWall(from, limb, off, surfInto = wallInto) {
+    t.copy(limb.point).addScaledVector(surfInto, -off).sub(from);
   }
 
   // Dorsiflex the toe bone flush against a vertical/side wall plane so toes bend cleanly on the ball of the foot.
@@ -328,32 +422,39 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       const leg = legs[i];
       pos(leg.end, _C); quat(leg.end, keep);
       const out = i === 0 ? -1 : 1, limb = rig.gait.limbs[2 + i], w = c.w * limb.grip;
+      setLimbWallBasis(limb);
       const lift = c.footLift[i];
       const r = clamp(limb.reach, -1, 1);
       // Sleek ball-of-foot / tiptoe contact: heels lifted ~60-70° off the wall (never flat-footed),
       // toe box folds flat against the facade via bendToesWall.
       const toePoint = 0.44 + 0.30 * (c.pointToe ?? 0);
-      _B.copy(wallInto).multiplyScalar(0.86 - 0.10 * r - 0.24 * lift)
-        .addScaledVector(wallUpR, 0.40 + 0.14 * r - toePoint * lift)
-        .addScaledVector(wallRightR, 0.14 * out)
+      _B.copy(limbInto).multiplyScalar(0.86 - 0.10 * r - 0.24 * lift)
+        .addScaledVector(limbUpR, 0.40 + 0.14 * r - toePoint * lift)
+        .addScaledVector(limbRightR, 0.14 * out)
         .normalize();
-      _A.copy(wallUpR).multiplyScalar(0.84).addScaledVector(wallInto, -0.52);
+      _A.copy(limbUpR).multiplyScalar(0.84).addScaledVector(limbInto, -0.52);
       _A.addScaledVector(_B, -_A.dot(_B)).normalize();
       q.setFromRotationMatrix(footBasis.makeBasis(v.crossVectors(_A, _B), _A, _B)).multiply(leg.flat);
       setWorldQuat(leg.end, keep.slerp(q, w));
       const target = leg.target ??= new THREE.Vector3();
       v.copy(leg.roll ? leg.roll[1] : leg.toe).applyMatrix4(leg.end.matrixWorld);
-      onWall(v, limb, (0.015 + 0.10 * lift) * S);
+      onWall(v, limb, (0.015 + 0.10 * lift) * S, limbInto);
       target.copy(_C).addScaledVector(t, w);
-      // Natural forward-and-slightly-out knee clearance for close-chest elongated wall crawl
-      hint.copy(wallInto).multiplyScalar(1.15)
-        .addScaledVector(wallUpR, 1.15)
-        .addScaledVector(wallRightR, out * (c.kneeOut ?? 0.70));
-      solveLimb(leg, target, hint);
+      // Sleek prowling knee clearance: anatomically forward, angled cleanly outward beside the ribs
+      // so knees glide along the facade without clipping into the glass when the chest hugs close.
+      hint.copy(limbInto).multiplyScalar(0.45)
+        .addScaledVector(limbUpR, 0.95)
+        .addScaledVector(limbRightR, out * (c.kneeOut ?? 0.92));
+      wallGuard.point = limb.point;
+      wallGuard.into = limbInto;
+      wgOut.copy(limbRightR).multiplyScalar(out);
+      wallGuard.pad = 0.095 * S;
+      wallGuard.minInto = -0.10;
+      solveLimb(leg, target, hint, w > 0.1 ? wallGuard : null);
       setWorldQuat(leg.end, keep);
       if (w > 0.1) {
         const pushOff = (0.55 + 0.45 * clamp(-r, 0, 1)) * (1 - lift);
-        bendToesWall(leg, limb.point, wallInto, pushOff * w, dt, S);
+        bendToesWall(leg, limb.point, limbInto, pushOff * w, dt, S);
       }
     }
   }
@@ -408,6 +509,89 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     }
   }
 
+  // a point `height` up the upright body, on the web line running in front of it
+  const onLine = (x, height, out) => out.set(x, height, HANG_LINE).applyMatrix4(g.matrixWorld);
+
+  // upside down: the feet that grip the line close on it, knees out to the sides
+  function feetOnLine(c) {
+    for (let i = 0; i < 2; i++) {
+      const leg = legs[i], height = c.hang.feet[i], out = i === 0 ? -1 : 1;
+      if (height === null || c.hangW <= 0) continue;
+      quat(leg.end, keep);
+      const target = leg.target ??= new THREE.Vector3();
+      target.lerpVectors(pos(leg.end, _C), onLine(out * 0.05, height, v), c.hangW);
+      hint.copy(right).multiplyScalar(out * 2);
+      solveLimb(leg, target, hint);
+      setWorldQuat(leg.end, keep);
+    }
+  }
+
+  function handOnLine(arm, i, h) {
+    const out = i === 0 ? -1 : 1;
+    quat(arm.end, keep);
+    const wrist = arm.target ??= new THREE.Vector3();
+    wrist.lerpVectors(pos(arm.end, _C), onLine(out * 0.07, h.at, v), h.w);
+    hint.copy(right).multiplyScalar(out);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
+  // Palm heel on the stone, knuckles on the lip, fingers down the face of the wall: leaves the
+  // hand's heading in v, the way the palm faces in `into` and where the wrist goes in `out`.
+  function lipHold(i, h, S, out) {
+    const side = i === 0 ? -1 : 1, slope = 0.32;
+    v.copy(lipDir).addScaledVector(lipRight, side * 0.12).normalize();
+    into.copy(up).multiplyScalar(-Math.cos(slope)).addScaledVector(v, -Math.sin(slope));
+    v.multiplyScalar(Math.cos(slope)).addScaledVector(up, -Math.sin(slope));
+    return onLip(side * h.at * S, 0.012 * S, HAND_PAD * S, out).addScaledVector(v, -arms[i].knuckle * S);
+  }
+
+  // The hand stays put while the body sways and leans over it.
+  function handOnLip(arm, i, h, S) {
+    const out = i === 0 ? -1 : 1;
+    quat(arm.end, keep);
+    lipHold(i, h, S, t);
+    palmToSurface(arm.hand, into, v, q);
+    keep.slerp(q, h.w);
+    const wrist = arm.target ??= new THREE.Vector3();
+    wrist.lerpVectors(pos(arm.end, _C), t, h.w);
+    hint.copy(lipDir).multiplyScalar(-0.6).addScaledVector(lipRight, out * 0.9);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
+  // the arm hangs down in front, its fingertips resting on the stone
+  function handTrailing(arm, i, h, S) {
+    const out = i === 0 ? -1 : 1;
+    quat(arm.end, keep);
+    v.copy(up).negate().addScaledVector(lipDir, 0.45).normalize(); // fingers down and a little forward
+    into.copy(lipDir).negate().addScaledVector(lipRight, -out * 0.3).normalize();
+    palmToSurface(arm.hand, into, v, q);
+    keep.slerp(q, h.w);
+    const wrist = arm.target ??= new THREE.Vector3();
+    onLip(out * h.at[0] * S, h.at[1] * S, 0.01 * S, t).addScaledVector(v, -arm.tipLen * 0.95 * S);
+    wrist.lerpVectors(pos(arm.end, _C), t, h.w);
+    hint.copy(lipDir).multiplyScalar(-0.5).addScaledVector(lipRight, out * 0.7);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
+  // forearm laid over a knee, the hand hanging off the far side of it
+  function handOnKnee(arm, i, h, S) {
+    quat(arm.end, keep);
+    into.copy(fwd).multiplyScalar(-0.9).addScaledVector(up, -0.4).normalize();
+    v.copy(fwd).multiplyScalar(0.5).addScaledVector(up, -0.85);
+    palmToSurface(arm.hand, into, v, q);
+    keep.slerp(q, h.w);
+    const wrist = arm.target ??= new THREE.Vector3();
+    v.copy(pos(legs[h.at].lower, _A)).addScaledVector(up, 0.06 * S).addScaledVector(fwd, 0.19 * S)
+      .addScaledVector(right, (i === 0 ? 1 : -1) * 0.03 * S);
+    wrist.lerpVectors(pos(arm.end, _C), v, h.w);
+    hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 0.8);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
   function refreshVolumes(S) {
     for (const o of vols) {
       quat(o.bone, q);
@@ -447,16 +631,17 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const out = i === 0 ? -1 : 1;
     pos(arm.end, _C); quat(arm.end, keep);
     const wrist = arm.target ??= new THREE.Vector3();
+    const wallLimb = h.kind === 'wall' ? rig.gait.limbs[i] : null;
+    if (wallLimb) setLimbWallBasis(wallLimb);
     if (h.kind === 'ground' || h.kind === 'ledge') into.copy(up).negate();
     else if (h.kind === 'side') into.copy(right).multiplyScalar(out);
     else {
       // On wall: palm flat when planted, wrist peels slightly fingers-trailing while swinging
-      into.copy(wallInto);
-      if (h.lift > 0.01) into.addScaledVector(wallUpR, -0.36 * h.lift).normalize();
+      into.copy(limbInto);
+      if (h.lift > 0.01) into.addScaledVector(limbUpR, -0.36 * h.lift).normalize();
     }
     if (h.kind === 'wall') {
-      const limb = rig.gait.limbs[i];
-      v.copy(wallUpR).addScaledVector(wallRightR, out * 0.22 + 0.14 * (limb.reachX ?? 0));
+      v.copy(limbUpR).addScaledVector(limbRightR, out * 0.22 + 0.14 * (wallLimb.reachX ?? 0));
     } else if (h.kind === 'ledge') {
       v.copy(wallInto).addScaledVector(wallRight, out * 0.22);
     } else {
@@ -474,7 +659,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
       wrist.lerp(v, h.w);
     } else if (h.kind === 'wall') {
-      onWall(v.copy(wrist).add(palm), rig.gait.limbs[i], 0.095 * h.lift * S);
+      onWall(v.copy(wrist).add(palm), wallLimb, 0.095 * h.lift * S, limbInto);
       wrist.addScaledVector(t, h.w);
     } else if (h.kind === 'ledge') {
       if (rig.gait.active) {
@@ -491,14 +676,21 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       wrist.addScaledVector(into, gap * h.w);
     }
     if (h.kind === 'wall') {
-      // Sleek down-and-back elbow line with natural clearance off the wall
-      hint.copy(wallInto).multiplyScalar(-1.65).addScaledVector(wallUpR, -1.35).addScaledVector(wallRightR, out * 0.58);
+      // Prowling down-and-back elbow line keeping forearms clear of the facade when chest hugs close
+      hint.copy(limbInto).multiplyScalar(-1.85).addScaledVector(limbUpR, -1.25).addScaledVector(limbRightR, out * 0.72);
+      wallGuard.point = wallLimb.point;
+      wallGuard.into = limbInto;
+      wgOut.copy(limbRightR).multiplyScalar(out);
+      wallGuard.pad = 0.065 * S;
+      wallGuard.minInto = -1;
+      solveLimb(arm, wrist, hint, h.w > 0.1 ? wallGuard : null);
     } else if (h.kind === 'ledge') {
       hint.copy(wallInto).multiplyScalar(-1.4).addScaledVector(wallRight, out * 0.85).addScaledVector(up, 0.4);
+      solveLimb(arm, wrist, hint);
     } else {
       hint.copy(back).addScaledVector(right, out * 1.2);
+      solveLimb(arm, wrist, hint);
     }
-    solveLimb(arm, wrist, hint);
     setWorldQuat(arm.end, keep);
   }
 
@@ -528,6 +720,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   return {
     floor: 0, // world height under the feet
     scale: 1, // world scale of the rig
+    ledge: null, // the ledge being perched on (ledge.js), so cloth hangs over its edges
     wall: null, // { point, normal } when clinging/running on a wall, so cloth stays outside it
     update(dt) {
       const c = rig.contact;
@@ -552,8 +745,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
         wallRight.copy(right);
       }
       const cr = Math.cos(g.rotation.z), sr = Math.sin(g.rotation.z);
+      wallCr = cr; wallSr = sr;
       wallRightR.copy(wallRight).multiplyScalar(cr).addScaledVector(up, sr);
       wallUpR.copy(up).multiplyScalar(cr).addScaledVector(wallRight, -sr);
+
+      lip = this.ledge = c.lip;
+      if (lip) { lipDir.copy(lip.dir); lipRight.set(lipDir.z, 0, -lipDir.x); }
 
       const upright = Math.cos(g.rotation.x) * Math.cos(g.rotation.z) > 0.75;
       this.wall = null;
@@ -575,12 +772,17 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
             wallPlane.point.copy(rootPos).addScaledVector(wallInto, (WALL - 0.03) * S);
           }
           this.wall = wallPlane;
-        } else legs[0].planted = legs[1].planted = false;
+        } if (c.mode === 'hang') feetOnLine(c);
+        else legs[0].planted = legs[1].planted = false;
       }
       refreshVolumes(S);
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
-        if (h.kind && h.w > 0.01) handOnSurface(arms[i], i, h, S);
+        if (h.kind === 'line') handOnLine(arms[i], i, h);
+        else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
+        else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
+        else if (h.kind === 'knee') handOnKnee(arms[i], i, h, S);
+        else if (h.kind && h.w > 0.01) handOnSurface(arms[i], i, h, S);
         else {
           arms[i].planted = false;
           if (!h.aim) handOffBody(arms[i], S);

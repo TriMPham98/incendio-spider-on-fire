@@ -59,6 +59,7 @@ export const JUMP_PROFILES = {
     airTricks: ['miles_venom_leap', 'miles_venom_flip'],
     wallTricks: ['miles_wall_rebound', 'miles_wall_pop'],
     swingTricks: ['miles_cork', 'miles_side_flip'],
+    leapTrick: 'miles_leap',
   },
   gwen: {
     id: 'gwen',
@@ -84,6 +85,7 @@ export const JUMP_PROFILES = {
     airTricks: ['gwen_silk_vault', 'gwen_silk_layout'],
     wallTricks: ['gwen_wall_turn', 'gwen_wall_vault'],
     swingTricks: ['gwen_silk_layout', 'gwen_aerial_turn'],
+    leapTrick: 'gwen_leap',
   },
   noir: {
     id: 'noir',
@@ -109,6 +111,7 @@ export const JUMP_PROFILES = {
     airTricks: ['noir_shadow_vault', 'noir_grapple_rise'],
     wallTricks: ['noir_alley_ricochet', 'noir_wall_drop'],
     swingTricks: ['noir_gargoyle_flip', 'noir_shoulder_tuck'],
+    leapTrick: 'noir_leap',
   },
   peter: {
     id: 'peter',
@@ -134,6 +137,7 @@ export const JUMP_PROFILES = {
     airTricks: ['peter_web_zip', 'peter_web_gainer'],
     wallTricks: ['peter_wall_spring', 'peter_wall_backflip'],
     swingTricks: ['peter_twist_flip', 'peter_backflip'],
+    leapTrick: 'peter_leap',
   },
   incendio: {
     id: 'incendio',
@@ -159,6 +163,7 @@ export const JUMP_PROFILES = {
     airTricks: ['incendio_solar_boost', 'incendio_ember_backflip'],
     wallTricks: ['incendio_wall_kick', 'incendio_wall_twist'],
     swingTricks: ['incendio_flare_flip', 'incendio_barrel'],
+    leapTrick: 'incendio_leap',
   },
 };
 
@@ -703,6 +708,71 @@ export const JUMP_TRICKS = {
       { t: 0.0, bodyRoll: 0.32, lArm: 0.42, rArm: -1.48, lArmZ: -0.64, rArmZ: 0.66, lFore: -0.92, rFore: -0.44, lLeg: 0.50, rLeg: -1.15, lKnee: 0.28, rKnee: 1.55, lean: -0.12 },
       { t: 0.48, bodyRoll: -0.16, lArm: -1.42, rArm: -0.85, lArmZ: -0.78, rArmZ: 0.78, lFore: -0.42, rFore: -0.58, lLeg: -1.18, rLeg: 0.28, lKnee: 1.58, rKnee: 0.48, lean: 0.14 },
       { t: 1.0, bodyRoll: 0, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.36, lean: 0.10 },
+    ],
+  },
+
+  // -------------------------------------------------------------------------
+  // LEDGE LEAPS: off a perch, over the top, head first down the building, then a
+  // half somersault to open out. jump.js only plays these over a long drop.
+  // -------------------------------------------------------------------------
+  miles_leap: {
+    id: 'miles_leap', char: 'miles', kind: 'leap',
+    label: 'Leap of Faith', duration: 1.7, w: 13, z: 0.7,
+    vfx: 'none',
+    keys: [
+      { t: 0.0, flipPitch: 0, lArm: 0.9, rArm: 0.7, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.3, rFore: -0.3, lLeg: -0.9, rLeg: 0.3, lKnee: 1.3, rKnee: 0.3, lean: 0.3, bob: -0.12 },
+      // arms thrown open, then simply letting go: loose limbs, upside down
+      { t: 0.3, flipPitch: 1.1, lArm: -1.3, rArm: -1.1, lArmZ: -1.35, rArmZ: 1.3, lFore: -0.35, rFore: -0.25, lLeg: 0.3, rLeg: 0.5, lLegZ: -0.12, rLegZ: 0.14, lKnee: 0.35, rKnee: 0.6, lFoot: 0.5, rFoot: 0.5, lean: -0.2, headX: -0.3 },
+      { t: 0.72, flipPitch: 2.75, lArm: -1.9, rArm: -1.5, lArmZ: -1.15, rArmZ: 1.45, lFore: -0.5, rFore: -0.35, lLeg: -0.35, rLeg: 0.25, lLegZ: -0.16, rLegZ: 0.2, lKnee: 0.95, rKnee: 0.45, lFoot: 0.45, rFoot: 0.5, lean: -0.15, twist: 0.2, headX: -0.25 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.75, rArm: -0.85, lArmZ: -0.6, rArmZ: 0.75, lFore: -0.45, rFore: -0.65, lLeg: -0.95, rLeg: 0.38, lKnee: 1.35, rKnee: 0.35, lFoot: 0.35, rFoot: 0.3, lean: 0.15 },
+    ],
+  },
+  gwen_leap: {
+    id: 'gwen_leap', char: 'gwen', kind: 'leap',
+    label: 'Swan Dive', duration: 1.7, w: 14, z: 0.78,
+    vfx: 'none',
+    keys: [
+      { t: 0.0, flipPitch: 0, lArm: 0.5, rArm: 0.5, lArmZ: -0.5, rArmZ: 0.5, lFore: -0.2, rFore: -0.2, lLeg: -0.5, rLeg: 0.4, lKnee: 0.9, rKnee: 0.1, lFoot: 0.8, rFoot: 0.8, bob: -0.1 },
+      // a true swan: arched back, arms as wings, one long line to the toes
+      { t: 0.32, flipPitch: 1.35, lArm: -1.2, rArm: -1.2, lArmZ: -1.55, rArmZ: 1.55, lFore: -0.12, rFore: -0.12, lLeg: 0.32, rLeg: 0.36, lKnee: 0.05, rKnee: 0.05, lFoot: 0.95, rFoot: 0.95, lHand: -0.2, rHand: -0.2, lean: -0.38, headX: -0.35 },
+      { t: 0.74, flipPitch: 2.6, lArm: -2.95, rArm: -2.95, lArmZ: -0.25, rArmZ: 0.25, lFore: -0.1, rFore: -0.1, lLeg: 0.12, rLeg: 0.12, lKnee: 0.03, rKnee: 0.03, lFoot: 0.98, rFoot: 0.98, lean: -0.12 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.65, rArm: -1.45, lArmZ: -0.95, rArmZ: 0.95, lFore: -0.25, rFore: -0.25, lLeg: -0.5, rLeg: 0.6, lKnee: 0.5, rKnee: 0.2, lFoot: 0.75, rFoot: 0.8, lean: -0.05 },
+    ],
+  },
+  noir_leap: {
+    id: 'noir_leap', char: 'noir', kind: 'leap',
+    label: 'Into The Dark', duration: 1.7, w: 11, z: 0.85,
+    vfx: 'none',
+    keys: [
+      // barely a jump: he tips forward off the edge, arms out, and lets the coat open
+      { t: 0.0, flipPitch: 0, lArm: -0.2, rArm: -0.2, lArmZ: -0.3, rArmZ: 0.3, lFore: -0.5, rFore: -0.5, lLeg: -0.4, rLeg: -0.2, lKnee: 0.8, rKnee: 0.6, lean: 0.3, bob: -0.1, headX: 0.2 },
+      { t: 0.36, flipPitch: 1.4, lArm: -0.5, rArm: -0.5, lArmZ: -1.5, rArmZ: 1.5, lFore: -0.15, rFore: -0.15, lLeg: 0.1, rLeg: 0.12, lLegZ: -0.06, rLegZ: 0.06, lKnee: 0.15, rKnee: 0.2, lFoot: 0.4, rFoot: 0.4, lean: 0, headX: -0.15 },
+      { t: 0.76, flipPitch: 2.5, lArm: 0.35, rArm: 0.35, lArmZ: -0.75, rArmZ: 0.75, lFore: -0.2, rFore: -0.2, lLeg: 0.05, rLeg: -0.35, lKnee: 0.25, rKnee: 0.95, lFoot: 0.4, rFoot: 0.3, lean: 0.1 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.05, rArm: -0.55, lArmZ: -0.5, rArmZ: 0.6, lFore: -0.95, rFore: -0.85, lLeg: -0.95, rLeg: -0.15, lKnee: 1.35, rKnee: 0.65, lFoot: 0.1, rFoot: 0.15, lean: 0.28 },
+    ],
+  },
+  peter_leap: {
+    id: 'peter_leap', char: 'peter', kind: 'leap',
+    label: 'Off The Deep End', duration: 1.7, w: 15, z: 0.72,
+    vfx: 'none',
+    keys: [
+      { t: 0.0, flipPitch: 0, lArm: 0.9, rArm: 0.9, lArmZ: -0.35, rArmZ: 0.35, lFore: -0.4, rFore: -0.4, lLeg: -1.1, rLeg: -0.8, lKnee: 1.7, rKnee: 1.4, lLegZ: -0.3, rLegZ: 0.3, lean: 0.4, bob: -0.2 },
+      // frog-legged comic-cover spring, arms wide
+      { t: 0.28, flipPitch: 1.0, lArm: -1.9, rArm: -1.4, lArmZ: -1.1, rArmZ: 1.35, lFore: -0.3, rFore: -0.4, lLeg: -0.9, rLeg: -0.5, lLegZ: -0.65, rLegZ: 0.65, lKnee: 1.6, rKnee: 1.3, lFoot: 0.4, rFoot: 0.4, lean: -0.1, headX: -0.3 },
+      // arms pinned back, straight down
+      { t: 0.7, flipPitch: 2.55, lArm: 0.55, rArm: 0.55, lArmZ: -0.45, rArmZ: 0.45, lFore: -0.1, rFore: -0.1, lLeg: 0.15, rLeg: -0.55, lKnee: 0.15, rKnee: 1.25, lFoot: 0.7, rFoot: 0.6, lean: -0.1, headX: -0.35 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.6, rArm: -0.55, lArmZ: -0.5, rArmZ: 0.75, lFore: -0.35, rFore: -0.85, lLeg: -1.25, rLeg: 0.42, lKnee: 1.75, rKnee: 0.42, lFoot: 0.45, rFoot: 0.45, lean: 0.24 },
+    ],
+  },
+  incendio_leap: {
+    id: 'incendio_leap', char: 'incendio', kind: 'leap',
+    label: 'Meteor Dive', duration: 1.7, w: 14, z: 0.76,
+    vfx: 'none',
+    keys: [
+      { t: 0.0, flipPitch: 0, lArm: 0.8, rArm: 0.8, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.3, rFore: -0.3, lLeg: -0.8, rLeg: 0.3, lKnee: 1.3, rKnee: 0.3, lean: 0.3, bob: -0.12 },
+      { t: 0.32, flipPitch: 1.3, lArm: -1.2, rArm: -1.2, lArmZ: -1.4, rArmZ: 1.4, lFore: -0.2, rFore: -0.2, lLeg: 0.25, rLeg: 0.3, lKnee: 0.15, rKnee: 0.15, lFoot: 0.7, rFoot: 0.7, lean: -0.25, headX: -0.3 },
+      { t: 0.74, flipPitch: 2.55, lArm: 0.6, rArm: 0.6, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.1, rFore: -0.1, lLeg: 0.1, rLeg: 0.15, lKnee: 0.1, rKnee: 0.2, lFoot: 0.8, rFoot: 0.8, lean: -0.1, headX: -0.3 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.9, rArm: -1.3, lArmZ: -0.4, rArmZ: 0.5, lFore: -0.3, rFore: -0.4, lLeg: -0.7, rLeg: 0.35, lKnee: 1.0, rKnee: 0.2, lFoot: 0.45, rFoot: 0.35, lean: 0.1 },
     ],
   },
 };

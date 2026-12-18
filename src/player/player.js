@@ -4,6 +4,7 @@ import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
 import { buildHero, animate, lerpAngle, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
+import { LEDGE_EDGE } from './poses.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
@@ -31,8 +32,12 @@ const CLIMB_GRIP = 11; // 1/s: how quickly the hands get the body moving or stop
 const EPS = 0.001;
 const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
 const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb steps out around
+const SIDE_CLEAR_MAX = 1.4; // deepest sideways protrusion (billboard/trim) to shimmy out around; deeper walls wrap an inner corner
 const CLEAR_SPEED = 6; // m/s sideways shimmy while stepping out around a protrusion
 const REACH = 1.2; // how far past a protrusion the climb reaches back for the wall behind it
+const WRAP_MIN_DEPTH = 0.80; // min depth of an adjacent wall face to wrap around an outer building corner
+const WRAP_EXIT = 0.22; // m onto the new face past an outer corner edge
+const INNER_GLIDE = 0.36; // m along the new face out of an inner corner
 
 // contact response: momentum is redirected or scrubbed off, never deleted
 const HARD_HIT = 14; // m/s into a wall that forces a braced cling
@@ -49,6 +54,14 @@ const ACCEL_WALK = 22, ACCEL_SPRINT = 26, BRAKE = 38; // m/s^2 on foot (athletic
 const OVERSPEED = 12.6; // m/s above which traction blends smoothly into a high-speed carve/skid
 const ROLL_IMPACT = 14, ROLL_SPEED = 9; // m/s down / forward that turn a landing into a roll
 const HARD_LAND = 22; // m/s down that costs a recovery when there is no forward speed
+
+// perching on a ledge
+const PERCH_DROP = 5; // m of clear air below the edge that makes a ledge worth perching on
+const PERCH_REACH = 0.9; // m from the edge at which an idle hero steps up to it
+const PERCH_INSET = LEDGE_EDGE; // m the body centre stays inside the edge (the middle of a parapet)
+const PERCH_LIP = 1.7; // tallest parapet the hero springs onto from the roof behind it
+const PERCH_WAIT = 0.5, PERCH_WAIT_BEHIND = 2.5; // s standing still first, facing the edge or away from it
+const LEAP_DROP = 26; // m of clear air the ledge dive needs to play out
 
 const CAM_DIST = 4.5; // third-person, over the right shoulder
 const CAM_MIN_DIST = 0.9;
@@ -99,13 +112,22 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let wallContact = false;
   let ceilBox = null; // box the head bumped during the last moveBody
   let sideBox = null; // box hit sideways while climbing during the last moveBody
+  const sideN = new THREE.Vector3(); // normal of sideBox hit during the last moveBody
   const climbN = new THREE.Vector3(); // wall normal at the start of this climb step
   let clearLeft = 0; // metres still to shimmy outward along wallN around a protrusion
+  let wrapT = -1, wrapDur = 0.25, wrapKind = 0; // active 90° corner wrap: 1 = outer convex, -1 = inner concave
+  let wrapU = 0, wrapUArc = 0.72, wrapTheta0 = 0, wrapR0 = RADIUS + EPS;
+  let wrapSpeed = CLIMB_SPEED, wrapVy = 0, wrapTurn = 0, wrapAngleDone = 0;
+  let wrapGlide = INNER_GLIDE, wrapCam = false, wrapCooldown = 0;
+  let wrapBox = null;
+  const wrapOldN = new THREE.Vector3(), wrapNewN = new THREE.Vector3();
+  const wrapPivot = new THREE.Vector3();
+  const _wrapFace = new THREE.Vector3(), _wrapT = new THREE.Vector3();
   let noClimbTimer = 0;
   let noWallRunTimer = 0; // anti-bounce cooldown after a wall-run hits an un-clearable blocker
   let wallRunClear = 0; // metres to step outward around an overhead lip/cornice while sprinting up
   let contactSpeed = 0; // hardest horizontal hit this frame, along the wall normal
-  let wallRun = false, wallRunT = 0;
+  let wallRun = false, wallRunT = 0, wallRunSprinted = false;
   let absorbT = 0; // s left bracing against a wall after a hard hit
   let absorbDur = 1;
   const absorbVel = new THREE.Vector3();
@@ -115,6 +137,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let tumbleT = -1;
   let recoverT = 0, recoverDur = 1;
   let sliding = false;
+  let perching = false, perchGap = 0, perchCam = 0; // perchGap: m left to the spot on the edge
+  let perchLatch = false; // movement keys still held from running onto the ledge do not step off it
+  let stillT = 0, ledgeT = 0;
+  const perchDir = new THREE.Vector3(); // out over the drop
   let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
   let facing = 0;
   let time = 0;
@@ -138,7 +164,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let speedSmooth = 0, speedBlur = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
   let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
-  let seenAttach = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
+  let seenAttach = 0, seenLatch = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
   const baseFov = camera.fov;
 
   const keys = {};
@@ -182,6 +208,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const onBlur = () => { clearInputs(); };
   const onMouseMove = (e) => {
     if (!inputEnabled || document.pointerLockElement !== domElement) return;
+    wrapCam = false;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
     yaw -= e.movementX * step;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
@@ -220,7 +247,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     get facing() { return facing; },
     respawn,
     get climbing() { return climbing; },
-    stopClimb() { climbing = false; absorbT = 0; },
+    stopClimb() { exitCornerWrap(); climbing = false; absorbT = 0; },
     meetWall,
     vaultOnto,
     moveBody,
@@ -264,14 +291,45 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   abilities.register(combat);
 
   // --------------------------------------------------------------- helpers
+  function exitCornerWrap() {
+    if (wrapT < 0) return;
+    if (wrapKind > 0) {
+      // Push pos strictly outside the corner AABB along whichever face is closer (<= 0.12 m)
+      const R = RADIUS + EPS;
+      const u = wrapDur > 0 ? Math.min(1, wrapT / wrapDur) : 1;
+      const a = wrapUArc > 1e-4 ? Math.min(1, u / wrapUArc) : 1;
+      const theta = wrapTheta0 + (Math.PI * 0.5 - wrapTheta0) * a;
+      if (theta < Math.PI * 0.25) {
+        if (Math.abs(wrapOldN.z) > 0.5) pos.z = wrapPivot.z + wrapOldN.z * R;
+        else pos.x = wrapPivot.x + wrapOldN.x * R;
+      } else {
+        if (Math.abs(wrapNewN.z) > 0.5) pos.z = wrapPivot.z + wrapNewN.z * R;
+        else pos.x = wrapPivot.x + wrapNewN.x * R;
+      }
+      if (blockedHere()) {
+        const cx = wrapPivot.x + (wrapOldN.x + wrapNewN.x) * R;
+        const cz = wrapPivot.z + (wrapOldN.z + wrapNewN.z) * R;
+        if (!blockedAt(cx, pos.y, cz)) { pos.x = cx; pos.z = cz; }
+      }
+    }
+    wrapT = -1;
+    wrapKind = 0;
+    wrapCam = false;
+    wrapBox = null;
+  }
+
   function cancelMoves() {
+    exitCornerWrap();
     wallRun = false;
+    wallRunSprinted = false;
     wallRunClear = 0;
     absorbT = 0;
     mantleT = -1;
     tumbleT = -1;
     recoverT = 0;
     sliding = false;
+    perching = false;
+    stillT = 0;
   }
 
   function respawn() {
@@ -425,8 +483,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         pos[axis] = b.max[axis] + RADIUS + EPS;
         wallN.set(axis === 'x' ? 1 : 0, 0, axis === 'z' ? 1 : 0);
       }
-      // climbing, but blocked along the wall rather than into it: the side of a sign
-      if ((climbing || wallRun) && Math.abs(axis === 'x' ? climbN.x : climbN.z) < 0.5) sideBox = b;
+      // climbing, but blocked along the wall rather than into it: the side of a sign or inner corner
+      if ((climbing || wallRun) && Math.abs(axis === 'x' ? climbN.x : climbN.z) < 0.5) {
+        sideBox = b;
+        sideN.copy(wallN);
+      }
       wallBox = b;
       wallContact = true;
       contactSpeed = Math.max(contactSpeed, Math.abs(vel[axis]));
@@ -697,6 +758,101 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return false;
   }
 
+  // ------------------------------------------------------------- ledges
+  const _ledge = new THREE.Vector3(), _down = new THREE.Vector3(0, -1, 0);
+
+  // Open air from `depth` below (x, z) up to the hero's feet?
+  function openBelow(x, z, depth) {
+    if (pos.y < depth) return false;
+    _ledge.set(x, pos.y + 0.1, z);
+    return !grid.raycast(_ledge, _down, depth + 0.1);
+  }
+
+  // Metres from the body centre to a roof edge along the axis (dx, dz) with the city below
+  // it, or null. Negative when the centre already hangs over.
+  function ledgeAhead(dx, dz) {
+    let edge = null;
+    for (let d = -0.35; d <= PERCH_REACH; d += 0.15) {
+      _ledge.set(pos.x + dx * d, pos.y + STEP_UP, pos.z + dz * d);
+      const hit = grid.raycast(_ledge, _down, STEP_UP + 0.1);
+      if (!hit) { if (edge === null) continue; break; } // a thin parapet starts part-way
+      const b = hit.box;
+      edge = dx > 0 ? b.max.x - pos.x : dx < 0 ? pos.x - b.min.x : dz > 0 ? b.max.z - pos.z : pos.z - b.min.z;
+    }
+    if (edge === null || edge > PERCH_REACH) return null;
+    for (const out of [0.4, 1.4]) if (!openBelow(pos.x + dx * (edge + out), pos.z + dz * (edge + out), PERCH_DROP)) return null;
+    _ledge.set(pos.x, pos.y + 0.9, pos.z);
+    _dir.set(dx, 0, dz);
+    return grid.raycast(_ledge, _dir, 4) ? null : edge; // nothing to see with a wall in the way
+  }
+
+  // Standing still near a drop: pick the edge the hero faces, or after a while any edge.
+  function findPerch(dt) {
+    stillT += dt;
+    if (stillT < PERCH_WAIT || (ledgeT -= dt) > 0) return;
+    ledgeT = 0.2;
+    let best = -Infinity;
+    for (let k = 0; k < 4; k++) {
+      const dx = k === 0 ? 1 : k === 1 ? -1 : 0, dz = k === 2 ? 1 : k === 3 ? -1 : 0;
+      const facingIt = Math.sin(facing) * dx + Math.cos(facing) * dz;
+      if (facingIt < 0.3 && stillT < PERCH_WAIT_BEHIND) continue;
+      const edge = ledgeAhead(dx, dz);
+      if (edge === null || facingIt - edge <= best) continue;
+      best = facingIt - edge;
+      perchGap = edge - PERCH_INSET;
+      perchDir.set(dx, 0, dz);
+    }
+    if (best === -Infinity) return;
+    perching = true;
+    perchLatch = false;
+  }
+
+  // Pushing into a parapet from the roof side: spring onto it instead of climbing over and off.
+  function perchOnLip() {
+    const b = wallBox, height = b.max.y - pos.y;
+    if (height > PERCH_LIP) return false;
+    const dx = -wallN.x, dz = -wallN.z;
+    const edge = dx > 0.5 ? b.max.x - pos.x : dx < -0.5 ? pos.x - b.min.x : dz > 0.5 ? b.max.z - pos.z : pos.z - b.min.z;
+    if (edge > RADIUS + 1) return false; // a step up, not a parapet
+    for (const out of [0.4, 1.4]) if (!openBelow(pos.x + dx * (edge + out), pos.z + dz * (edge + out), PERCH_DROP)) return false;
+    const ex = pos.x + dx * (edge - PERCH_INSET), ez = pos.z + dz * (edge - PERCH_INSET), top = b.max.y;
+    if (blockedAt(ex, top, ez)) return false;
+    startMantle(pos.x + dx * 0.15, top + 0.45, pos.z + dz * 0.15, ex, top, ez, 0, 0, 0.3, 1);
+    perching = true;
+    perchLatch = true;
+    perchGap = 0;
+    perchDir.set(dx, 0, dz);
+    audio.vault?.();
+    return true;
+  }
+
+  // Ease onto the edge and stay there. False once the hero should move off.
+  function updatePerch(dt, hasInput) {
+    if (!hasInput) perchLatch = false;
+    if ((hasInput && !perchLatch) || pointWanted) { perching = false; stillT = 0; return false; }
+    const edge = ledgeAhead(perchDir.x, perchDir.z);
+    if (edge === null) { perching = false; stillT = 0; return false; }
+    perchGap = edge - PERCH_INSET;
+    const v = Math.abs(perchGap) < 0.02 ? 0 : THREE.MathUtils.clamp(perchGap * 5, -0.45, 1.8);
+    vel.x = perchDir.x * v;
+    vel.z = perchDir.z * v;
+    sliding = false;
+    return true;
+  }
+
+  // Space on a perch: dive off it. False when the drop is too short or the hero wants to go back.
+  function leapOffLedge(hasInput) {
+    _ledge.copy(hasInput ? _move : perchDir);
+    const out = _ledge.dot(perchDir);
+    if (out < 0.3) return false;
+    const dx = _ledge.x, dz = _ledge.z;
+    for (const d of [2, 6, 11, 16]) if (!openBelow(pos.x + dx * d, pos.z + dz * d, LEAP_DROP)) return false;
+    jumpCtrl.doLedgeLeap(vel, dx, dz);
+    perching = false;
+    grounded = false;
+    return true;
+  }
+
   let look = null;
   const _look = new THREE.Vector3();
 
@@ -732,6 +888,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     climbing = false;
     wallRun = true;
     wallRunT = 0;
+    wallRunSprinted = vertical && (fromClimb || Boolean((keys.ShiftLeft || keys.ShiftRight) && keys.KeyW));
     if (vertical) {
       // Redirect forward sprint/swing momentum upward along the facade (or launch smoothly from a climb)
       const launch = fromClimb ? 7.5 : THREE.MathUtils.clamp(inward * 0.9, 9.5, 19);
@@ -762,7 +919,39 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   function endWallRun() {
     wallRun = false;
+    wallRunSprinted = false;
     noClimbTimer = 0.25;
+  }
+
+  // Smoothly catch the wall out of a vertical wall-sprint/run into wall-walk without dropping off
+  // or stopping dead: re-acquires the facade behind us if needed and carries damped upward speed.
+  function catchWallFromRun(carryUp = 5.5) {
+    let box = wallBox;
+    if (!box || box.max.y - pos.y <= STEP_UP) {
+      _dir.copy(climbN).negate();
+      for (let k = 0; k < 2 && !box; k++) {
+        _probe.set(pos.x, pos.y + (k === 0 ? 0.9 : 0.35), pos.z);
+        const hit = grid.raycast(_probe, _dir, RADIUS + REACH);
+        if (hit && hit.normal.dot(climbN) > 0.85 && hit.box.max.y - pos.y > STEP_UP) {
+          box = hit.box;
+          const pull = Math.max(0, hit.distance - RADIUS - EPS);
+          if (pull > 1e-4) moveBody(_dir.x * pull, 0, _dir.z * pull);
+        }
+      }
+    }
+    if (!box || box.max.y - pos.y <= STEP_UP) return false;
+    const keepVx = vel.x * 0.35, keepVz = vel.z * 0.35;
+    const keepVy = THREE.MathUtils.clamp(vel.y * 0.45, 0, carryUp);
+    cancelMoves();
+    wallBox = box;
+    wallN.copy(climbN);
+    climbing = true;
+    clearLeft = 0;
+    noWallRunTimer = 0.28;
+    updateClimbRoll();
+    vel.set(keepVx, keepVy, keepVz);
+    vel.addScaledVector(wallN, -vel.dot(wallN));
+    return true;
   }
 
   // Probe straight up across the body's wall-facing span to catch even thin architectural lips/cornices.
@@ -791,19 +980,24 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const wallSpeed = Math.hypot(hSpeed, vel.y);
     const vertRun = vel.y > Math.max(2, hSpeed * 1.15);
     const sprintUp = vertRun && sprint && Boolean(keys.KeyW);
-    if (sprintUp) wallRunT = Math.min(wallRunT, RUN_TIME * 0.5); // holding Shift+W sustains the vertical wall-sprint
-    // Releasing Shift on a vertical wall-sprint smoothly transitions back into wall-cling instead of dropping off
+    if (sprintUp) {
+      wallRunSprinted = true;
+      wallRunT = Math.min(wallRunT, RUN_TIME * 0.5); // holding Shift+W sustains the vertical wall-sprint
+    }
+    // Releasing Shift or W during a vertical wall-sprint catches straight into wall-walk (never drops off!)
+    if (wallRunSprinted && !sprintUp) {
+      if (catchWallFromRun(keys.KeyW ? 6.5 : 4.5)) return;
+    }
     if (vertRun && !sprintUp && (keys.KeyS || (keys.KeyW && vel.y <= 7.2))) {
-      noWallRunTimer = 0.25;
-      if (startCling(0)) return;
+      if (catchWallFromRun(5.5)) return;
     }
     if (wallSpeed < RUN_END || (!sprintUp && wallRunT > RUN_TIME && vel.y >= -1)) {
       noWallRunTimer = 0.45;
-      if ((keys.KeyW || (hasInput && _move.dot(climbN) < -0.35)) && startCling(0)) return;
+      if ((vertRun || wallRunSprinted || keys.KeyW || (hasInput && _move.dot(climbN) < -0.35)) && catchWallFromRun(4.0)) return;
       endWallRun();
       return;
     }
-    if (!sprintUp && hasInput && _move.dot(climbN) > 0.6) { // steer off the wall
+    if (!vertRun && !wallRunSprinted && !sprintUp && hasInput && _move.dot(climbN) > 0.6) { // steer off a horizontal wall-run
       vel.addScaledVector(climbN, 3);
       endWallRun();
       return;
@@ -943,6 +1137,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       wallN.copy(climbN);
       return;
     }
+    if ((vertRun || wallRunSprinted) && wallBox && pos.y >= wallBox.max.y - LIP - 0.5) {
+      if (mantleLip(Math.max(4, vel.y * 0.55), 0.22)) return;
+    }
     endWallRun();
   }
 
@@ -1075,6 +1272,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     time += dt;
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
+    wrapCooldown = Math.max(0, wrapCooldown - dt);
     impact = 0;
     contactSpeed = 0;
     const wasGrounded = grounded;
@@ -1101,7 +1299,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (mantling) swing.idle(ctx);
     const abilityActive = !mantling && abilities.update(ctx, dt);
     ctx.jumpPressed = false;
-    if (abilityActive) cancelMoves();
+    if (abilityActive) { cancelMoves(); stillT = 0; }
     // Do not fire an air-jump on the exact same Space press that just detached a swing
     if (wasSwinging && !swing.active && jump) jump = false;
 
@@ -1118,9 +1316,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
         updateClimb(dt, fz, rx, jump, hasInput, sprint);
       } else {
+        const leapt = jump && grounded && perching && leapOffLedge(hasInput);
+        if (jump) { perching = false; stillT = 0; }
         const jr = jumpCtrl.updateFree(dt, {
           pos, vel, grounded,
-          jumpPressed: jump,
+          jumpPressed: jump && !leapt,
           spaceHeld: !!keys.Space,
           moveDir: _move,
           hasInput,
@@ -1132,9 +1332,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
         const speed = sprint ? SPRINT : WALK;
         if (grounded) {
-          updateGroundVelocity(dt, hasInput, sprint);
+          if (!perching || !updatePerch(dt, hasInput)) {
+            updateGroundVelocity(dt, hasInput, sprint);
+            if (hasInput || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
+            else findPerch(dt);
+          }
         } else {
           sliding = false;
+          perching = false;
+          stillT = 0;
           if (hasInput) airSteer(vel, _move, jr.airControl, speed, dt);
           spread = spreadAmount(vel.y, !!keys.Space);
           diving = sprint && spread === 0;
@@ -1148,7 +1354,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           const into = hasInput ? -_move.dot(wallN) : 0; // 1 = steering straight at the wall
           const height = wallBox.max.y - pos.y;
           const hard = !grounded && contactSpeed > HARD_HIT;
-          if (isGlancing(contactSpeed)) {
+          if (into > 0.35 && perchOnLip()) {
+            // up on the parapet
+          } else if (isGlancing(contactSpeed)) {
             if (!grounded && into > -0.35) startWallRun(contactSpeed, false);
           } else if (into > 0.35 && height > LIP && (contactSpeed >= RUN_MIN || (sprint && keys.KeyW)) && contactSpeed <= HARD_HIT * 1.45) {
             if (!startWallRun(Math.max(contactSpeed, 10), true)) startCling(contactSpeed);
@@ -1196,8 +1404,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // events from the tether ability
     if (swing.attachCount !== seenAttach) {
       seenAttach = swing.attachCount;
-      shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.10);
-      fovKick = Math.max(fovKick, 6 + (swing.catchImpact || 0) * 3.5);
+      // Crisp wrist-shot kick on click; the heavy catch jolt lands when the web latches
+      shake = Math.max(shake, 0.022);
+      fovKick = Math.max(fovKick, 1.8);
+    }
+    if (swing.latchCount !== seenLatch) {
+      seenLatch = swing.latchCount;
+      shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.12);
+      fovKick = Math.max(fovKick, 5.5 + (swing.catchImpact || 0) * 3.8);
     }
     if (swing.zipping && swing.zipReleased) {
       if (!seenZipRelease) {
@@ -1235,11 +1449,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       else if (tumbleT >= 0) { moveId = MOVE.ROLL; moveU = tumbleT / ROLL_TIME; }
       else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
       else if (sliding) moveId = MOVE.SLIDE;
-    }
+      else if (perching && grounded && Math.abs(perchGap) < 0.25) moveId = MOVE.PERCH;
+    } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
     } else if (climbing || vertWallRun) {
-      facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * 14));
+      facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * (wrapT >= 0 ? 22 : 14)));
+    } else if (perching) {
+      facing = lerpAngle(facing, Math.atan2(perchDir.x, perchDir.z), 1 - Math.exp(-dt * 9));
     } else if (hSpeed > 0.5) {
       // in the air the heading turns slower when nearly still (top of an arc), so the
       // body does not snap round when horizontal velocity briefly reverses
@@ -1253,22 +1470,28 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     }
     rig.group.rotation.y = facing;
 
-    // body hangs from the hands: lean into the arc (head toward the anchor)
+    // body hangs from the hands: lean into the arc (head toward the anchor) once latched
+    const swingLatched = swinging && swing.latched;
     let airSteerX = 0, airSteerZ = 0;
-    if (!grounded && !climbing && !swinging && !wallRun && !combat.active && mantleT < 0 && hasInput) {
+    if (!grounded && !climbing && !swingLatched && !wallRun && !combat.active && mantleT < 0 && hasInput) {
       airSteerX = _move.x * Math.cos(facing) - _move.z * Math.sin(facing);
       airSteerZ = _move.x * Math.sin(facing) + _move.z * Math.cos(facing);
     }
     let groundDist = Infinity;
-    if (!grounded && !climbing && !swinging && !wallRun && !combat.active && mantleT < 0 && vel.y < -3) {
+    if (!grounded && !climbing && !swingLatched && !wallRun && !combat.active && mantleT < 0 && vel.y < -3) {
       groundDist = groundClearance(Math.min(26, Math.max(8, -vel.y * 0.42)));
     }
     let tiltTarget = 0;
-    if (swinging) {
-      const u = swing.ropeDir; // anchor -> hand
-      let fwdC = -(u.x * Math.sin(facing) + u.z * Math.cos(facing));
-      if (swing.zipping && u.y > 0) fwdC = Math.abs(fwdC); // zipping down: always head first, never on the back
-      tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
+    if (swingLatched) {
+      if (swing.zipReleased) {
+        // Free ballistic arc after web release: orient pitch to flight velocity instead of the detached anchor
+        tiltTarget = THREE.MathUtils.clamp(Math.atan2(hSpeed, vel.y) * 0.72, 0.18, 1.25);
+      } else {
+        const u = swing.ropeDir; // anchor -> hand
+        let fwdC = -(u.x * Math.sin(facing) + u.z * Math.cos(facing));
+        if (swing.zipping && u.y > 0) fwdC = Math.abs(fwdC); // zipping down: always head first, never on the back
+        tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
+      }
     } else if (wallRun) {
       tiltTarget = vertWallRun
         ? -1.16 // body perpendicular to facade, feet running right on the glass
@@ -1328,20 +1551,26 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
     const atkState = combat.getAttackState();
     const jumpState = jumpCtrl.getJumpState();
+    const wallYawNow = Math.atan2(-wallN.x, -wallN.z);
+    const wallWrapVal = climbing && wrapT >= 0 ? Math.sin(Math.PI * wrapU) * Math.sign(wrapTurn) : 0;
     animate(rig, dt, {
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
       climbRoll: climbing ? climbRoll : 0,
-      wallYaw: Math.atan2(-wallN.x, -wallN.z), grid,
+      wallYaw: wallYawNow, grid,
       wallClear: climbing && clearLeft > 0,
+      wallWrap: wallWrapVal,
+      wallWrapKind: climbing && wrapT >= 0 ? wrapKind : 0,
       wallSkidVel: climbing && absorbT > 0 ? absorbVel : null,
-      climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0, sprint, time,
+      climbSide: climbing ? vel.x * Math.cos(wallYawNow) - vel.z * Math.sin(wallYawNow) : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       swingHand: swing.hand,
       twoHanded: swing.twoHanded,
       swingAge: swing.age,
+      swingLatched: swing.latched,
+      swingLatchAge: swing.latchAge,
       zipLatched: swing.latched,
       zipLatchAge: swing.latchAge,
       zipReleased: swing.zipReleased,
@@ -1389,8 +1618,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     audioState.speed = speed3;
     audioState.vel = vel;
     audioState.grounded = grounded;
-    audioState.swinging = swinging;
-    audioState.zipping = swing.zipping && !swing.zipReleased;
+    audioState.swinging = swingLatched;
+    audioState.zipping = swing.zipping && swing.latched && !swing.zipReleased;
     audioState.tension = swing.tension;
     audioState.skim = swing.skimIntensity;
     audioState.steer = swing.steerInput;
@@ -1402,7 +1631,239 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     updateCamera(dt, speed3);
   }
 
+  function tryOuterCornerWrap(tx, tz, horizSpd, sprint) {
+    if (wrapCooldown > 0) return false;
+    const R = RADIUS + EPS;
+    // 1. Find exact old wall face plane just behind us along -T
+    _dir.copy(climbN).negate();
+    let oldHit = null;
+    for (let k = 0; k < 2 && !oldHit; k++) {
+      _probe.set(pos.x - tx * (RADIUS + 0.18), pos.y + (k === 0 ? 0.35 : 1.05), pos.z - tz * (RADIUS + 0.18));
+      const h = grid.raycast(_probe, _dir, RADIUS + 0.45);
+      if (h && h.normal.dot(climbN) > 0.9) oldHit = h;
+    }
+    if (!oldHit) return false;
+    _wrapFace.copy(oldHit.point);
+    const faceDist = (pos.x - _wrapFace.x) * climbN.x + (pos.z - _wrapFace.z) * climbN.z;
+    if (faceDist < 0.15 || faceDist > RADIUS + 0.45) return false;
+
+    // 2. Probe for perpendicular adjacent wall face around the corner (normal = +T) at near & far
+    //    depths and two body heights so we only wrap onto real climbable building walls.
+    _wrapT.set(tx, 0, tz);
+    _dir.set(-tx, 0, -tz);
+    const y0 = pos.y + 0.35;
+    const y1 = pos.y + 0.95;
+    const startAlongT = RADIUS + 0.30;
+    const maxRay = RADIUS + 0.95;
+    let sideHit = null;
+    let sidePlane = 0;
+    const axisIsX = Math.abs(tx) > 0.5;
+    for (let dIdx = 0; dIdx < 2; dIdx++) {
+      const depthBack = dIdx === 0 ? 0.20 : WRAP_MIN_DEPTH;
+      const bx = axisIsX ? pos.x + tx * startAlongT : _wrapFace.x - climbN.x * depthBack;
+      const bz = axisIsX ? _wrapFace.z - climbN.z * depthBack : pos.z + tz * startAlongT;
+      for (let hIdx = 0; hIdx < 2; hIdx++) {
+        _probe.set(bx, hIdx === 0 ? y0 : y1, bz);
+        const h = grid.raycast(_probe, _dir, maxRay);
+        if (!h || h.normal.dot(_wrapT) < 0.9) return false;
+        const plane = axisIsX ? h.point.x : h.point.z;
+        if (!sideHit) {
+          sideHit = h;
+          sidePlane = plane;
+        } else if (Math.abs(plane - sidePlane) > 0.08) {
+          return false;
+        }
+      }
+    }
+    if (!sideHit || sideHit.box.max.y - pos.y <= STEP_UP) return false;
+
+    // 3. Exact 3D corner edge pivot
+    const pivotX = axisIsX ? sidePlane : _wrapFace.x;
+    const pivotZ = axisIsX ? _wrapFace.z : sidePlane;
+    const alongT = (pos.x - pivotX) * tx + (pos.z - pivotZ) * tz;
+    if (alongT < -0.15 || alongT > RADIUS + 0.45) return false;
+
+    // 4. Verify destination on new face + outer corner airspace are clear and backed by real wall
+    const endX = pivotX + tx * R - climbN.x * WRAP_EXIT;
+    const endZ = pivotZ + tz * R - climbN.z * WRAP_EXIT;
+    const midX = pivotX + (tx + climbN.x) * R;
+    const midZ = pivotZ + (tz + climbN.z) * R;
+    if (blockedAt(endX, pos.y, endZ) || blockedAt(midX, pos.y, midZ)) return false;
+
+    _probe.set(endX, y0, endZ);
+    _dir.set(-tx, 0, -tz);
+    const endCheck = grid.raycast(_probe, _dir, RADIUS + 0.15);
+    if (!endCheck || endCheck.normal.dot(_wrapT) < 0.9) return false;
+
+    // 5. Commit smooth arc-length-parameterized outer corner wrap
+    wrapOldN.copy(climbN);
+    wrapNewN.set(tx, 0, tz);
+    wrapPivot.set(pivotX, pos.y, pivotZ);
+    wrapBox = endCheck.box;
+    const dn = Math.max(0.05, (pos.x - pivotX) * wrapOldN.x + (pos.z - pivotZ) * wrapOldN.z);
+    const dt0 = Math.max(0, alongT);
+    wrapTheta0 = Math.min(Math.PI * 0.42, Math.atan2(dt0, dn));
+    wrapR0 = Math.hypot(dt0, dn);
+    const arcLen = (Math.PI * 0.5 - wrapTheta0) * R;
+    const totalLen = arcLen + WRAP_EXIT;
+    wrapUArc = arcLen / totalLen;
+    const baseSpd = sprint ? CLIMB_FAST : CLIMB_SPEED;
+    wrapSpeed = THREE.MathUtils.clamp(Math.max(horizSpd, baseSpd * 0.78), 2.5, CLIMB_FAST);
+    wrapDur = THREE.MathUtils.clamp(totalLen / wrapSpeed, 0.15, 0.36);
+    wrapVy = vel.y;
+    const oldCamYaw = Math.atan2(wrapOldN.x, wrapOldN.z);
+    const newCamYaw = Math.atan2(wrapNewN.x, wrapNewN.z);
+    wrapTurn = Math.atan2(Math.sin(newCamYaw - oldCamYaw), Math.cos(newCamYaw - oldCamYaw));
+    wrapAngleDone = 0;
+    wrapCam = true;
+    wrapKind = 1;
+    wrapT = 0;
+    wrapU = 0;
+    return true;
+  }
+
+  function tryInnerCornerWrap(box, normal, horizSpd, sprint) {
+    if (wrapCooldown > 0 || !box || box.max.y - pos.y <= STEP_UP) return false;
+    if (Math.abs(normal.dot(climbN)) > 0.1) return false;
+    let glide = 0;
+    for (const d of [INNER_GLIDE, 0.18, 0]) {
+      const ex = pos.x + climbN.x * d, ez = pos.z + climbN.z * d;
+      if (!blockedAt(ex, pos.y, ez)) {
+        _probe.set(ex, pos.y + 0.35, ez);
+        _dir.copy(normal).negate();
+        const h = grid.raycast(_probe, _dir, RADIUS + 0.15);
+        if (h && h.normal.dot(normal) > 0.9) { glide = d; break; }
+      }
+    }
+    wrapOldN.copy(climbN);
+    wrapNewN.copy(normal);
+    wrapPivot.copy(pos);
+    wrapBox = box;
+    wrapGlide = glide;
+    const baseSpd = sprint ? CLIMB_FAST : CLIMB_SPEED;
+    wrapSpeed = THREE.MathUtils.clamp(Math.max(horizSpd, baseSpd * 0.78), 2.5, CLIMB_FAST);
+    wrapDur = THREE.MathUtils.clamp(glide > 0 ? (2 * glide) / wrapSpeed : 0.20, 0.17, 0.28);
+    wrapVy = vel.y;
+    const oldCamYaw = Math.atan2(wrapOldN.x, wrapOldN.z);
+    const newCamYaw = Math.atan2(wrapNewN.x, wrapNewN.z);
+    wrapTurn = Math.atan2(Math.sin(newCamYaw - oldCamYaw), Math.cos(newCamYaw - oldCamYaw));
+    wrapAngleDone = 0;
+    wrapCam = true;
+    wrapKind = -1;
+    wrapT = 0;
+    wrapU = 0;
+    return true;
+  }
+
+  function updateCornerWrap(dt, fz, rx, jump, hasInput, sprint) {
+    if (jump) {
+      exitCornerWrap();
+      climbing = false;
+      climbRoll = 0;
+      noClimbTimer = 0.35;
+      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true);
+      return;
+    }
+
+    const R = RADIUS + EPS;
+    wrapT += dt;
+    const u = Math.min(1, wrapT / wrapDur);
+    wrapU = u;
+
+    let thetaFrac = 1;
+    if (wrapKind > 0) {
+      if (u <= wrapUArc) {
+        const a = wrapUArc > 1e-4 ? u / wrapUArc : 1;
+        const theta = wrapTheta0 + (Math.PI * 0.5 - wrapTheta0) * a;
+        thetaFrac = a;
+        const r = wrapR0 + (R - wrapR0) * a;
+        const c = Math.cos(theta), s = Math.sin(theta);
+        pos.x = wrapPivot.x + (wrapOldN.x * c + wrapNewN.x * s) * r;
+        pos.z = wrapPivot.z + (wrapOldN.z * c + wrapNewN.z * s) * r;
+        wallN.set(wrapOldN.x * c + wrapNewN.x * s, 0, wrapOldN.z * c + wrapNewN.z * s).normalize();
+        vel.x = (wrapNewN.x * c - wrapOldN.x * s) * wrapSpeed;
+        vel.z = (wrapNewN.z * c - wrapOldN.z * s) * wrapSpeed;
+      } else {
+        const b = wrapUArc < 1 - 1e-4 ? (u - wrapUArc) / (1 - wrapUArc) : 1;
+        pos.x = wrapPivot.x + wrapNewN.x * R - wrapOldN.x * (WRAP_EXIT * b);
+        pos.z = wrapPivot.z + wrapNewN.z * R - wrapOldN.z * (WRAP_EXIT * b);
+        wallN.copy(wrapNewN);
+        vel.x = -wrapOldN.x * wrapSpeed;
+        vel.z = -wrapOldN.z * wrapSpeed;
+      }
+    } else {
+      const easeU = u * u * (3 - 2 * u);
+      thetaFrac = easeU;
+      const theta = Math.PI * 0.5 * easeU;
+      const c = Math.cos(theta), s = Math.sin(theta);
+      wallN.set(wrapOldN.x * c + wrapNewN.x * s, 0, wrapOldN.z * c + wrapNewN.z * s).normalize();
+      const gFrac = u * u;
+      pos.x = wrapPivot.x + wrapOldN.x * (wrapGlide * gFrac);
+      pos.z = wrapPivot.z + wrapOldN.z * (wrapGlide * gFrac);
+      const gVel = wrapDur > 1e-4 ? (2 * wrapGlide * u) / wrapDur : 0;
+      vel.x = wrapOldN.x * gVel;
+      vel.z = wrapOldN.z * gVel;
+    }
+
+    if (wrapCam) {
+      const wantAngle = wrapTurn * thetaFrac;
+      const dAng = wantAngle - wrapAngleDone;
+      yaw += dAng;
+      wrapAngleDone = wantAngle;
+    }
+    updateClimbRoll();
+
+    // Preserve vertical climb motion (diagonal W+D / S+D spirals smoothly around corners)
+    const cr = Math.cos(climbRoll), sr = Math.sin(climbRoll);
+    const wantY = cr * fz - sr * rx;
+    const wantVy = THREE.MathUtils.clamp(wantY, -1, 1) * (sprint ? CLIMB_FAST : CLIMB_SPEED)
+      * (Math.abs(rx) + Math.abs(fz) > 1 ? 0.7071 : 1);
+    wrapVy += (wantVy - wrapVy) * (1 - Math.exp(-CLIMB_GRIP * dt));
+    let dy = wrapVy * dt;
+    if (Math.abs(dy) > 1e-5) {
+      const testX = wrapKind > 0 ? wrapPivot.x + (wrapOldN.x + wrapNewN.x) * R : pos.x;
+      const testZ = wrapKind > 0 ? wrapPivot.z + (wrapOldN.z + wrapNewN.z) * R : pos.z;
+      if (dy > 0) {
+        _probe.set(testX, pos.y + HEIGHT - 0.02, testZ);
+        _dir.set(0, 1, 0);
+        const h = grid.raycast(_probe, _dir, dy + 0.04);
+        if (h && h.normal.y < -0.5) { dy = Math.max(0, h.distance - 0.04); wrapVy = 0; }
+        if (wrapBox && pos.y + dy > wrapBox.max.y - LIP + 0.05) {
+          dy = Math.max(0, (wrapBox.max.y - LIP + 0.05) - pos.y);
+          wrapVy = 0;
+        }
+      } else {
+        _probe.set(testX, pos.y + 0.04, testZ);
+        _dir.set(0, -1, 0);
+        const h = grid.raycast(_probe, _dir, -dy + 0.04);
+        if (h && h.normal.y > 0.5) { dy = -Math.max(0, h.distance - 0.04); wrapVy = 0; }
+      }
+      pos.y += dy;
+      if (pos.y < 0) { pos.y = 0; wrapVy = 0; }
+    }
+    vel.y = wrapVy;
+
+    if (u >= 1) {
+      if (wrapCam) {
+        yaw += wrapTurn - wrapAngleDone;
+        wrapAngleDone = wrapTurn;
+      }
+      wallN.copy(wrapNewN);
+      wallBox = wrapBox;
+      wrapT = -1;
+      wrapKind = 0;
+      wrapCam = false;
+      wrapBox = null;
+      wrapCooldown = 0.08;
+      updateClimbRoll();
+    }
+  }
+
   function updateClimb(dt, fz, rx, jump, hasInput, sprint) {
+    if (wrapT >= 0) {
+      updateCornerWrap(dt, fz, rx, jump, hasInput, sprint);
+      return;
+    }
     if (jump) { // character-styled leap off the wall
       climbing = false;
       climbRoll = 0;
@@ -1456,16 +1917,56 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     vel.addScaledVector(wallN, -vel.dot(wallN));
     vel.lerp(_dir, 1 - Math.exp(-CLIMB_GRIP * dt));
     if (_dir.lengthSq() === 0 && vel.lengthSq() < 0.01) vel.set(0, 0, 0);
+    const wantX = _dir.x, wantY = _dir.y, wantZ = _dir.z;
+    const preHoriz = Math.hypot(vel.x, vel.z);
     const contact = moveBody((vel.x - wallN.x * 0.5) * dt, vel.y * dt, (vel.z - wallN.z * 0.5) * dt);
 
-    // a sign, marquee or roof lip juts out overhead or beside us: step out around it
-    const blocker = (_dir.y > 0.1 && ceilBox) || sideBox;
-    if (blocker) {
-      const need = clearance(blocker, climbN);
+    // Sideways blocker: shimmy out around shallow billboards/trim, or smoothly turn onto deep inside-corner walls
+    if (sideBox) {
+      const need = clearance(sideBox, climbN);
+      if (need > 0 && need <= SIDE_CLEAR_MAX) {
+        wallN.copy(climbN);
+        clearLeft = need;
+        return;
+      }
+      if (need > SIDE_CLEAR_MAX && tryInnerCornerWrap(sideBox, sideN, Math.max(preHoriz, Math.hypot(wantX, wantZ)), sprint)) {
+        return;
+      }
+    }
+    // Overhead sign, marquee or roof lip: step out around it
+    if (wantY > 0.1 && ceilBox) {
+      const need = clearance(ceilBox, climbN);
       if (need > 0 && need <= MAX_CLEAR) {
         wallN.copy(climbN);
         clearLeft = need;
         return;
+      }
+    }
+
+    // Outer (convex) building corner wrap: when moving laterally past the wall edge with open air behind,
+    // wrap smoothly 90° onto the perpendicular building face instead of dropping off.
+    const latInX = wantX - climbN.x * (wantX * climbN.x + wantZ * climbN.z);
+    const latInZ = wantZ - climbN.z * (wantX * climbN.x + wantZ * climbN.z);
+    const latVelX = vel.x - climbN.x * (vel.x * climbN.x + vel.z * climbN.z);
+    const latVelZ = vel.z - climbN.z * (vel.x * climbN.x + vel.z * climbN.z);
+    const latInMag = Math.hypot(latInX, latInZ);
+    const latVelMag = Math.hypot(latVelX, latVelZ);
+    if (latInMag > 0.25 || latVelMag > 0.6) {
+      const useX = latInMag > 0.25 ? latInX : latVelX;
+      const useZ = latInMag > 0.25 ? latInZ : latVelZ;
+      const tx = Math.abs(climbN.z) > 0.5 ? Math.sign(useX) : 0;
+      const tz = Math.abs(climbN.x) > 0.5 ? Math.sign(useZ) : 0;
+      if ((tx !== 0 || tz !== 0) && (latInX * tx + latInZ * tz >= -0.05)) {
+        let centerHit = false;
+        _move.copy(climbN).negate();
+        for (let k = 0; k < 2; k++) {
+          _probe.set(pos.x, pos.y + (k === 0 ? 0.35 : 1.05), pos.z);
+          const h = grid.raycast(_probe, _move, RADIUS + REACH);
+          if (h && h.normal.dot(climbN) > 0.9) { centerHit = true; break; }
+        }
+        if (!centerHit && tryOuterCornerWrap(tx, tz, Math.max(latVelMag, latInMag), sprint)) {
+          return;
+        }
       }
     }
 
@@ -1491,22 +1992,22 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       noClimbTimer = 0.2;
       return;
     }
-    if (_dir.y > 0.1 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
+    if (wantY > 0.1 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
       let over = mantleLip(0, 0.28);
       if (!over) { vel.x = vel.z = 0; over = mantleLip(0, 0.28); } // sideways drift would miss the roof
       return;
     }
-    if (_dir.y < -0.1 && grounded) { climbing = false; climbRoll = 0; noClimbTimer = 0.3; }
+    if (wantY < -0.1 && grounded) { climbing = false; climbRoll = 0; noClimbTimer = 0.3; }
   }
 
   function updateCamera(dt, speed3) {
     // speed-driven effects
     speedSmooth += (speed3 - speedSmooth) * (1 - Math.exp(-dt * 3));
     const sf = Math.min(speedSmooth / 55, 1);
-    const wantDiveCam = !grounded && !swing.active && diving && vel.y < -8
+    const wantDiveCam = !grounded && !swing.latched && diving && vel.y < -8
       ? THREE.MathUtils.smoothstep(-vel.y, 8, 42)
       : 0;
-    const wantSpreadCam = !grounded && !swing.active && spread > 0.02
+    const wantSpreadCam = !grounded && !swing.latched && spread > 0.02
       ? spread * THREE.MathUtils.smoothstep(-vel.y, 8, 32)
       : 0;
     diveCam += (wantDiveCam - diveCam) * (1 - Math.exp(-dt * 6));
@@ -1532,7 +2033,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const lz = THREE.MathUtils.clamp(vel.z * la, -5, 5);
     lead.x += (lx - lead.x) * kl; lead.y += (ly - lead.y) * kl; lead.z += (lz - lead.z) * kl;
 
-    const isArcSwing = swing.active && !swing.zipping;
+    const isArcSwing = swing.active && swing.latched && !swing.zipping;
     let wantSwingPull = 0;
     let wantSwingDrop = 0;
     let wantSwingSide = 0;
@@ -1557,9 +2058,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
     shoulder = wantShoulder < shoulder ? wantShoulder : shoulder + (wantShoulder - shoulder) * (1 - Math.exp(-dt * 4));
     camPivot.copy(camTarget).addScaledVector(_camRight, shoulder);
-    camPivot.y += swingCamDrop;
+    // on a perch the camera sinks to the hero's level and eases back to take in the city
+    perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
+    camPivot.y += swingCamDrop - 0.5 * perchCam;
 
-    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9;
+    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam;
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);

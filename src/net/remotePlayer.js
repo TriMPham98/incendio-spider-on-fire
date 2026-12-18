@@ -386,7 +386,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
         shotSeed = s.ac * 1.73 + 0.31;
         const dEst = curPos.distanceTo(finalAnchor);
-        remoteFireTime = THREE.MathUtils.clamp(dEst / 220, 0.05, 0.28);
+        const webSpd = zipping ? SWING.WEB_SPEED : SWING.SWING_WEB_SPEED;
+        const minFire = zipping ? SWING.MIN_FIRE_TIME : SWING.SWING_MIN_FIRE_TIME;
+        const maxFire = zipping ? SWING.MAX_FIRE_TIME : SWING.SWING_MAX_FIRE_TIME;
+        remoteFireTime = THREE.MathUtils.clamp(dEst / webSpd, minFire, maxFire);
         if (lastAttachCount !== -1) {
           extend = 0;
           swingAge = 0;
@@ -500,12 +503,18 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const activePoint = pointing && !swinging && !climbing && !atkState ? pointTarget : null;
     const remoteLatchAge = Math.max(0, swingAge - remoteFireTime);
     const remoteZipReleased = zipping && extend >= 0.99 && remoteLatchAge >= SWING.ZIP_PULL_TIME;
+    const cardinalYaw = Math.round(targetFacing / (Math.PI / 2)) * (Math.PI / 2);
+    const wallYawRemote = Math.abs(Math.atan2(Math.sin(facing - cardinalYaw), Math.cos(facing - cardinalYaw))) < 0.14
+      ? cardinalYaw
+      : facing;
     animate(rig, dt, {
       swinging,
       zipping,
       swingHand,
       twoHanded,
       swingAge,
+      swingLatched: extend >= 0.99,
+      swingLatchAge: remoteLatchAge,
       zipLatched: extend >= 0.99,
       zipLatchAge: remoteLatchAge,
       zipReleased: remoteZipReleased,
@@ -526,9 +535,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       climbing,
       climbVel,
       climbRoll: climbing ? climbRoll : 0,
-      wallYaw: Math.round(targetFacing / (Math.PI / 2)) * (Math.PI / 2), // walls are axis-aligned
+      wallYaw: wallYawRemote,
       grid,
-      climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0,
+      climbSide: climbing ? vel.x * Math.cos(wallYawRemote) - vel.z * Math.sin(wallYawRemote) : 0,
       sprint,
       diving,
       spread,

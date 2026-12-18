@@ -481,10 +481,10 @@ export function createAudio() {
     const chained = t - lastDuck < SHOT_DUCK.CHAIN_T;
     const basePitch = PITCH[profile] || 1;
     const pitch = clamp(basePitch * jitter(0.065) * (chained ? 1.03 : 1), basePitch * 0.9, basePitch * 1.1);
-    const LATCH = clamp(latchTime, 0.04, 0.32);
+    const LATCH = clamp(latchTime, 0.04, 0.42);
     const LEAD = 0.005; // let the wind start dipping before the whip lands
 
-    duckWind(chained ? SHOT_DUCK.CHAIN : 1, SHOT_DUCK.HOLD, SHOT_DUCK.TAU);
+    duckWind(chained ? SHOT_DUCK.CHAIN : 1, Math.max(SHOT_DUCK.HOLD, LATCH + 0.09), SHOT_DUCK.TAU);
     lastDuck = t;
 
     const hand = zip ? 0 : side;

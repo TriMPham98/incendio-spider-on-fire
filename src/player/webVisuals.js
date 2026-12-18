@@ -395,10 +395,10 @@ function makeMainProfile(extend, tension) {
 
     if (extend < 0.995) {
       // Aerodynamic pressurized web-fluid tip / bolus shooting through the air
-      if (t > 0.88) {
-        const u = (t - 0.88) / 0.12; // 0..1 to leading tip
+      if (t > 0.84) {
+        const u = (t - 0.84) / 0.16; // 0..1 to leading tip
         // Teardrop globule bulge around u=0.55 then crisp tapered nose
-        const bulge = 1.0 + 1.55 * Math.sin(u * Math.PI) * (1.0 - u * 0.35);
+        const bulge = 1.0 + 2.15 * Math.sin(u * Math.PI) * (1.0 - u * 0.30);
         const nose = u > 0.82 ? Math.max(0.18, 1.0 - (u - 0.82) / 0.18) : 1.0;
         return wristTaper * bulge * nose;
       }

@@ -20,6 +20,7 @@ const CHAIN_WINDOW = 0.44;
 const WALL_KICK_DIST = 1.05; // raycast reach from center (RADIUS 0.4 + 0.65m margin)
 const WALL_KICK_CD = 0.22;
 const MAX_AIR_REDIRECT_CAP = 52;
+const LEAP_OUT = 8.5, LEAP_UP = 7.5; // m/s off a ledge
 
 const _probeOrigin = new THREE.Vector3();
 const _probeDir = new THREE.Vector3();
@@ -230,6 +231,23 @@ export function createJump({
       onFovKick?.(profile.fovKickGround);
     }
     return true;
+  }
+
+  /** Dive off a ledge toward (dx, dz). Only for drops long enough to finish the dive. */
+  function doLedgeLeap(vel, dx, dz) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+    vel.set(dx * LEAP_OUT, LEAP_UP, dz * LEAP_OUT);
+    coyoteTimer = 0;
+    bufferTimer = 0;
+    chain = 0;
+    chainTimer = 0;
+    holdTimer = 0;
+    floatTimer = 0;
+    jumpedThisAir = true;
+    startTrick(profile.leapTrick, true);
+    audio.jump?.(charId, 'chain');
+    onFovKick?.(profile.fovKickAir);
   }
 
   function doWallKick(vel, wallNormal, moveDir, hasInput, fromClimb = false, keep = 0.35) {
@@ -480,6 +498,7 @@ export function createJump({
     updateFree,
     tickPassive,
     doWallKick,
+    doLedgeLeap,
     triggerSwingFlip,
     reset,
     getJumpState,

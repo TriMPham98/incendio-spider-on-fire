@@ -130,15 +130,22 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
   swing.update(ctx, 0);
   check('upward zip waits for web projectile flight before latch', bool(swing.latched), 0, 0);
   let maxSpd = 0, t = 0, sawPulling = false, sawReleased = false;
+  let relStartT = -1, relStartVy = 0, relEndT = -1, relEndVy = 0;
   while (swing.active && t < 5) {
     swing.update(ctx, 1 / 60);
     t += 1 / 60;
     if (swing.latched && !swing.zipReleased) sawPulling = true;
-    if (swing.zipReleased) sawReleased = true;
+    if (swing.zipReleased) {
+      sawReleased = true;
+      if (relStartT < 0) { relStartT = t; relStartVy = vel.y; }
+      relEndT = t; relEndVy = vel.y;
+    }
     maxSpd = Math.max(maxSpd, vel.length());
   }
+  const ballisticAccelY = relEndT > relStartT + 0.2 ? (relEndVy - relStartVy) / (relEndT - relStartT) : 0;
   check('upward zip pulls while webs are attached, then releases webs to propel', bool(sawPulling && sawReleased), 1, 1);
-  check('upward zip peak speed is realistic (m/s)', maxSpd, 20, SWING.ZIP_MAX_SPEED + 3);
+  check('upward zip follows true ballistic gravity after web release (m/s^2)', ballisticAccelY, -GRAVITY - 4, -GRAVITY + 2);
+  check('upward zip launch speed is under ballistic cap (m/s)', maxSpd, 20, SWING.ZIP_LAUNCH_CAP + 2);
   check('upward zip arrives and vaults roof', bool(vaulted), 1, 1);
 }
 
@@ -248,6 +255,45 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
     check(`${charId} zip arms never wrap over back of head`, bool(up.minArm >= -3.15 && up.maxArm <= 1.45 && dn.maxArm <= 1.45), 1, 1);
     check(`${charId} zip elbows & knees anatomically safe`, bool(up.maxFore <= -0.05 && up.minKnee >= 0 && dn.maxFore <= -0.05 && dn.minKnee >= 0), 1, 1);
   }
+}
+
+// Normal LMB swing two-beat timing: ballistic flight + thwip hand before latch, then latchCount + grip on catch
+{
+  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-1, 69, -31), new THREE.Vector3(1, 70, -29))]);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, -500, 0);
+  const pos = new THREE.Vector3(0, 40, 0), vel = new THREE.Vector3(0, 0, -20);
+  const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'peter');
+  const ctx = {
+    pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+    moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+    meetWall: () => false,
+  };
+  swing.update(ctx, 0);
+  check('LMB swing starts attached but unlatched (latchCount=0)', bool(swing.active && swing.attachCount === 1 && !swing.latched && swing.latchCount === 0), 1, 1);
+  check('LMB swing flight time scales within bounds (s)', swing.fireTime, SWING.SWING_MIN_FIRE_TIME, SWING.SWING_MAX_FIRE_TIME);
+  const rig = buildHero();
+  const root = new THREE.Group();
+  root.position.copy(pos);
+  root.add(rig.group);
+  const dt = 1 / 60;
+  let preLatchHand = null, postLatchHand = null;
+  for (let i = 0; i < 30; i++) {
+    swing.update(ctx, dt);
+    root.position.copy(pos);
+    animate(rig, dt, {
+      swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.hypot(vel.x, vel.z), vy: vel.y,
+      grounded: false, climbing: false, sprint: false, time: i * dt, tension: swing.tension,
+      anchor: swing.anchor, swingHand: swing.hand, twoHanded: swing.twoHanded, swingAge: swing.age,
+      swingLatched: swing.latched, swingLatchAge: swing.latchAge, catchImpact: swing.catchImpact,
+      steer: 0, charId: 'peter',
+    });
+    const handIdx = swing.hand === 1 ? 1 : 0;
+    if (!swing.latched) preLatchHand = rig.contact.hands[handIdx].shape;
+    else if (!postLatchHand) postLatchHand = rig.contact.hands[handIdx].shape;
+  }
+  check('LMB swing increments latchCount once on impact', swing.latchCount, 1, 1);
+  check('LMB swing holds thwip while flying and grips on latch', bool(preLatchHand === 'thwip' && postLatchHand === 'grip'), 1, 1);
 }
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { getAttack, sampleAttackPose } from './attackData.js';
 import { getJumpTrick, sampleJumpPose } from './jumpData.js';
 import { createWallGait } from './wallGait.js';
+import { LEDGE_POSES, HANGS } from './poses.js';
+import { readLedge } from './ledge.js';
 
 export function lerpAngle(a, b, t) {
   let d = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -131,11 +133,14 @@ export function buildHero(palette = null) {
 //   settle: whether a misplaced foot may step there now;
 //   crouch: 0..1 soaking up a landing
 //   feet: 0..1 planted; flat: 0..1 sole levelled; footLift: 0..1 peeled off the wall; clear: metres a swinging foot must stay up
-//   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | null surface under the palm
+//   perch / hang: the LEDGE_POSES / HANGS entry being held, or null; lip: the ledge under a perch (ledge.js);
+//   perchHeel: rad the heels come up further; hangW: how far the hang has blended in
+//   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | 'lip' | 'touch' | 'knee' | 'line' | null surface under the palm;
+//   at: where on it ('lip': metres from the middle, 'touch': [that, metres past the lip], 'knee': which, 'line': height)
 function restContact() {
-  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false });
+  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false, at: null });
   return {
-    mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, w: 0,
+    mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
@@ -155,7 +160,7 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const TAU = Math.PI * 2;
 
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8 };
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -179,46 +184,56 @@ function spring(rig, key, target, dt, w, z, wrap = false) {
   return x;
 }
 
-// Swing poses, blended by where the hero is in the arc.
-// [leadLeg, trailLeg, leadKnee, trailKnee, freeArm, freeArmOut, freeFore, lean, leadFoot, trailFoot, legSpread]
+// Swing poses, keyed along the arc (SWING_KEYS): legs trail on the way down, hang long under the line
+// at the lowest point where the pull is strongest, whip through in front, then fold for the climb.
+// dangle replaces all of them when there is hardly any speed.
+// [leadLeg, trailLeg, leadKnee, trailKnee, freeArm, freeArmOut, freeFore, lean, leadFoot, trailFoot, legSpread, pitch]
 // Note: freeArmOut is ALWAYS positive = outward away from torso (negative = across chest).
+// pitch tips the whole body off the line of the rope: positive = head first, negative = feet first.
 const SWING_POSES = {
   incendio: {
-    dangle: [0.10, -0.15, 0.28, 0.45, 0.10, 0.18, -0.32, 0.06, 0.35, 0.30, 0.06],
-    down:   [0.35, 0.58, 0.38, 0.92, 0.55, 0.38, -0.24, 0.20, 0.55, 0.60, 0.03],  // legs trail, chest leads
-    bottom: [-0.60, -0.18, 0.38, 0.78, -0.24, 0.28, -0.42, -0.04, 0.20, 0.15, 0.10], // snappy knee whip
-    up:     [-1.38, -0.88, 1.92, 1.52, -1.72, 0.32, -0.52, 0.30, -0.15, -0.05, 0.22], // heroic tuck & reach
+    dangle: [0.10, -0.15, 0.28, 0.45, 0.10, 0.18, -0.32, 0.06, 0.35, 0.30, 0.06, 0],
+    down:   [0.35, 0.58, 0.38, 0.92, 0.55, 0.38, -0.24, 0.20, 0.55, 0.60, 0.03, 0.10],  // legs trail, chest leads
+    bottom: [0.10, 0.24, 0.24, 0.42, 0.42, 0.26, -0.30, -0.06, 0.55, 0.60, 0.04, 0.04], // long and loaded
+    kick:   [-1.12, -0.86, 0.30, 0.52, -0.55, 0.42, -0.35, 0.10, 0.30, 0.35, 0.08, -0.16], // both legs drive through
+    up:     [-1.38, -0.88, 1.92, 1.52, -1.72, 0.32, -0.52, 0.30, -0.15, -0.05, 0.22, -0.04], // heroic tuck & reach
     w: 8.8, z: 0.52,
   },
   miles: {
-    dangle: [-0.45, 0.15, 0.95, 0.22, 0.25, 0.25, -0.35, 0.08, 0.25, 0.35, 0.10],
-    down:   [0.12, 0.72, 0.85, 0.42, 0.82, 0.42, -0.20, 0.22, 0.45, 0.55, 0.08],  // loose trailing free arm
-    bottom: [-0.85, 0.18, 1.15, 0.35, 0.10, 0.65, -0.45, 0.02, 0.20, 0.30, 0.14], // asymmetric parkour whip
-    up:     [-1.45, -0.42, 2.05, 0.85, -1.85, 0.75, -0.58, 0.32, -0.10, 0.25, 0.24], // high knee tuck, wide whip
+    dangle: [-0.45, 0.15, 0.95, 0.22, 0.25, 0.25, -0.35, 0.08, 0.25, 0.35, 0.10, 0],
+    down:   [0.12, 0.72, 0.85, 0.42, 0.82, 0.42, -0.20, 0.22, 0.45, 0.55, 0.08, 0.10],  // loose trailing free arm
+    bottom: [0.02, 0.38, 0.40, 0.66, 0.66, 0.48, -0.28, -0.04, 0.45, 0.55, 0.08, 0.05], // dragged long, a little ragged
+    kick:   [-1.28, -0.42, 0.36, 0.78, -0.70, 0.85, -0.40, 0.08, 0.15, 0.40, 0.14, -0.20], // one leg thrown ahead
+    up:     [-1.45, -0.42, 2.05, 0.85, -1.85, 0.75, -0.58, 0.32, -0.10, 0.25, 0.24, -0.04], // high knee tuck, wide whip
     w: 8.5, z: 0.48,
   },
   gwen: {
-    dangle: [-0.25, 0.35, 0.55, 0.18, -0.35, 0.72, -0.32, -0.04, 0.78, 0.82, 0.08],
-    down:   [-0.35, 0.85, 0.65, 0.14, -0.45, 1.10, -0.38, -0.10, 0.82, 0.88, 0.06], // arabesque & port de bras
-    bottom: [-0.70, 0.65, 0.82, 0.16, -0.75, 1.22, -0.42, -0.12, 0.80, 0.86, 0.10], // arched chest aerial ribbon
-    up:     [-1.28, -0.35, 1.75, 0.55, -1.60, 0.96, -0.48, 0.14, 0.75, 0.78, 0.16], // sleek passé tuck
+    dangle: [-0.25, 0.35, 0.55, 0.18, -0.35, 0.72, -0.32, -0.04, 0.78, 0.82, 0.08, 0],
+    down:   [-0.10, 0.85, 0.50, 0.14, -0.25, 1.10, -0.38, -0.10, 0.82, 0.88, 0.06, 0.08], // arabesque & port de bras
+    bottom: [0.08, 0.18, 0.10, 0.18, 0.48, 0.50, -0.22, -0.16, 0.90, 0.92, 0.02, 0.04], // legs snap together, one long line
+    kick:   [-1.36, -0.50, 0.10, 0.34, -0.50, 1.10, -0.30, 0.04, 0.88, 0.86, 0.06, -0.20], // grand battement through the bottom
+    up:     [-1.28, -0.35, 1.75, 0.55, -1.60, 0.96, -0.48, 0.14, 0.75, 0.78, 0.16, -0.04], // sleek passé tuck
     w: 9.8, z: 0.56,
   },
   noir: {
-    dangle: [-0.15, 0.08, 0.65, 0.55, 0.08, 0.16, -0.95, 0.25, 0.15, 0.15, 0.14],
-    down:   [0.18, 0.42, 0.95, 1.15, 0.25, 0.18, -1.15, 0.34, 0.20, 0.22, 0.14],  // tight arm near brim, hunch
-    bottom: [-0.55, -0.15, 1.05, 1.10, -0.15, 0.22, -0.90, 0.28, 0.05, 0.08, 0.18], // braced low pendulum
-    up:     [-1.25, -0.92, 1.85, 1.65, -1.35, 0.24, -0.82, 0.42, -0.15, -0.12, 0.26], // compact heavy tuck
+    dangle: [-0.15, 0.08, 0.65, 0.55, 0.08, 0.16, -0.95, 0.25, 0.15, 0.15, 0.14, 0],
+    down:   [0.18, 0.42, 0.95, 1.15, 0.25, 0.18, -1.15, 0.34, 0.20, 0.22, 0.14, 0.08],  // tight arm near brim, hunch
+    bottom: [0.00, 0.16, 0.42, 0.58, 0.28, 0.20, -0.62, 0.12, 0.20, 0.24, 0.10, 0.03], // dead weight on the line
+    kick:   [-0.98, -0.70, 0.66, 0.84, -0.32, 0.26, -0.80, 0.26, 0.05, 0.08, 0.16, -0.12], // heavy, knees kept bent
+    up:     [-1.25, -0.92, 1.85, 1.65, -1.35, 0.24, -0.82, 0.42, -0.15, -0.12, 0.26, -0.03], // compact heavy tuck
     w: 7.5, z: 0.66,
   },
   peter: {
-    dangle: [-0.28, 0.12, 0.72, 0.38, 0.15, 0.34, -0.42, 0.06, 0.35, 0.40, 0.12],
-    down:   [0.24, 0.66, 0.52, 0.98, 0.62, 0.55, -0.30, 0.16, 0.55, 0.62, 0.08],  // classic comic-book dive
-    bottom: [-0.82, -0.08, 0.95, 0.62, -0.35, 0.78, -0.38, -0.08, 0.28, 0.22, 0.16], // open-chest iconic whip
-    up:     [-1.52, -0.78, 2.15, 1.48, -1.78, 0.62, -0.45, 0.26, -0.12, 0.08, 0.26], // classic Spider-Man tuck & reach
+    dangle: [-0.28, 0.12, 0.72, 0.38, 0.15, 0.34, -0.42, 0.06, 0.35, 0.40, 0.12, 0],
+    down:   [0.24, 0.66, 0.52, 0.98, 0.62, 0.55, -0.30, 0.16, 0.55, 0.62, 0.08, 0.10],  // classic comic-book dive
+    bottom: [0.06, 0.28, 0.26, 0.50, 0.52, 0.42, -0.30, -0.10, 0.55, 0.60, 0.06, 0.05], // chest open, legs dragged under
+    kick:   [-1.30, -0.88, 0.28, 0.62, -0.62, 0.80, -0.35, 0.10, 0.30, 0.30, 0.12, -0.20], // iconic feet-first whip
+    up:     [-1.52, -0.78, 2.15, 1.48, -1.78, 0.62, -0.45, 0.26, -0.12, 0.08, 0.26, -0.04], // classic Spider-Man tuck & reach
     w: 9.2, z: 0.50,
   },
 };
+// Climb rate over speed (sine of the flight path angle) at which each pose is fully in: 0 = lowest point.
+const SWING_KEYS = [['down', -0.5], ['bottom', -0.02], ['kick', 0.3], ['up', 0.66]];
 
 // Web-zipline 3-stage full-body lat pull / row -> release propel profiles per hero.
 // Legs: [leadLeg, trailLeg, leadKnee, trailKnee, leadFoot, trailFoot]
@@ -302,7 +317,7 @@ const AIR_POSES = {
 const AIR_KEYS = Object.keys(AIR_POSES.incendio.rise);
 const _airPose = {};
 
-const _pose = new Array(11).fill(0);
+const _pose = new Array(12).fill(0);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const pos = (x) => (x > 0 ? x : 0);
 
@@ -331,14 +346,26 @@ const STANCES = {
   peter: { feet: [0.13, 0.05, 0.12, 0.3], soft: 0.025, lean: 0.07, headX: 0.04, hip: 1.1, hold: 5, glance: 0.6, arm: [0.06, 0.04, 0.1, -0.3], breath: [1.5, 1.1] },
 };
 
-// Sleek Spider-Man wall-crawl personality per hero: chest close to the wall, elongated legs
-// up on the balls/toes, long unhurried strides, and natural forward-angled knee clearance.
+// Sleek prowling Spider-Man wall-crawl personality per hero: chest hugging close to the wall
+// (half the standing clearance, predatory prowl), elongated legs up on the balls/toes,
+// long unhurried strides, and clean knee clearance outside the facade.
 const CLIMB_STYLES = {
-  incendio: { handX: 0.27, handY: 1.54, footX: 0.19, footY: 0.24, scale: 1.00, hipsPZ: -0.03, bob: -0.02, lean: 0.20, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.70, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
-  peter:    { handX: 0.29, handY: 1.52, footX: 0.21, footY: 0.25, scale: 1.01, hipsPZ: -0.02, bob: -0.04, lean: 0.22, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.82, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
-  miles:    { handX: 0.26, handY: 1.54, footX: 0.18, footY: 0.25, scale: 1.00, hipsPZ: -0.04, bob: -0.01, lean: 0.19, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.68, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
-  gwen:     { handX: 0.22, handY: 1.56, footX: 0.15, footY: 0.23, scale: 0.94, hipsPZ: -0.04, bob:  0.01, lean: 0.15, armOut: 0.23, kneeOut: 0.15, ikKneeOut: 0.54, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
-  noir:     { handX: 0.30, handY: 1.50, footX: 0.22, footY: 0.24, scale: 1.03, hipsPZ: -0.01, bob: -0.05, lean: 0.26, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.78, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
+  incendio: { handX: 0.27, handY: 1.54, footX: 0.19, footY: 0.24, scale: 1.00, hipsPZ: 0.12, bob: -0.02, lean: 0.26, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.90, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
+  peter:    { handX: 0.29, handY: 1.52, footX: 0.21, footY: 0.25, scale: 1.01, hipsPZ: 0.13, bob: -0.04, lean: 0.28, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.98, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
+  miles:    { handX: 0.26, handY: 1.54, footX: 0.18, footY: 0.25, scale: 1.00, hipsPZ: 0.12, bob: -0.01, lean: 0.25, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.88, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
+  gwen:     { handX: 0.22, handY: 1.56, footX: 0.15, footY: 0.23, scale: 0.94, hipsPZ: 0.12, bob:  0.01, lean: 0.22, armOut: 0.23, kneeOut: 0.16, ikKneeOut: 0.76, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
+  noir:     { handX: 0.30, handY: 1.50, footX: 0.22, footY: 0.24, scale: 1.03, hipsPZ: 0.10, bob: -0.05, lean: 0.30, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.94, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
+};
+
+// Resting on a wall, held by one hand: free arm [swing, out, elbow], how far the trunk hangs away
+// from the holding hand, lean and gaze.
+const PERCH_AFTER = 2.5; // s
+const PERCHES = {
+  incendio: { arm: [0.1, 0.35, -0.4], hang: -0.1, lean: 0.05, headX: 0.05 },
+  peter: { arm: [-0.2, 0.32, -0.6], hang: -0.12, lean: 0.12, headX: 0.08 }, // slouched, arm slung over the knee
+  miles: { arm: [0.25, 0.55, -0.25], hang: -0.2, lean: 0, headX: 0 }, // hanging right out
+  gwen: { arm: [0.3, 0.6, -0.3], hang: -0.22, lean: -0.08, headX: -0.05 }, // an open line, like a held arabesque
+  noir: { arm: [0.05, 0.2, -0.5], hang: -0.06, lean: 0.14, headX: 0.2 }, // brooding at the street
 };
 
 /**
@@ -361,7 +388,7 @@ export function animate(rig, dt, s) {
   const g = rig.group;
   rig._sp ??= {};
   const vy = s.vy ?? 0;
-  const moving = s.hSpeed > 0.5;
+  const moving = s.hSpeed > 0.5 && s.move !== MOVE.PERCH; // settling onto a ledge is not a walk
   const amp = Math.min(s.hSpeed / 12, 1);
   const sprint = s.sprint && moving ? 1 : 0;
   rig._phase = (rig._phase ?? 0) + dt * // legs sweep back as fast as the ground passes under them, so planted feet do not skate
@@ -416,11 +443,11 @@ export function animate(rig, dt, s) {
   let lArmZ = 0, rArmZ = 0;
   let lLegZ = 0, rLegZ = 0;
   let lean = 0, bob = 0, twist = 0, torsoZ = 0;
-  let hipsY = 0, bodyPitch = 0, bodyRoll = 0, climbLean = 0, jumpFlip = 0;
+  let hipsX = 0, hipsY = 0, bodyPitch = 0, bodyRoll = 0, climbLean = 0, jumpFlip = 0;
   // finer joints: limb twist about the bone, ankles, wrists, pelvis roll and shift, gaze
   let lArmY = 0, rArmY = 0, lLegY = 0, rLegY = 0;
   let lFoot = 0, rFoot = 0, lHand = 0, rHand = 0;
-  let hipsZ = 0, hipsPX = 0, hipsPZ = 0, headX = 0, headY = 0;
+  let hipsZ = 0, hipsPX = 0, hipsPZ = 0, headX = 0, headY = 0, headZ = 0;
   let headTrack = 1; // how much the head counters the trunk (0 while tucking)
   let w = 16, z = 0.85; // limb spring for this mode
   let aimR = false, aimL = false;
@@ -535,6 +562,27 @@ export function animate(rig, dt, s) {
     lLegZ = -0.15; rLegZ = 0.15;
     lean = 0.25 + 0.35 * press - 0.3 * open;
     w = 24; z = 0.85;
+  } else if (s.swinging && move === MOVE.HANG) {
+    // upside down on the line. The half somersault itself is hangFlip, further down
+    const h = HANGS[charId] ?? HANGS.incendio;
+    const holds = [h.grip[0] !== null && (!h.arm || s.swingHand === 0), h.grip[1] !== null && (!h.arm || s.swingHand !== 0)];
+    const drift = Math.sin(s.time * 0.9), lag = Math.sin(s.time * 0.9 - 0.9);
+    lArm = -0.45; lArmZ = 0.3; lFore = -1.0;
+    rArm = -0.45; rArmZ = -0.3; rFore = -1.0;
+    if (h.arm) { // the free arm hangs toward the street and trails the sway
+      const [x, out, elbow] = h.arm;
+      if (holds[0]) { rArm = x + 0.06 * lag; rArmZ = out + 0.04 * drift; rFore = elbow; }
+      else { lArm = x + 0.06 * lag; lArmZ = -out + 0.04 * drift; lFore = elbow; }
+    }
+    // frog legs; bodyContacts.js closes the feet on the line
+    lLeg = -1.1; rLeg = -1.1; lLegZ = -0.85; rLegZ = 0.85; lLegY = -0.7; rLegY = 0.7;
+    lKnee = 1.9; rKnee = 1.9; lFoot = rFoot = 0.5;
+    if (h.feet[0] !== null && h.feet[0] < 0.25) { lLeg = -0.25; lLegZ = 0.1; lLegY = 0; lKnee = 0.2; lFoot = 0.9; }
+    if (h.legs?.[0]) { [lLeg, lLegZ, lKnee] = h.legs[0]; lLeg += 0.05 * lag; lLegY = -0.3; }
+    if (h.legs?.[1]) { [rLeg, rLegZ, rKnee] = h.legs[1]; rLeg += 0.05 * lag; rLegY = 0.3; rFoot = 0.9; }
+    lean = h.lean; torsoZ = 0.035 * drift;
+    headX = h.head; headY = 0.5 * Math.sin(s.time * 0.37) * Math.sin(s.time * 0.23);
+    w = 10; z = 0.75;
   } else if (s.swinging) {
     const swingHand = s.swingHand === 0 ? 0 : 1; // 1 = armR (model left), 0 = armL (model right)
     const twoHanded = !!s.twoHanded;
@@ -647,16 +695,34 @@ export function animate(rig, dt, s) {
       w = prof.w; z = prof.z;
     } else {
       const profile = SWING_POSES[charId] || SWING_POSES.incendio;
+      const latched = s.swingLatched ?? s.zipLatched ?? true;
+      const latchAge = latched ? (s.swingLatchAge ?? s.zipLatchAge ?? age) : 0;
+      const castW = latched ? 1 - smooth(0, 0.10, latchAge) : 1;
       const speed = Math.hypot(s.hSpeed, vy);
       const sp = clamp((speed - 3) / 22, 0, 1);
-      rig._arc = damp(rig._arc ?? 0, speed > 1 ? clamp(vy / speed, -1, 1) : 0, dt, 6);
+      if (!rig._wasSwing) { rig._arc = speed > 1 ? clamp(vy / speed, -1, 1) : 0; rig._load = 0; }
+      rig._arc = damp(rig._arc, speed > 1 ? clamp(vy / speed, -1, 1) : 0, dt, 12);
       const a = rig._arc;
-      const wd = Math.max(0, -a), wu = Math.max(0, a), wb = 1 - wd - wu;
-      const pDangle = profile.dangle, pDown = profile.down, pBot = profile.bottom, pUp = profile.up;
-      for (let i = 0; i < _pose.length; i++) {
-        const arcPose = pDown[i] * wd + pBot[i] * wb + pUp[i] * wu;
-        _pose[i] = pDangle[i] + (arcPose - pDangle[i]) * sp;
+      // pull felt through the line, in g: the body's weight plus what it takes to bend its path
+      let pull = 0;
+      if (latched && s.anchor && g.parent) {
+        const p = g.parent.position;
+        _v.set(p.x - s.anchor.x, p.y + 1.3 - s.anchor.y, p.z - s.anchor.z);
+        const rope = Math.max(_v.length(), 4);
+        _v.divideScalar(rope);
+        const along = (s.vx ?? 0) * _v.x + vy * _v.y + (s.vz ?? 0) * _v.z;
+        pull = (Math.max(0, speed * speed - along * along) / (rope * GRAVITY) - _v.y) * smooth(0, 0.2, tension);
       }
+      rig._load = damp(rig._load, smooth(1.1, 3, pull), dt, 10);
+      let k = 0;
+      while (k < SWING_KEYS.length - 2 && a > SWING_KEYS[k + 1][1]) k++;
+      const [fromKey, fromA] = SWING_KEYS[k], [toKey, toA] = SWING_KEYS[k + 1];
+      const pFrom = profile[fromKey], pTo = profile[toKey], mix = smooth(fromA, toA, a);
+      for (let i = 0; i < _pose.length; i++) {
+        _pose[i] = profile.dangle[i] + (pFrom[i] + (pTo[i] - pFrom[i]) * mix - profile.dangle[i]) * sp;
+      }
+      const nadir = 1 - smooth(0, 0.35, Math.abs(a)); // 1 at the lowest point
+      const through = smooth(-0.15, 0.3, a); // 0 falling into it, 1 whipped out the far side
 
       // Subtle life when hanging slowly
       const idle = (1 - sp) * Math.sin(s.time * 1.7);
@@ -671,6 +737,7 @@ export function animate(rig, dt, s) {
       let leadFoot = _pose[8] + idle * 0.1;
       let trailFoot = _pose[9] - idle * 0.1;
       let legSpread = _pose[10];
+      bodyPitch = _pose[11] * (1 - castW);
       let freeHand = 0.25;
 
       // Style variation across consecutive swings
@@ -701,32 +768,49 @@ export function animate(rig, dt, s) {
         }
       }
 
-      // 1. Thwip & Catch Recoil
-      if (age < 0.12) {
-        const shoot = 1 - smooth(0, 0.12, age);
-        webHand = -0.5 * shoot;
-        webFore -= 0.45 * shoot;
+      // 1. Pre-latch Thwip Cast -> Post-latch Catch Recoil
+      if (castW > 0.005) {
+        // While the web projectile is in flight, keep an agile airborne casting posture
+        // instead of snapping straight into a taut hanging pendulum pose.
+        const castLeadLeg = -0.34 + clamp(-vy * 0.008, -0.12, 0.18);
+        const castTrailLeg = 0.16 + clamp(-vy * 0.006, -0.10, 0.14);
+        const castLean = clamp(-vy * 0.01, -0.12, 0.22);
+        leadLeg += (castLeadLeg - leadLeg) * castW;
+        trailLeg += (castTrailLeg - trailLeg) * castW;
+        leadKnee += (0.72 - leadKnee) * castW;
+        trailKnee += (0.42 - trailKnee) * castW;
+        lean += (castLean - lean) * castW;
+        freeArm += (0.48 - freeArm) * castW;
+        freeArmOut += (0.52 - freeArmOut) * castW;
+        freeFore += (-0.45 - freeFore) * castW;
       }
-      if (age < 0.28) {
-        const catchPulse = Math.sin(clamp(age / 0.26, 0, 1) * Math.PI) * (0.35 + (s.catchImpact ?? 0) * 0.65);
-        leadLeg += 0.32 * catchPulse;
-        trailLeg += 0.26 * catchPulse;
-        bob += 0.08 * catchPulse;
-        lean -= 0.16 * catchPulse;
-        headX -= 0.18 * catchPulse;
+      if (!latched) {
+        const flick = 1 - smooth(0, 0.10, age);
+        webHand = -0.54 * flick;
+        webFore = -0.08 - 0.36 * flick;
+      } else if (latchAge < 0.28) {
+        const catchPulse = Math.sin(clamp(latchAge / 0.26, 0, 1) * Math.PI) * (0.38 + (s.catchImpact ?? 0) * 0.65);
+        leadLeg += 0.34 * catchPulse;
+        trailLeg += 0.28 * catchPulse;
+        bob += 0.09 * catchPulse;
+        lean -= 0.18 * catchPulse;
+        headX -= 0.20 * catchPulse;
       }
 
       // 2. Active W-Pump Kick
       rig._pump = damp(rig._pump ?? 0, s.pumping ? 1 : 0, dt, 10);
       const pumpDrive = rig._pump * (0.45 + 0.55 * (1 - Math.abs(a)));
       if (pumpDrive > 0.005) {
-        leadLeg -= 0.42 * pumpDrive;
-        leadKnee += 0.55 * pumpDrive;
-        trailKnee += 0.35 * pumpDrive;
-        lean += 0.14 * pumpDrive;
+        // like on a playground swing: arch back into the bottom, then throw the legs out of it
+        const back = pumpDrive * (1 - through), out = pumpDrive * through;
+        leadLeg += 0.20 * back - 0.34 * out;
+        trailLeg += 0.24 * back - 0.26 * out;
+        leadKnee += 0.30 * back + 0.10 * out;
+        trailKnee += 0.40 * back + 0.10 * out;
+        lean += -0.12 * back + 0.16 * out;
         if (!twoHanded) {
-          freeArm -= 0.55 * pumpDrive;
-          freeFore -= 0.35 * pumpDrive;
+          freeArm += 0.20 * back - 0.45 * out;
+          freeFore -= 0.25 * out;
         }
       }
 
@@ -751,9 +835,27 @@ export function animate(rig, dt, s) {
         trailKnee += 0.18 * sp;
       }
 
+      // Under load everything is dragged out along the line: knees pulled straight, legs together, body hanging
+      // low off the shoulder, chin down. Easing off past the bottom lets it all spring back up.
+      const heavy = rig._load * (0.35 + 0.65 * nadir);
+      leadKnee *= 1 - 0.5 * heavy;
+      trailKnee *= 1 - 0.5 * heavy;
+      legSpread *= 1 - 0.6 * heavy;
+      leadFoot += 0.15 * heavy;
+      trailFoot += 0.15 * heavy;
+      freeArmOut *= 1 - 0.35 * heavy;
+      bob -= 0.07 * heavy;
+      headX += 0.14 * heavy;
+      // the wind never lets the trailing limbs sit still
+      const buffet = sp * sp * 0.035;
+      leadLeg += Math.sin(s.time * 8.3) * buffet;
+      trailLeg += Math.sin(s.time * 9.7 + 1.9) * buffet;
+      freeArm += Math.sin(s.time * 7.1 + 0.8) * buffet * 1.5;
+
       // Mirror limbs cleanly between swingHand = 1 (armR) and swingHand = 0 (armL)
-      let baseTwist = (charId === 'gwen' ? 0.22 : charId === 'miles' ? 0.20 : charId === 'noir' ? 0.12 : 0.16) * sp;
+      let baseTwist = (charId === 'gwen' ? 0.22 : charId === 'miles' ? 0.20 : charId === 'noir' ? 0.12 : 0.16) * sp + 0.16 * castW;
       if (twoHanded) baseTwist *= 0.35;
+      baseTwist *= 1 - 0.6 * nadir * sp; // the hips square up as they pass under the line
 
       lArm = -2.6; rArm = -2.6; lArmZ = -0.1; rArmZ = 0.1; // safe fallback if anchor missing
       if (swingHand === 1) {
@@ -785,6 +887,8 @@ export function animate(rig, dt, s) {
       // 4. Carving Bank & Counter-Twist
       torsoZ += st * 0.16;
       twist -= st * 0.18;
+      const fling = st * (0.08 + 0.14 * rig._load); // legs swing to the outside of the turn
+      lLegZ += fling; rLegZ += fling;
 
       hipsY = (rLeg - lLeg) * 0.12; // pelvis follows the leading leg
       w = profile.w;
@@ -837,6 +941,14 @@ export function animate(rig, dt, s) {
       cid.yaw = damp(cid.yaw, 0, dt, 6);
       cid.pitch = damp(cid.pitch, 0, dt, 6);
     }
+    // left alone on a wall for a moment, the hero lets go with one hand and swings open to look
+    // out over the city; any movement brings the hand straight back
+    const resting = climbSpeed < 0.15 && move !== MOVE.ABSORB && !s.wallClear && !s.wallWrap
+      && Math.cos(g.rotation.z) > 0.8 && hA.grip > 0.9 && hB.grip > 0.9 && fA.grip > 0.9 && fB.grip > 0.9;
+    cid.rest = resting ? (cid.rest ?? 0) + dt : 0;
+    if (resting && (rig._perch ?? 0) < 0.02) cid.open = cid.side;
+    const perched = cid.rest > PERCH_AFTER;
+    rig._perch = damp(rig._perch ?? 0, perched ? 1 : 0, dt, perched ? 3.5 : 12);
 
     // arms: sleek mid-high Spider-Man reach (between plank support and overhead rock-climb)
     const hAR = clamp(hA.reach, -1.1, 1.1), hBR = clamp(hB.reach, -1.1, 1.1);
@@ -896,10 +1008,38 @@ export function animate(rig, dt, s) {
     climbLean = -0.34 * toSide; // shoulders lead a sideways strafe cleanly without extreme tilt
     bodyRoll = (s.climbRoll ?? 0) + climbLean;
 
+    if (rig._perch > 0.005) {
+      const p = rig._perch, o = cid.open, mix = (a, b) => a + (b - a) * p;
+      const P = PERCHES[charId] ?? PERCHES.incendio;
+      hipsY += 0.42 * o * p; twist += 0.5 * o * p; torsoZ += P.hang * o * p;
+      hipsPZ -= 0.07 * p; hipsPX -= 0.05 * o * p;
+      lean = mix(lean, P.lean);
+      headY = mix(headY, o * 0.75 + cid.yaw * 0.5); headX = mix(headX, P.headX + cid.pitch * 0.6);
+      const sway = 0.04 * Math.sin(s.time * 1.1);
+      if (o > 0) { rArm = mix(rArm, P.arm[0] + sway); rArmZ = mix(rArmZ, P.arm[1]); rArmY = mix(rArmY, 0); rFore = mix(rFore, P.arm[2]); rHand = mix(rHand, 0.15); }
+      else { lArm = mix(lArm, P.arm[0] + sway); lArmZ = mix(lArmZ, -P.arm[1]); lArmY = mix(lArmY, 0); lFore = mix(lFore, P.arm[2]); lHand = mix(lHand, 0.15); }
+    }
+
     if (s.wallClear) { // stepping out around a marquee or billboard lip
       bob -= 0.06; hipsPZ -= 0.06; lean += 0.12;
       lKnee += 0.25; rKnee += 0.25;
       lArm += 0.25; rArm += 0.25;
+    }
+    if (s.wallWrap) { // wrapping around a 90° building corner: shoulders lead the pivot, torso hugs/tucks cleanly
+      const wSigned = clamp(s.wallWrap, -1, 1);
+      const wAbs = Math.abs(wSigned);
+      twist += 0.18 * wSigned;
+      hipsY -= 0.10 * wSigned;
+      headY += 0.22 * wSigned;
+      if ((s.wallWrapKind ?? 1) > 0) {
+        // outer convex corner: hug snugly around the corner edge
+        hipsPZ += 0.03 * wAbs;
+        lean += 0.06 * wAbs;
+      } else {
+        // inner concave corner: tuck hips slightly and soften knees through the crease
+        hipsPZ -= 0.035 * wAbs;
+        lKnee += 0.14 * wAbs; rKnee += 0.14 * wAbs;
+      }
     }
     if (move === MOVE.ABSORB) { // braced skid: limbs compress and dig into the wall, then push back out
       const c = 1 - mu * mu;
@@ -1151,6 +1291,39 @@ export function animate(rig, dt, s) {
     headTrack = clamp(1 - diveW * 0.92 - spreadW * 0.78, 0.08, 1);
     w = ap.w + (ap.diveW - ap.w) * diveW + 2.5 * spreadW;
     z = ap.z + (ap.diveZ - ap.z) * diveW + 0.10 * spreadW;
+  } else if (move === MOVE.PERCH) {
+    // low on a ledge over the city. Feet and hands are placed by bodyContacts.js
+    const p = LEDGE_POSES[charId] ?? LEDGE_POSES.incendio;
+    const scan = rig._scan ??= { t: 0.9, yaw: 0, pitch: 0, tilt: 0, side: 1, over: 0, in: 0 };
+    if ((scan.t -= dt) < 0) { // sweep the streets, one side then the other, sometimes straight down
+      scan.side = -scan.side;
+      scan.t = p.scan[1] * (0.7 + Math.random() * 0.8);
+      scan.yaw = scan.side * p.scan[0] * (0.25 + Math.random() * 0.75);
+      scan.pitch = Math.random() < 0.35 ? 0.35 : 0;
+      scan.tilt = Math.random() < 0.4 ? (Math.random() < 0.5 ? -1 : 1) * p.tilt : 0;
+    }
+    // to look straight down they hang the whole body further out, then ease back over their feet
+    scan.over = damp(scan.over, scan.pitch > 0 ? 1 : 0, dt, 1.7);
+    // dropping into the squat the weight carries on out over the street before the toes catch it
+    scan.in += dt;
+    const catchIt = Math.sin(Math.min(scan.in * 4.2, Math.PI)) * Math.exp(-scan.in * 1.6);
+    const sway = (Math.sin(s.time * 0.7) * 0.6 + Math.sin(s.time * 1.13 + 1) * 0.4) * p.sway;
+    const o = scan.over;
+    hipsX = p.pelvis + 0.06 * o;
+    hipsPX = p.hips[0] + 0.012 * sway + 0.02 * scan.yaw; hipsPZ = p.hips[2] + p.over[0] * o + 0.05 * catchIt;
+    bob = -p.hips[1] + 0.012 * rig.breath - 0.04 * catchIt;
+    lean = p.lean + 0.012 * sway + p.over[1] * o + 0.14 * catchIt - 0.03 * rig.breath; torsoZ = (p.side ?? 0) + 0.02 * sway - 0.06 * scan.yaw;
+    rig.contact.perchHeel = p.over[2] * o + 0.2 * catchIt + 0.03 * sway;
+    twist = p.twist + scan.yaw * 0.16;
+    headX = p.scan[2] - p.pelvis + scan.pitch; headY = scan.yaw; headZ = scan.tilt;
+    // knees up and out
+    lLeg = -1.9; rLeg = -1.9; lLegZ = -0.25 - 0.4 * p.open; rLegZ = -lLegZ; lKnee = 2.2; rKnee = 2.2;
+    if (p.feet[1][0] > 0.5) { rLeg = -0.25; rLegZ = 1.05; rKnee = 0.1; rLegY = 0.5; } // leg drawn out to the side
+    lLeg -= hipsX; rLeg -= hipsX; // the legs stay where they are as the pelvis tips
+    lArm = -1.0; rArm = -1.0; lArmZ = -0.1; rArmZ = 0.1; lFore = -0.4; rFore = -0.4;
+    if (p.arms?.[0]) { [lArm, lArmZ, lFore] = p.arms[0]; lArmZ = -lArmZ; }
+    if (p.arms?.[1]) [rArm, rArmZ, rFore] = p.arms[1];
+    w = 12; z = 0.85;
   } else if (moving) {
     // gait cycle: box legL is planted mid-stance at phase 0, legR at PI
     const ph = rig._phase, pr = ph + Math.PI;
@@ -1360,7 +1533,7 @@ export function animate(rig, dt, s) {
       rollT = bodyRoll;
     } else if (wallRun) {
       rollT = move === MOVE.RUN_LEFT ? 0.42 : move === MOVE.RUN_RIGHT ? -0.42 : 0; // feet to the wall, head out (upright for vertical wall-run)
-    } else if (s.swinging && s.anchor && g.parent) {
+    } else if (s.swinging && !s.zipReleased && s.anchor && g.parent) {
       // hang from the hands: tip sideways so the body lines up with the rope + carving bank
       const p = g.parent.position;
       _v.set(p.x - s.anchor.x, p.y + 1.3 - s.anchor.y, p.z - s.anchor.z).normalize(); // anchor -> hand
@@ -1377,7 +1550,13 @@ export function animate(rig, dt, s) {
     }
   }
   rig._prevYaw = yaw;
-  const totalFlip = flip + jumpFlip;
+  // hanging: over backwards into it, and back up if the swing starts again
+  rig._hang = s.swinging ? clamp((rig._hang ?? 0) + (move === MOVE.HANG ? dt : -dt) / 0.75, 0, 1) : 0;
+  const totalFlip = flip + jumpFlip + Math.PI * smooth(0, 1, rig._hang);
+  // a flip cut short in the air (a web fired mid-dive) unwinds from where it was instead of snapping upright
+  const cut = wrapAngle((rig._flip ?? 0) - totalFlip);
+  if (!s.grounded && totalFlip < 0.3 && Math.abs(cut) > 0.3) rig._flipPrev -= cut;
+  rig._flip = totalFlip;
   // the whole body tips into a start and back against a stop, then rocks upright
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch);
@@ -1406,6 +1585,7 @@ export function animate(rig, dt, s) {
   // ---- trunk
   hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || zipPose || land > 0.3 ? 26 : 18, zipPose ? 0.68 : 0.85);
   hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed || zipPose ? 26 : 14, zipPose ? 0.68 : 0.82, false);
+  hips.rotation.x = spring(rig, 'hipsX', hipsX, dt, 10, 0.85);
   hips.rotation.z = spring(rig, 'hipsZ', hipsZ, dt, 14, 0.8);
   hips.position.x = spring(rig, 'hipsPX', hipsPX, dt, 12, 0.85);
   hips.position.z = spring(rig, 'hipsPZ', hipsPZ, dt, zipPose ? 22 : 10, zipPose ? 0.68 : 0.85);
@@ -1420,7 +1600,7 @@ export function animate(rig, dt, s) {
   head.rotation.y = spring(rig, 'headY', headY, dt, 8, 0.9)
     - (posed ? torso.rotation.y * 0.45 : (hips.rotation.y + torso.rotation.y) * 0.6);
   const headCounterRoll = s.climbing ? climbLean : g.rotation.z;
-  head.rotation.z = -headCounterRoll * 0.4 - torso.rotation.z * 0.35;
+  head.rotation.z = -headCounterRoll * 0.4 - torso.rotation.z * 0.35 + spring(rig, 'headZ', headZ, dt, 7, 0.9);
 
   // ---- targeted arm aiming (rope swing, web-sling cast, OR web-zipline lat pull / row)
   let rArmW = w, rArmZt = z;
@@ -1541,6 +1721,7 @@ function updateContact(rig, dt, s, p) {
   c.w = damp(c.w, s.climbing || wallRun ? 1 : 0, dt, 14);
   // pulling up out of a climb: the hands stay on the ledge and press the body over it
   const pressing = p.move === MOVE.MANTLE;
+  if (!s.climbing) { rig._perch = 0; if (rig._climbIdle) rig._climbIdle.rest = 0; }
   if (!s.climbing && !pressing) rig.gait.stop();
 
   // feet: both down at rest, alternating through the gait (on ground OR wall-run), free during attacks, tricks and slides
@@ -1550,6 +1731,18 @@ function updateContact(rig, dt, s, p) {
   c.stance = (STANCES[p.charId] ?? STANCES.incendio).feet;
   c.stand = rig._stand;
   c.crouch = p.land;
+  c.perch = p.move === MOVE.PERCH && onGround ? LEDGE_POSES[p.charId] ?? LEDGE_POSES.incendio : null;
+  if (c.perch) {
+    const root = rig.group.parent?.position ?? rig.group.position, yaw = rig.group.rotation.y, l = c.lip;
+    if (!l || Math.hypot(root.x - l.x, root.z - l.z) > 0.04 || Math.abs(yaw - l.yaw) > 0.1) {
+      c.lip = readLedge(s.grid, root, yaw, l ?? { dir: new THREE.Vector3() });
+    }
+  } else { c.lip = null; c.perchHeel = 0; rig._scan = null; }
+  rig._squat = c.perch ? damp(rig._squat ?? 0, 1, dt, 7) : 0;
+  if (c.perch) c.crouch = Math.max(c.crouch, c.perch.open * rig._squat);
+  c.hang = s.swinging && rig._hang > 0 ? HANGS[p.charId] ?? HANGS.incendio : null;
+  c.hangW = smooth(0.35, 1, rig._hang);
+  if (c.hang) c.mode = 'hang';
   c.settle = !p.moving && !free && p.land < 0.2;
   const cos = Math.cos(rig._phase);
   for (let i = 0; i < 2; i++) {
@@ -1566,7 +1759,7 @@ function updateContact(rig, dt, s, p) {
   }
 
   // hands
-  for (const h of c.hands) { h.kind = null; h.w = 0; h.lift = 0; h.aim = false; }
+  for (const h of c.hands) { h.kind = null; h.w = 0; h.lift = 0; h.aim = false; h.at = null; }
   hl.aim = p.aimL; hr.aim = p.aimR;
   let shape = 'relax';
   if (p.atkSpec) shape = p.atkSpec.char === 'gwen' ? 'loose' : 'fist';
@@ -1591,6 +1784,12 @@ function updateContact(rig, dt, s, p) {
     hl.shape = armL.lift > 0.28 ? 'reach' : 'splay';
     hr.shape = armR.lift > 0.28 ? 'reach' : 'splay';
     hl.w = c.w * armL.grip; hr.w = c.w * armR.grip;
+    if (rig._perch > 0.005) {
+      const free = rig._climbIdle.open > 0 ? hr : hl;
+      free.w *= 1 - smooth(0, 0.7, rig._perch);
+      free.lift = Math.max(free.lift, smooth(0, 0.3, rig._perch));
+      if (rig._perch > 0.3) free.shape = 'relax';
+    }
   } else if (pressing) {
     const w = 1 - smooth(0.45, 0.78, s.moveU ?? 0);
     const hasGait = rig.gait.active;
@@ -1606,8 +1805,11 @@ function updateContact(rig, dt, s, p) {
   } else if (p.move === MOVE.SLIDE) hr.shape = 'splay';
   if (p.move !== MOVE.RUN_LEFT && p.move !== MOVE.RUN_RIGHT) rig._side = 0;
   if (p.aimL || p.aimR) {
-    // thwip as the web leaves, then close on the line
-    const cast = p.atkSpec ? (s.attack.u ?? 0) < (p.atkSpec.pullPeak ?? 0.42) : (s.swingAge ?? 1) < 0.16;
+    // thwip while the web projectile is in flight, then close into grip at anchor latch
+    const latched = s.swingLatched ?? s.zipLatched;
+    const cast = p.atkSpec
+      ? (s.attack.u ?? 0) < (p.atkSpec.pullPeak ?? 0.42)
+      : (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
     const grip = s.point && !p.atkSpec ? 'point' : cast ? 'thwip' : 'grip';
     if (p.aimL) hl.shape = grip;
     if (p.aimR) hr.shape = grip;
@@ -1617,8 +1819,25 @@ function updateContact(rig, dt, s, p) {
     const released = s.zipReleased ?? (!cast && (s.zipLatchAge ?? Math.max(0, (s.swingAge ?? 0) - 0.10)) >= 0.46);
     hl.shape = hr.shape = cast ? 'thwip' : released ? (p.charId === 'noir' ? 'loose' : 'blade') : 'grip';
   }
+  if (c.perch) {
+    c.hands.forEach((h, i) => {
+      const rest = c.perch.hands[i];
+      if (!rest) { h.shape = 'loose'; return; }
+      h.kind = rest.lip !== undefined ? 'lip' : rest.touch ? 'touch' : 'knee';
+      h.at = rest.lip ?? rest.touch ?? rest.knee;
+      h.shape = rest.lip !== undefined ? 'lip' : 'relax';
+      h.w = smooth(0.2, 0.9, rig._squat);
+    });
+  } else if (c.hang) {
+    c.hands.forEach((h, i) => {
+      const free = c.hang.arm && i !== (s.swingHand === 0 ? 0 : 1);
+      h.shape = free ? 'relax' : 'grip';
+      if (free) return;
+      h.kind = 'line'; h.at = c.hang.grip[i]; h.w = c.hangW; h.aim = true;
+    });
+  }
   // three-point landing: the model's right palm meets the ground
-  if (onGround && !p.atkSpec && !s.point && THREE_POINT.has(p.charId)) {
+  if (onGround && !c.perch && !p.atkSpec && !s.point && THREE_POINT.has(p.charId)) {
     const w = smooth(0.35, 0.75, p.land);
     if (w > 0) { hl.kind = 'ground'; hl.w = w; hl.shape = 'splay'; }
   }

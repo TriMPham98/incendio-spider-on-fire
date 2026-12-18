@@ -1,0 +1,153 @@
+import * as THREE from 'three';
+
+// ===========================================================================
+// Noir's fingers. His mesh models every finger but ships with nothing below the wrist, so his
+// hands stayed half open whatever they did. This gives each hand the same finger bones as
+// Miles's skeleton (handPoses.js then poses them like anyone else's) and shares the skin out.
+// ===========================================================================
+
+// Joints of the model's left hand, root to tip, in the mesh's own units (1.95 m = 6 units).
+// The right hand mirrors them in x.
+const CHAINS = {
+  f_index: [[2.115, 3.66, 0.385], [2.175, 3.51, 0.43], [2.145, 3.405, 0.432], [2.105, 3.335, 0.422]],
+  f_middle: [[2.15, 3.645, 0.3], [2.222, 3.478, 0.342], [2.192, 3.374, 0.345], [2.155, 3.29, 0.344]],
+  f_ring: [[2.15, 3.64, 0.22], [2.222, 3.478, 0.237], [2.197, 3.375, 0.254], [2.155, 3.285, 0.262]],
+  f_pinky: [[2.13, 3.665, 0.15], [2.215, 3.503, 0.14], [2.19, 3.408, 0.154], [2.15, 3.32, 0.17]],
+  thumb: [[1.915, 3.86, 0.18], [1.925, 3.7, 0.355], [1.888, 3.605, 0.385], [1.882, 3.47, 0.403]],
+};
+const NAMES = Object.keys(CHAINS);
+const WEB = 0.07; // how far fingers share the skin between them
+// where the skin goes over from one bone to the next, along the finger. The knuckle's share starts
+// behind the joint and ends at the web, so the palm does not fold in with the finger.
+const BENDS = [[-0.04, 0.09], [-0.035, 0.035], [-0.03, 0.03]];
+
+const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+
+/** Distance along the joints `pts` of the point on them nearest to p; negative behind the first. */
+function along(pts, p) {
+  let best = Infinity, at = 0, start = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    _a.subVectors(pts[i + 1], pts[i]);
+    const len = _a.length();
+    _a.divideScalar(len);
+    let t = Math.min(_b.subVectors(p, pts[i]).dot(_a), len);
+    if (i > 0) t = Math.max(t, 0);
+    const d = _b.addScaledVector(_a, -t).lengthSq();
+    if (d < best) { best = d; at = start + t; }
+    start += len;
+  }
+  return at;
+}
+
+/** The mesh as a graph: vertices split at seams count as one point. */
+function weld(geo) {
+  const P = geo.attributes.position, index = geo.index;
+  const ids = new Map(), pts = [], of = [];
+  for (let i = 0; i < P.count; i++) {
+    const p = new THREE.Vector3().fromBufferAttribute(P, i);
+    const key = `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)}`;
+    if (!ids.has(key)) { ids.set(key, pts.length); pts.push(p); }
+    of.push(ids.get(key));
+  }
+  const links = pts.map(() => new Set());
+  for (let i = 0; i < index.count; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const a = of[index.getX(i + k)], b = of[index.getX(i + (k + 1) % 3)];
+      if (a !== b) { links[a].add(b); links[b].add(a); }
+    }
+  }
+  return { pts, of, links };
+}
+
+/** Distance over the skin from `seed` to every point it is connected to. */
+function overSkin({ pts, links }, seed) {
+  const dist = new Map([[seed, 0]]), open = new Set([seed]);
+  while (open.size) {
+    let at = -1;
+    for (const i of open) if (at < 0 || dist.get(i) < dist.get(at)) at = i;
+    open.delete(at);
+    for (const i of links[at]) {
+      const d = dist.get(at) + pts[at].distanceTo(pts[i]);
+      if (d < (dist.get(i) ?? Infinity)) { dist.set(i, d); open.add(i); }
+    }
+  }
+  return dist;
+}
+
+export function addFingerBones(scene) {
+  let mesh = null;
+  scene.traverse((o) => { if (o.isSkinnedMesh && (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count)) mesh = o; });
+  const bones = [...mesh.skeleton.bones], inverses = mesh.skeleton.boneInverses.map((m) => m.clone());
+  const geo = mesh.geometry.clone();
+  const skin = weld(geo);
+  const J0 = geo.attributes.skinIndex, W0 = geo.attributes.skinWeight;
+  const J = new Uint16Array(J0.count * 4), W = new Float32Array(J0.count * 4);
+  for (let i = 0; i < J.length; i++) {
+    J[i] = J0.getComponent(i >> 2, i & 3);
+    W[i] = W0.getComponent(i >> 2, i & 3);
+  }
+
+  for (const [side, sign] of [['L', 1], ['R', -1]]) {
+    const hand = bones.findIndex((b) => b.name === `hand${side}`);
+    if (hand < 0) continue;
+    const fingers = NAMES.map((name) => {
+      const pts = CHAINS[name].map(([x, y, z]) => new THREE.Vector3(x * sign, y, z));
+      const first = bones.length;
+      let parent = bones[hand], parentInv = inverses[hand];
+      pts.forEach((at, k) => {
+        const bone = new THREE.Bone();
+        const end = k === pts.length - 1; // only marks the fingertip
+        bone.name = end ? `${name}03${side}_end` : `${name}0${k + 1}${side}`;
+        const bind = new THREE.Matrix4().makeTranslation(at);
+        new THREE.Matrix4().multiplyMatrices(parentInv, bind).decompose(bone.position, bone.quaternion, bone.scale);
+        parent.add(bone);
+        parent = bone;
+        parentInv = bind.clone().invert();
+        if (!end) { bones.push(bone); inverses.push(parentInv); }
+      });
+      let tip = 0;
+      skin.pts.forEach((p, i) => { if (p.distanceToSquared(pts[3]) < skin.pts[tip].distanceToSquared(pts[3])) tip = i; });
+      const knuckles = [0, pts[0].distanceTo(pts[1])];
+      knuckles.push(knuckles[1] + pts[1].distanceTo(pts[2]));
+      // fingers lie closer together than they are thick: only the way over the skin tells them apart
+      return { pts, first, knuckles, dist: overSkin(skin, tip) };
+    });
+
+    for (let i = 0; i < J0.count; i++) {
+      const point = skin.of[i];
+      if (!fingers[0].dist.has(point)) continue; // the sleeve and everything else
+      const w = new Map();
+      let held = 0;
+      for (let k = 0; k < 4; k++) {
+        const v = W[i * 4 + k];
+        if (J[i * 4 + k] === hand) held += v;
+        else if (v > 0) w.set(J[i * 4 + k], v);
+      }
+      if (held <= 0) continue;
+      const near = Math.min(...fingers.map((f) => f.dist.get(point)));
+      const shares = fingers.map((f) => Math.exp(-(((f.dist.get(point) - near) / WEB) ** 2)));
+      const all = shares.reduce((a, b) => a + b, 0);
+      let palm = held;
+      fingers.forEach((f, n) => {
+        const share = held * shares[n] / all;
+        const s = along(f.pts, skin.pts[point]);
+        // how far the point has gone over to each bone of the finger
+        const past = BENDS.map(([a, b], k) => THREE.MathUtils.smoothstep(s, f.knuckles[k] + a, f.knuckles[k] + b));
+        past.forEach((v, k) => { w.set(f.first + k, share * (v - (past[k + 1] ?? 0))); });
+        palm -= share * past[0];
+      });
+      w.set(hand, palm);
+      const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const sum = top.reduce((s, e) => s + e[1], 0);
+      for (let k = 0; k < 4; k++) {
+        J[i * 4 + k] = top[k]?.[0] ?? 0;
+        W[i * 4 + k] = Math.max(0, top[k]?.[1] ?? 0) / sum;
+      }
+    }
+  }
+
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(J, 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(W, 4));
+  mesh.geometry = geo;
+  mesh.bind(new THREE.Skeleton(bones, inverses), mesh.bindMatrix);
+}

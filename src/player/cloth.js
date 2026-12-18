@@ -109,7 +109,29 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     s.p.copy(s.base).addScaledVector(_b, len);
   };
 
-  function step(S, floor, share, wall) {
+  // The wind that comes up the face of a building, in gusts
+  const wind = new THREE.Vector3();
+  let windT = 0;
+  function blow(ledge) {
+    windT += STEP;
+    const gust = 0.55 + 0.3 * Math.sin(windT * 1.1) + 0.25 * Math.sin(windT * 2.7 + 1) + 0.12 * Math.sin(windT * 6.1);
+    wind.set(ledge.dir.z, 0, -ledge.dir.x).multiplyScalar(1.1 * gust).addScaledVector(ledge.dir, -2 * gust);
+    wind.y = 0.8 * gust;
+    wind.multiplyScalar(STEP * STEP);
+  }
+
+  // Cloth pools on the stone and falls down behind it. Its front edge stops at the lip: a chain is
+  // too coarse to fold round the corner and would cut through it.
+  function offLedge(p, top, ledge) {
+    if (p.y < top + 0.25) p.addScaledVector(ledge.dir, Math.min(0, ledge.front - 0.02 - p.dot(ledge.dir)));
+    const back = p.dot(ledge.dir) - ledge.back + 0.02, under = top - p.y;
+    if (under <= 0 || back <= 0) return;
+    if (under <= back - 0.22) p.y = top; // cloth over the back half slides off it
+    else p.addScaledVector(ledge.dir, -back);
+  }
+
+  function step(S, floor, share, wall, ledge) {
+    if (ledge) blow(ledge);
     for (const ch of list) {
       walk(ch, S, (s, axis, rq, len) => {
         // velocity: own inertia, eased toward the body's, slowed by the air
@@ -118,6 +140,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         _c.addScaledVector(_d.copy(share).sub(_c), cfg.settle).multiplyScalar(1 - cfg.drag);
         s.p.add(_c);
         s.p.y -= cfg.gravity * STEP * STEP;
+        if (ledge) s.p.add(wind);
         s.p.lerp(_c.copy(s.base).addScaledVector(axis, len), s.stiff);
         constrain(s, axis, rq, len);
       });
@@ -155,7 +178,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             const side = _b.dot(_d), lat2 = _b.addScaledVector(_d, -side).lengthSq();
             if (lat2 < r * r) s.p.addScaledVector(_d, Math.max(0, Math.sqrt(r * r - lat2) - side));
           }
-          if (s.p.y < floor + 0.02 * S) s.p.y = floor + 0.02 * S;
+          if (ledge) offLedge(s.p, floor + 0.02 * S, ledge);
+          else if (s.p.y < floor + 0.02 * S) s.p.y = floor + 0.02 * S;
           if (wall) {
             const dist = _b.copy(s.p).sub(wall.point).dot(wall.normal);
             if (dist < 0) s.p.addScaledVector(wall.normal, -dist);
@@ -166,8 +190,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
   }
 
   return {
-    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null. */
-    update(dt, S, floor, wall = null) {
+    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null; ledge: see ledge.js. */
+    update(dt, S, floor, wall = null, ledge = null) {
       if (!list.length) return;
       const top = list[0][0].bone.parent;
       top.updateWorldMatrix(true, false);
@@ -185,7 +209,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       const n = Math.floor(acc / STEP + 1e-4);
       if (n > 0) {
         const share = move.multiplyScalar(STEP / Math.max(dt, STEP * 0.25)); // body travel per step
-        for (let i = 0; i < n; i++) step(S, floor, share, wall);
+        for (let i = 0; i < n; i++) step(S, floor, share, wall, ledge);
         acc -= n * STEP;
       } else for (const ch of list) for (const s of ch) { s.p.add(move); s.prev.add(move); } // high refresh rates: ride along
       // aim the bones at the particles
@@ -223,6 +247,7 @@ export function addCoatBones(scene) {
   const P = geo.attributes.position, J0 = geo.attributes.skinIndex, W0 = geo.attributes.skinWeight;
   const spines = new Set(['spine', 'spine001', 'spine002'].map(ix));
   const arms = new Set(names.flatMap((n, i) => (/^(forearm|hand)/.test(n) ? [i] : [])));
+  const sleeves = new Set(['upper_armL', 'upper_armR', 'forearmL', 'forearmR'].map(ix));
   const shins = new Map([['shinL', 'thighL'], ['shinR', 'thighR']].map(([a, b]) => [ix(a), ix(b)]));
   const thighs = new Set(shins.values());
 
@@ -233,7 +258,7 @@ export function addCoatBones(scene) {
     return clamp((a - COAT.first) / step, 0, COAT.count - 1);
   };
   const weights = [];
-  const skirt = [];
+  const skirt = [], waist = [];
   for (let i = 0; i < P.count; i++) {
     const x = P.getX(i), y = P.getY(i), z = P.getZ(i);
     const w = new Map();
@@ -244,15 +269,36 @@ export function addCoatBones(scene) {
       const v = W0.getComponent(i, k);
       if (arms.has(b) && Math.abs(x) < 1 && y < 4.4) { b = spine; stray += v; } // belt ties weighted to the hands
       if (shins.has(b) && y > 2.6) b = shins.get(b);
-      add(b, v);
+      // the sides of the coat hang a fifth from the upper arms, right down to the hips: a raised
+      // arm would carry them off like a sack. Only the cloth near the armpit follows the arm.
+      if (sleeves.has(b)) {
+        const armX = 0.65 + (5.21 - y) * 0.9; // the arm slopes out from the shoulder
+        const onBody = 1 - THREE.MathUtils.smoothstep(Math.abs(x), armX - 0.5, armX - 0.3);
+        const keep = 1 - onBody * (1 - THREE.MathUtils.smoothstep(y, 4.5, 5.2));
+        add(y > 4.67 ? ix('spine003') : y > 4.2 ? ix('spine002') : y > 3.75 ? ix('spine001') : spine, v * (1 - keep));
+        add(b, v * keep);
+      } else add(b, v);
     }
     const hung = [...spines].reduce((s, b) => s + (w.get(b) ?? 0), 0);
     const outside = Math.hypot(x / 0.72, (z + 0.1) / 0.5) > 0.85;
     const coat = stray > 0.05 || (y < 3 ? hung > 0.5 && hung < 0.7 : outside && hung > 0.05);
     if (coat && y < 3.8) for (const t of thighs) { add(spine, w.get(t) ?? 0); w.delete(t); }
     if (coat && y < COAT.top) skirt.push(i);
+    else if (y >= COAT.top && y < 4.4 && Math.hypot(x / 0.72, (z + 0.1) / 0.5) > 0.7 && Math.abs(x) < 0.95) waist.push(i);
     weights.push(w);
   }
+
+  // Cloth and lining lie a finger apart at the waist but were weighted separately, so the lining
+  // showed through in patches when he bent. Cloth that lies together moves together.
+  const even = waist.map((i) => {
+    const sum = new Map();
+    for (const j of waist) {
+      const near = 1 - Math.hypot(P.getX(i) - P.getX(j), P.getY(i) - P.getY(j), P.getZ(i) - P.getZ(j)) / 0.3;
+      if (near > 0) for (const [b, v] of weights[j]) sum.set(b, (sum.get(b) ?? 0) + v * near);
+    }
+    return sum;
+  });
+  waist.forEach((i, k) => { weights[i] = even[k]; });
 
   // joints sit in the cloth itself
   const jointAt = (c, y) => {

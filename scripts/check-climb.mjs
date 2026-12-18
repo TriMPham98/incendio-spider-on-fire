@@ -3,20 +3,24 @@
 // Usage: npm run check:climb
 const listeners = {};
 const addEventListener = (type, fn) => { (listeners[type] ??= []).push(fn); };
+const dom = { addEventListener };
 globalThis.window = { addEventListener };
-globalThis.document = { addEventListener, pointerLockElement: null };
+globalThis.document = { addEventListener, pointerLockElement: dom };
 const THREE = await import('three');
 const { createPlayer } = await import('../src/player/player.js');
 const { createWallGait } = await import('../src/player/wallGait.js');
 
 const key = (type, code) => { for (const fn of listeners[type] ?? []) fn({ code, preventDefault() {} }); };
+const mouseMove = (movementX, movementY) => {
+  for (const fn of listeners.mousemove ?? []) fn({ movementX, movementY });
+};
 
 // Cling to a wall facing +Z (into = -Z, so the figure's +x is world -X), hold `keys` for `time` s,
 // then let go for another second.
 function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
   for (const t in listeners) listeners[t].length = 0;
   const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, top, 0));
-  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), { addEventListener }, { colliders: [wall] });
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [wall] });
   const pos = player.object.position, vel = player.velocity, dt = 1 / fps;
   pos.set(0, y, 0.5);
   vel.set(0, 0, -3);
@@ -26,7 +30,7 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
   if (!player.getNetworkState().cl) throw new Error('did not cling');
 
   const gait = createWallGait(), prev = gait.limbs.map(() => new THREE.Vector3()), start = pos.clone();
-  const out = { slip: 0, reach: 0, maxReachX: 0, minDown: 4, steps: 0, maxStepV: 0 };
+  const out = { slip: 0, reach: 0, maxReachX: 0, minDown: 4, minArmGap: Infinity, minLegGap: Infinity, steps: 0, maxStepV: 0 };
   const tick = () => {
     const v0 = vel.clone();
     player.update(dt);
@@ -42,6 +46,9 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
       out.reach = Math.max(out.reach, Math.hypot(l.point.x - l.home.x, l.point.y - l.home.y));
       out.maxReachX = Math.max(out.maxReachX, Math.abs(l.reachX));
     });
+    const ax = gait.limbs.map((l) => -(l.point.x - pos.x));
+    out.minArmGap = Math.min(out.minArmGap, ax[1] - ax[0]);
+    out.minLegGap = Math.min(out.minLegGap, ax[3] - ax[2]);
     out.minDown = Math.min(out.minDown, down);
     return true;
   };
@@ -90,6 +97,8 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   check(`${name}: slip of a planted limb (m)`, r.slip, 0, 1e-6);
   check(`${name}: farthest limb from its home (m)`, r.reach, 0.15, 0.6);
   check(`${name}: min planted limbs at once`, r.minDown, 2, 4);
+  check(`${name}: arms never cross laterally (m gap)`, r.minArmGap, 0.01, 2);
+  check(`${name}: legs never cross laterally (m gap)`, r.minLegGap, 0.01, 2);
   if (keys.includes('KeyD')) check(`${name}: sideways reach drives trunk`, r.maxReachX, 0.5, 1.3);
   check(`${name}: steps per limb per second`, r.cadence, 1.5, 3.3);
   check(`${name}: hardest speed change in a frame (m/s)`, r.maxStepV, 0, 1);
@@ -263,6 +272,280 @@ check('S down to the street (final height, m)', climb({ keys: ['KeyS'], y: 3, ti
   key('keyup', 'KeyW');
   key('keyup', 'ShiftLeft');
   check('wall-sprint into un-clearable ceiling does not machine-gun cling', flips, 0, 3);
+}
+
+// Helper: cling onto +Z face of colliders at (x, y, 0.5)
+function clingAt(colliders, x = 0, y = 20) {
+  for (const t in listeners) listeners[t].length = 0;
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), { addEventListener }, { colliders });
+  const pos = player.object.position, vel = player.velocity;
+  pos.set(x, y, 0.5);
+  vel.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 20 && !player.getNetworkState().cl; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  if (!player.getNetworkState().cl) throw new Error('did not cling');
+  return player;
+}
+
+// Outer convex building corner wrap: holding D crawls seamlessly around all 4 sides of a skyscraper
+// without falling off, losing grip, or stalling after rounding each corner.
+{
+  const tower = new THREE.Box3(new THREE.Vector3(-4, 0, -8), new THREE.Vector3(4, 60, 0));
+  const player = clingAt([tower], 1.5, 20);
+  const pos = player.object.position;
+  key('keydown', 'KeyD');
+  let alwaysClinging = true, sawPlusX = false, sawMinusZ = false, sawMinusX = false, returnedPlusZ = false;
+  let minGrip = 1, minPlanted = 4;
+  for (let i = 0; i < 12 * 60; i++) {
+    player.update(1 / 60);
+    if (!player.getNetworkState().cl) { alwaysClinging = false; break; }
+    if (pos.x > 4.2 && pos.z < -1.5 && pos.z > -6.5) sawPlusX = true;
+    if (sawPlusX && pos.z < -8.2 && pos.x < 2.5 && pos.x > -2.5) sawMinusZ = true;
+    if (sawMinusZ && pos.x < -4.2 && pos.z > -6.5 && pos.z < -1.5) sawMinusX = true;
+    if (sawMinusX && pos.z > 0.2 && pos.x > -2.5) returnedPlusZ = true;
+    const g = player.object.children[0];
+    // check real rig gait grip & planted count if accessible via gait
+    if (g?.userData) { /* noop */ }
+  }
+  key('keyup', 'KeyD');
+  check('outer corner wrap (D): stays clinging around all 4 faces', alwaysClinging ? 1 : 0, 1, 1);
+  check('outer corner wrap (D): reached +X face', sawPlusX ? 1 : 0, 1, 1);
+  check('outer corner wrap (D): reached -Z face', sawMinusZ ? 1 : 0, 1, 1);
+  check('outer corner wrap (D): reached -X face', sawMinusX ? 1 : 0, 1, 1);
+  check('outer corner wrap (D): completed full 360 loop back to +Z', returnedPlusZ ? 1 : 0, 1, 1);
+}
+
+// Outer convex corner wrap left (A), fast (Shift+D), and diagonal upward spiral (W+D)
+{
+  const tower = new THREE.Box3(new THREE.Vector3(-4, 0, -12), new THREE.Vector3(4, 60, 0));
+  // Left wrap with A onto -X face
+  const pLeft = clingAt([tower], -2.0, 20);
+  key('keydown', 'KeyA');
+  let clungA = true;
+  for (let i = 0; i < 180; i++) {
+    pLeft.update(1 / 60);
+    if (!pLeft.getNetworkState().cl) { clungA = false; break; }
+  }
+  key('keyup', 'KeyA');
+  check('outer corner wrap (A): stays clinging around left corner', clungA ? 1 : 0, 1, 1);
+  check('outer corner wrap (A): reaches -X face (x < -4.3, z < -2)', (pLeft.object.position.x < -4.3 && pLeft.object.position.z < -2) ? 1 : 0, 1, 1);
+
+  // Fast Shift+D wrap onto +X face
+  const pFast = clingAt([tower], 2.0, 20);
+  key('keydown', 'KeyD');
+  key('keydown', 'ShiftLeft');
+  let clungFast = true;
+  for (let i = 0; i < 120; i++) {
+    pFast.update(1 / 60);
+    if (!pFast.getNetworkState().cl) { clungFast = false; break; }
+  }
+  key('keyup', 'KeyD');
+  key('keyup', 'ShiftLeft');
+  check('outer corner wrap (Shift+D): stays clinging at fast crawl', clungFast ? 1 : 0, 1, 1);
+  check('outer corner wrap (Shift+D): advances well along +X face (z < -4)', pFast.object.position.z, -12, -4);
+
+  // Diagonal W+D spirals smoothly upward around the corner
+  const pDiag = clingAt([tower], 2.2, 15);
+  key('keydown', 'KeyW');
+  key('keydown', 'KeyD');
+  let clungDiag = true;
+  for (let i = 0; i < 150; i++) {
+    pDiag.update(1 / 60);
+    if (!pDiag.getNetworkState().cl) { clungDiag = false; break; }
+  }
+  key('keyup', 'KeyW');
+  key('keyup', 'KeyD');
+  check('outer corner wrap (W+D): stays clinging diagonally', clungDiag ? 1 : 0, 1, 1);
+  check('outer corner wrap (W+D): wraps onto +X face (z < -1)', pDiag.object.position.z, -12, -1);
+  check('outer corner wrap (W+D): continues climbing upward (y > 19)', pDiag.object.position.y, 19, 30);
+}
+
+// Inner concave L-corner wrap: crawling D or A into a deep perpendicular building wing turns smoothly
+// onto the perpendicular face instead of getting stuck grinding in the corner.
+{
+  const mainWall = new THREE.Box3(new THREE.Vector3(-20, 0, -10), new THREE.Vector3(20, 60, 0));
+  const rightWing = new THREE.Box3(new THREE.Vector3(4, 0, 0), new THREE.Vector3(14, 60, 14));
+  const leftWing = new THREE.Box3(new THREE.Vector3(-14, 0, 0), new THREE.Vector3(-4, 60, 14));
+  const pInR = clingAt([mainWall, rightWing, leftWing], 1.5, 20);
+  key('keydown', 'KeyD');
+  let clungInR = true;
+  for (let i = 0; i < 180; i++) {
+    pInR.update(1 / 60);
+    if (!pInR.getNetworkState().cl) { clungInR = false; break; }
+  }
+  key('keyup', 'KeyD');
+  check('inner corner wrap (D): stays clinging onto perpendicular wing', clungInR ? 1 : 0, 1, 1);
+  check('inner corner wrap (D): crawls out along -X wing face (z > 4)', pInR.object.position.z, 4, 15);
+
+  const pInL = clingAt([mainWall, rightWing, leftWing], -1.5, 20);
+  key('keydown', 'KeyA');
+  let clungInL = true;
+  for (let i = 0; i < 180; i++) {
+    pInL.update(1 / 60);
+    if (!pInL.getNetworkState().cl) { clungInL = false; break; }
+  }
+  key('keyup', 'KeyA');
+  check('inner corner wrap (A): stays clinging onto perpendicular wing', clungInL ? 1 : 0, 1, 1);
+  check('inner corner wrap (A): crawls out along +X wing face (z > 4)', pInL.object.position.z, 4, 15);
+}
+
+// Shallow billboard protrusion (0.55 m): crawling sideways steps out over it and back onto the main
+// facade without falsely wrapping onto the thin side bezel.
+{
+  const wall = new THREE.Box3(new THREE.Vector3(-30, 0, -20), new THREE.Vector3(30, 60, 0));
+  const billboard = new THREE.Box3(new THREE.Vector3(1, 14, 0), new THREE.Vector3(4, 26, 0.55));
+  const player = clingAt([wall, billboard], -0.5, 20);
+  key('keydown', 'KeyD');
+  let clung = true;
+  for (let i = 0; i < 240; i++) {
+    player.update(1 / 60);
+    if (!player.getNetworkState().cl) { clung = false; break; }
+  }
+  key('keyup', 'KeyD');
+  check('shallow billboard pass: stays clinging across billboard', clung ? 1 : 0, 1, 1);
+  check('shallow billboard pass: clears past billboard onto main facade (x > 5)', player.object.position.x, 5, 16);
+  check('shallow billboard pass: settles back flush on main facade (z ~ 0.4)', player.object.position.z, 0.35, 0.50);
+}
+
+// Jumping (Space) mid-corner-wrap kicks cleanly off the corner without clipping or teleporting into the tower.
+{
+  const tower = new THREE.Box3(new THREE.Vector3(-4, 0, -12), new THREE.Vector3(4, 60, 0));
+  const player = clingAt([tower], 3.2, 20);
+  const pos = player.object.position;
+  key('keydown', 'KeyD');
+  let jumped = false, clipped = false;
+  for (let i = 0; i < 120; i++) {
+    player.update(1 / 60);
+    if (!jumped && pos.x > 4.05 && pos.z > 0.1) {
+      key('keydown', 'Space');
+      player.update(1 / 60);
+      key('keyup', 'Space');
+      jumped = true;
+    }
+    if (jumped && pos.x < 3.6 && pos.z < -0.4) clipped = true;
+  }
+  key('keyup', 'KeyD');
+  check('jump mid-corner-wrap: triggered during wrap arc', jumped ? 1 : 0, 1, 1);
+  check('jump mid-corner-wrap: kicks cleanly clear without clipping into building', clipped ? 0 : 1, 1, 1);
+  check('jump mid-corner-wrap: ends well outside corner', Math.hypot(Math.max(0, pos.x - 4), Math.max(0, pos.z)), 2, 30);
+}
+
+// Multi-face wallGait straddle check: sweeping 90° around a corner keeps all limbs gripped with
+// each limb oriented to its own face normal (no dead zone mid-turn).
+{
+  const { createColliderGrid } = await import('../src/world/colliderGrid.js');
+  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-10, 0, -10), new THREE.Vector3(10, 40, 0))]);
+  const gait = createWallGait();
+  const root = new THREE.Vector3(9.6, 15, 0.401);
+  let minGrip = 1, minPlanted = 4, sawDualFaces = false;
+  // Walk to corner, sweep 90° around (10, 0), and continue onto +X face
+  for (let i = 0; i < 180; i++) {
+    const t = i / 60;
+    let yaw = Math.PI, side = -3.2;
+    if (t < 0.25) {
+      root.set(9.2 + 3.2 * t, 15, 0.401);
+    } else if (t < 0.50) {
+      const a = (t - 0.25) / 0.25;
+      const th = a * Math.PI * 0.5;
+      root.set(10 + 0.401 * Math.sin(th), 15, 0.401 * Math.cos(th));
+      yaw = Math.PI + th;
+    } else {
+      root.set(10.401, 15, -3.2 * (t - 0.50));
+      yaw = Math.PI * 1.5;
+    }
+    gait.update(1 / 60, root, yaw, 0, side, 0, false, grid);
+    let planted = 0, onZ = false, onX = false;
+    for (const l of gait.limbs) {
+      minGrip = Math.min(minGrip, l.grip);
+      if (l.swing < 0) planted++;
+      if (l.normal.z > 0.8) onZ = true;
+      if (l.normal.x > 0.8) onX = true;
+    }
+    if (onZ && onX) sawDualFaces = true;
+    minPlanted = Math.min(minPlanted, planted);
+  }
+  const finalOnX = gait.limbs.every((l) => l.normal.x > 0.9);
+  check('corner gait straddle: limbs retain grip through 90° sweep', minGrip, 0.95, 1);
+  check('corner gait straddle: >= 2 limbs always planted', minPlanted, 2, 4);
+  check('corner gait straddle: limbs simultaneously grip both corner faces mid-turn', sawDualFaces ? 1 : 0, 1, 1);
+  check('corner gait straddle: all 4 limbs settle onto new +X face normal', finalOnX ? 1 : 0, 1, 1);
+}
+
+// Camera orbit in wall-walk rotates Spider-Man along the facade (sideways & head-down),
+// aligns W movement with the camera heading, and keeps prowling chest close to the wall.
+{
+  for (const t in listeners) listeners[t].length = 0;
+  const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0));
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [wall] });
+  const pos = player.object.position, vel = player.velocity;
+  pos.set(0, 30, 0.5);
+  vel.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 20 && !player.getNetworkState().cl; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  if (!player.getNetworkState().cl) throw new Error('did not cling for orbit test');
+  for (let i = 0; i < 30; i++) player.update(1 / 60);
+  const g = player.object.children[0];
+  const hips = g.children[0];
+  check('prowling wall-crawl chest/hips hug close to wall (hipsPZ m)', hips.position.z, 0.09, 0.16);
+
+  // Orbit mouse right by 90° -> Spider-Man rotates clockwise (+PI/2) and W crawls +X along wall
+  mouseMove(Math.round((Math.PI / 2) / 0.0025), 0);
+  for (let i = 0; i < 45; i++) player.update(1 / 60);
+  check('camera orbit 90° right rotates hero sideways (roll rad)', g.rotation.z, 1.35, 1.75);
+  const xBefore = pos.x;
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 60; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  check('holding W after 90° right orbit crawls right (+X m)', pos.x - xBefore, 2.5, 3.6);
+
+  // Orbit back to center and pitch down steeply -> Spider-Man rotates head-down (+-PI) and W crawls down
+  mouseMove(-Math.round((Math.PI / 2) / 0.0025), Math.round(0.95 / 0.0025));
+  for (let i = 0; i < 60; i++) player.update(1 / 60);
+  check('camera pitched steeply down rotates hero head-down (|roll| rad)', Math.abs(g.rotation.z), 2.8, 3.25);
+  const yBefore = pos.y;
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 60; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  check('holding W while head-down crawls downward (-Y m)', yBefore - pos.y, 2.5, 3.6);
+}
+
+// Releasing Shift+W together (or W before Shift, or Shift while orbiting) during a vertical wall-sprint
+// always transitions cleanly back into wall-walk without ever falling off the building.
+for (const mode of ['releaseBoth', 'releaseWFirst', 'releaseShiftOrbit']) {
+  for (const t in listeners) listeners[t].length = 0;
+  const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 120, 0));
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [wall] });
+  const pos = player.object.position, vel = player.velocity;
+  pos.set(0, 15, 0.5);
+  vel.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 20 && !player.getNetworkState().cl; i++) player.update(1 / 60);
+  key('keydown', 'ShiftLeft');
+  for (let i = 0; i < 90; i++) player.update(1 / 60);
+  const yRelease = pos.y;
+  if (mode === 'releaseBoth') {
+    key('keyup', 'ShiftLeft');
+    key('keyup', 'KeyW');
+  } else if (mode === 'releaseWFirst') {
+    key('keyup', 'KeyW');
+    for (let i = 0; i < 15; i++) player.update(1 / 60);
+    key('keyup', 'ShiftLeft');
+  } else {
+    mouseMove(Math.round(0.9 / 0.0025), 0);
+    key('keyup', 'ShiftLeft');
+  }
+  let fellOff = false;
+  for (let i = 0; i < 90; i++) {
+    player.update(1 / 60);
+    const ns = player.getNetworkState();
+    if (!ns.cl && ns.mv !== 8) fellOff = true;
+  }
+  key('keyup', 'KeyW');
+  key('keyup', 'ShiftLeft');
+  check(`wall-sprint -> wall-walk (${mode}) stays clung (no fall)`, fellOff ? 0 : 1, 1, 1);
+  check(`wall-sprint -> wall-walk (${mode}) did not drop height (m)`, pos.y - yRelease, -0.5, 12);
 }
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

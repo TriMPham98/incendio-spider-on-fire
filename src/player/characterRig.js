@@ -4,6 +4,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { createHand } from './handPoses.js';
 import { createBodyContacts } from './bodyContacts.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
+import { addFingerBones } from './fingerBones.js';
 import '../render/volumeSkinning.js';
 
 // ===========================================================================
@@ -25,6 +26,31 @@ import '../render/volumeSkinning.js';
 
 const BASE = import.meta.env?.BASE_URL ?? '/';
 const HIPS_REST_Y = 0.95; // hero.js: hips.position.y without bob
+
+// Local transform of `bone` in the pose its skin was painted in, or null. The files are saved in
+// other poses, so a bone's own quaternion does not tell.
+function paintedPose(bone, meshes) {
+  for (const { skeleton: { bones, boneInverses } } of meshes) {
+    const i = bones.indexOf(bone), p = bones.indexOf(bone.parent);
+    if (i < 0 || p < 0) continue;
+    const at = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    boneInverses[p].clone().multiply(boneInverses[i].clone().invert()).decompose(at, q, s);
+    return q;
+  }
+  return null;
+}
+
+// Miles's file was saved with both heel bones twisted round, which left a spur behind each ankle.
+function straightenHeels(scene) {
+  const meshes = [];
+  scene.traverse((o) => { if (o.isSkinnedMesh) meshes.push(o); });
+  for (const name of ['heel.02.L', 'heel.02.R']) {
+    const bone = findBone(meshes.flatMap((m) => m.skeleton.bones), name);
+    const q = bone && paintedPose(bone, meshes);
+    if (q) bone.quaternion.copy(q);
+  }
+  scene.updateMatrixWorld(true);
+}
 
 const limbs = (n) => [
   [n.upperArmL, (r) => r.armR.pivot],
@@ -61,6 +87,7 @@ const RIGS = {
     };
     return {
       url: `${BASE}models/miles.glb`,
+      prepare: straightenHeels,
       height: 1.9, // metres, head top to soles
       armSplay: 0.22, // outward lean of the rest-pose upper arms (tan of the angle)
       hips: 'spine', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
@@ -144,13 +171,13 @@ const RIGS = {
 
 // Spider-Man Noir: a static Fortnite mesh rigged in Blender with Miles's Rigify bone
 // names and bone-unit scale (so the same palm offset lands in the hand). The trench
-// coat skirt gets its own bones on load (cloth.js).
+// coat skirt (cloth.js) and the fingers (fingerBones.js) get their own bones on load.
 RIGS.noir = {
   ...RIGS.miles,
   url: `${BASE}models/noir.glb`,
   height: 1.95, // includes the fedora
   armSplay: 0.3, // the coat is wider at the hips than Miles's suit
-  prepare: addCoatBones,
+  prepare(scene) { addCoatBones(scene); addFingerBones(scene); },
   skirt: 0.34, // metres below the hips the hands must also clear
   cloth: {
     chains: coatChains,
@@ -571,6 +598,39 @@ function attach(rig, model, cfg) {
     obj.scale.setScalar(1);
   });
 
+  // ---- raised arms: the box rig lifts an arm by swinging it forward and up, which leaves the
+  // upper arm half a turn round from the pose its skin was painted in, and the shoulder wrings.
+  // Turn the whole arm back about its own length, as a real shoulder does on the way up.
+  const raised = arms.map(({ upper, lower }, i) => ({
+    upper, arm: i === 0 ? rig.armL : rig.armR, side: i === 0 ? 1 : -1,
+    painted: paintedPose(upper, skinnedMeshes)?.invert(),
+    axis: lower.position.clone().normalize(),
+    twist: Math.PI / 2, // how far round it reads now
+    turn: 0, // how much of that is taken back
+  })).filter((r) => r.painted && r.upper === arms[r.side > 0 ? 0 : 1].lower.parent);
+  function unwringShoulders(dt) {
+    const most = 14 * dt; // rad: an arm thrown up in a few frames still turns over smoothly
+    for (const r of raised) {
+      const { upper, arm, side, painted, axis } = r;
+      const up = _a.set(0, -1, 0).applyQuaternion(arm.pivot.quaternion).y;
+      const w = THREE.MathUtils.smoothstep(up, 0.25, 0.85);
+      if (w <= 0 && Math.abs(r.turn) < 1e-3) { // arms going up start near a quarter turn
+        r.twist = Math.PI / 2;
+        r.turn = 0;
+        continue;
+      }
+      _q.multiplyQuaternions(painted, upper.quaternion);
+      const twist = 2 * Math.atan2(_b.set(_q.x, _q.y, _q.z).dot(axis), _q.w) * side;
+      // the same turn can be read either way round: stay with the last reading, so the arm never snaps
+      r.twist += Math.atan2(Math.sin(twist - r.twist), Math.cos(twist - r.twist));
+      // turning a bent arm carries the hand sideways, so do less of it
+      const straight = 1 - THREE.MathUtils.smoothstep(Math.abs(arm.fore.rotation.x), 0.5, 1.4);
+      const turn = -r.twist * w * (0.5 + 0.35 * straight);
+      r.turn += THREE.MathUtils.clamp(turn - r.turn, -most, most);
+      upper.quaternion.multiply(_q.setFromAxisAngle(axis, r.turn * side));
+    }
+  }
+
   // reused per-frame quaternions to avoid allocs in the recursion
   const pool = [];
   let poolI = 0;
@@ -597,6 +657,7 @@ function attach(rig, model, cfg) {
       hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt));
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
+      unwringShoulders(dt);
       // hip bob, sway and wall hug: driver metres -> root-parent units
       hipOffset.copy(rig.hips.position).setY(rig.hips.position.y - HIPS_REST_Y)
         .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
@@ -606,7 +667,7 @@ function attach(rig, model, cfg) {
         leader.getWorldQuaternion(_q).multiply(offset);
         bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);
       }
-      cloth?.update(dt, contacts.scale, rig.contact.mode === 'ground' ? contacts.floor : -Infinity, contacts.wall);
+      cloth?.update(dt, contacts.scale, rig.contact.mode === 'ground' ? contacts.floor : -Infinity, contacts.wall, contacts.ledge);
     },
   };
 }
