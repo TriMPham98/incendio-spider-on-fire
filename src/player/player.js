@@ -4,7 +4,7 @@ import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
 import { buildHero, buildEmbers, animate, lerpAngle, applyHeroPalette } from './hero.js';
-import { loadMilesRig } from './milesRig.js';
+import { createCharacterSkin } from './characterRig.js';
 
 // ---------------------------------------------------------------------------
 // Incendio player: third-person controller, wall climbing, ember-tether swing.
@@ -36,7 +36,7 @@ const FLIP_TIME = 0.7;
 const LINES = 36;
 
 const HUD_TEXT =
-  'Click to capture mouse  |  WASD move  |  Shift sprint  |  Space jump  |  Walk into a wall to climb  |  LMB / E: fire ember tether (hold to swing; W reel+pump, A/D steer, Space/release to let go)  |  RMB / Q: zip to anchor';
+  'Click to capture mouse  |  WASD move  |  Shift sprint  |  Space jump  |  Walk into a wall to climb  |  LMB / E: fire ember tether (hold to swing; W reel+pump, A/D steer, Space/release to let go)  |  RMB / Q: zip to anchor  |  Look where you want the swing to carry you  |  Let go as the rope glows to fling farther';
 
 export function createPlayer(scene, camera, domElement, { colliders = [] } = {}) {
   if (DEBUG_BOXES) {
@@ -60,13 +60,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   scene.add(root);
   root.position.set(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
   const embers = buildEmbers(scene);
-  // the box rig is only the pose source for the skinned character: never drawn,
-  // unless the model fails to load
-  rig.group.traverse((o) => { if (o.isMesh) o.visible = false; });
-  let skin = null;
-  loadMilesRig(rig, (s) => { skin = s; }, () => {
-    rig.group.traverse((o) => { if (o.isMesh) o.visible = true; });
-  });
+  // the box rig is the pose source for the skinned character; it is only drawn
+  // when no character is worn (or the model fails to load)
+  const skin = createCharacterSkin(rig);
 
   const audio = createAudio();
 
@@ -98,7 +94,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const lead = new THREE.Vector3();
   let speedSmooth = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
-  let seenAttach = 0, seenFlip = 0;
+  let seenAttach = 0, seenFlip = 0, seenPerfect = 0;
   const baseFov = camera.fov;
 
   const keys = {};
@@ -147,6 +143,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     respawn,
     get climbing() { return climbing; },
     stopClimb() { climbing = false; },
+    // cling to the wall just touched (used when a swing slams into a facade)
+    startClimb() {
+      if (!wallBox || wallBox.max.y - pos.y <= STEP_UP + 1) return false;
+      climbing = true;
+      vel.set(0, 0, 0);
+      return true;
+    },
     moveBody,
   };
 
@@ -268,7 +271,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         if (vel.y > 0) vel.y = 0;
       }
     }
-    if (pos.x >= WORLD.waterfrontX && pos.y <= 0) { // ground plane (land only)
+    if (pos.y <= 0) { // ground plane across Times Square
       pos.y = 0;
       if (vel.y < 0) { if (-vel.y > impact) impact = -vel.y; vel.y = 0; }
       grounded = true;
@@ -408,18 +411,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       }
     }
 
-    // world limits
-    pos.x = THREE.MathUtils.clamp(pos.x, WORLD.riverFarX, WORLD.land.maxX);
-    pos.z = THREE.MathUtils.clamp(pos.z, WORLD.land.minZ, WORLD.land.maxZ);
-    if (pos.y > 600) { pos.y = 600; if (vel.y > 0) vel.y = 0; }
-    if (pos.x < WORLD.waterfrontX && pos.y < -3) respawn();
-    if (pos.y < -60) respawn();
+    // world limits (soft clamp to the Times Square arena bounds)
+    const pad = 2.0;
+    if (pos.x < WORLD.land.minX + pad) { pos.x = WORLD.land.minX + pad; if (vel.x < 0) vel.x = 0; }
+    if (pos.x > WORLD.land.maxX - pad) { pos.x = WORLD.land.maxX - pad; if (vel.x > 0) vel.x = 0; }
+    if (pos.z < WORLD.land.minZ + pad) { pos.z = WORLD.land.minZ + pad; if (vel.z < 0) vel.z = 0; }
+    if (pos.z > WORLD.land.maxZ - pad) { pos.z = WORLD.land.maxZ - pad; if (vel.z > 0) vel.z = 0; }
+    if (pos.y > 260) { pos.y = 260; if (vel.y > 0) vel.y = 0; }
+    if (pos.y < -30) respawn();
 
     if (impact > 7) { audio.thump(impact / 35); shake = Math.max(shake, Math.min(0.12, impact * 0.004)); }
 
     // events from the tether ability
     if (swing.attachCount !== seenAttach) { seenAttach = swing.attachCount; fovKick = 7; shake = Math.max(shake, 0.12); }
     if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; flipT = 0; }
+    if (swing.perfectCount !== seenPerfect) { seenPerfect = swing.perfectCount; fovKick = Math.max(fovKick, 9); shake = Math.max(shake, 0.08); }
 
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
@@ -427,7 +433,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (climbing) {
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * 14));
     } else if (hSpeed > 0.5) {
-      facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * 12));
+      // in the air the heading turns slower when nearly still (top of an arc), so the
+      // body does not snap round when horizontal velocity briefly reverses
+      const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8);
+      facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * rate));
     }
     rig.group.rotation.y = facing;
 
@@ -437,6 +446,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const u = swing.ropeDir; // anchor -> hand
       const fwdC = -(u.x * Math.sin(facing) + u.z * Math.cos(facing));
       tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
+    } else if (!grounded && !climbing) {
+      // free flight: dive into a fall, lean back on the rise, more so the faster we travel
+      tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10);
     }
     tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * 10));
 
@@ -455,10 +467,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     lastSprint = sprint;
 
     animate(rig, dt, {
-      swinging, flip: flipAngle, tilt, hSpeed, grounded, climbing,
+      swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vy: vel.y, grounded, climbing,
       climbVel: climbing ? vel.y : 0, sprint, time,
+      tension: swing.tension, anchor: swinging ? swing.anchor : null,
     });
-    skin?.update();
+    skin.update();
     root.updateMatrixWorld(true);
     swing.render(dt);
     embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging);
@@ -553,7 +566,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       camera.position.y += Math.sin(time * 77 + 1.3) * sh;
       camera.position.z += Math.sin(time * 53 + 2.1) * sh;
     }
-    if (camera.position.x >= WORLD.waterfrontX) camera.position.y = Math.max(camera.position.y, 0.4);
+    camera.position.y = Math.max(camera.position.y, 0.4);
     camera.lookAt(camPivot.x + lead.x * 0.5, camPivot.y + 0.1 + lead.y * 0.5, camPivot.z + lead.z * 0.5);
 
     // roll into turns
@@ -578,5 +591,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     grid,
     getNetworkState,
     setSlotAppearance,
+    setCharacter: (id) => skin.set(id),
+    get character() { return skin.wanted; },
   };
 }

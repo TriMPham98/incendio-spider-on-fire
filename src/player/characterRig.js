@@ -1,0 +1,387 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+
+// ===========================================================================
+// Skinned characters driven by the procedural box rig in hero.js.
+//
+// The box rig keeps running (hidden) as the pose source. Each frame every
+// mapped bone takes its driver's model-space rotation (relative to rest) on
+// top of a calibrated rest pose: the GLBs are bound in A/T-poses, so the arm
+// and leg bones are first swung to match the box rig's rest directions (limbs
+// straight down). Twist / helper bones copy the rotation of the bone they
+// shadow, so skin weighted to them does not stay behind. Everything else
+// (clavicles, hands, fingers, feet, hair) keeps its bind-local rotation and
+// follows its parent.
+//
+// Side convention: once a model faces +z, its own left (.L / "L") sits at +x
+// and takes the box rig's +x limbs (armR / legR).
+// ===========================================================================
+
+const BASE = import.meta.env?.BASE_URL ?? '/';
+const HIPS_REST_Y = 0.95; // hero.js: hips.position.y without bob
+
+const limbs = (n) => [
+  [n.upperArmL, (r) => r.armR.pivot],
+  [n.forearmL, (r) => r.armR.fore],
+  [n.upperArmR, (r) => r.armL.pivot],
+  [n.forearmR, (r) => r.armL.fore],
+  [n.thighL, (r) => r.legR.pivot],
+  [n.shinL, (r) => r.legR.shin],
+  [n.thighR, (r) => r.legL.pivot],
+  [n.shinR, (r) => r.legL.shin],
+];
+
+const RIGS = {
+  // Rigify metarig (Sketchfab adds a numeric suffix)
+  miles: (() => {
+    const n = {
+      upperArmL: 'upper_arm.L', forearmL: 'forearm.L', upperArmR: 'upper_arm.R', forearmR: 'forearm.R',
+      thighL: 'thigh.L', shinL: 'shin.L', thighR: 'thigh.R', shinR: 'shin.R',
+    };
+    return {
+      url: `${BASE}models/miles.glb`,
+      height: 1.9, // metres, head top to soles
+      armSplay: 0.22, // outward lean of the rest-pose upper arms (tan of the angle)
+      hips: 'spine', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
+      limbs: limbs(n),
+      // [bone, driver, fraction of the driver's rotation relative to its parent's]
+      spine: [
+        ['spine', 'hips', 1],
+        ['spine.001', 'torso', 0.35],
+        ['spine.002', 'torso', 0.7],
+        ['spine.003', 'torso', 1],
+        ['spine.004', 'head', 0.3],
+        ['spine.005', 'head', 0.6],
+        ['head', 'head', 1],
+      ],
+      follow: [],
+      hands: ['hand.R', 'hand.L'], // gauntlets[0] (box armL, -x), gauntlets[1] (box armR, +x)
+      palm: [0, 0.35, 0], // in hand-bone units (Rigify bones run along +y)
+      hide: null,
+    };
+  })(),
+
+  // 3ds Max Biped skeleton (Bip001 ...), bones run along +x
+  gwen: (() => {
+    const n = {
+      upperArmL: 'Bip001 L UpperArm', forearmL: 'Bip001 L Forearm',
+      upperArmR: 'Bip001 R UpperArm', forearmR: 'Bip001 R Forearm',
+      thighL: 'Bip001 L Thigh', shinL: 'Bip001 L Calf',
+      thighR: 'Bip001 R Thigh', shinR: 'Bip001 R Calf',
+    };
+    return {
+      url: `${BASE}models/gwen.glb`,
+      height: 1.78,
+      armSplay: 0.2,
+      hips: 'Bip001 Pelvis', head: 'Bip001 Head', armL: n.upperArmL, armR: n.upperArmR,
+      limbs: limbs(n),
+      spine: [
+        ['Bip001 Pelvis', 'hips', 1],
+        ['Bip001 Spine', 'torso', 0.35],
+        ['Bip001 Spine1', 'torso', 0.7],
+        ['Bip001 Spine2', 'torso', 1],
+        ['Bip001 Neck', 'head', 0.5],
+        ['Bip001 Head', 'head', 1],
+      ],
+      // [helper bone, bone it shadows]: twist bones and the hip helpers carry skin weights
+      follow: [
+        ['Bip001 LUpArmTwist', n.upperArmL],
+        ['Bip001 RUpArmTwist', n.upperArmR],
+        ['Bip001 L ForeTwist', n.forearmL],
+        ['Bip001 R ForeTwist', n.forearmR],
+        ['Bip001 LThighTwist', n.thighL],
+        ['Bip001 RThighTwist', n.thighR],
+        ['Bonehip_R', n.thighL], // the helper names are swapped: Bonehip_R sits on the left thigh
+        ['Bonehip_L', n.thighR],
+      ],
+      hands: ['Bip001 R Hand', 'Bip001 L Hand'],
+      palm: [0.065, 0, 0],
+      // drop the props baked into the file (Kingpin, web strands) and the unmasked
+      // head variant: the masked "wait head" stays
+      hide: /kingpin|SpiderMan_web|head02_/i,
+    };
+  })(),
+};
+
+// Spider-Man Noir: a static Fortnite mesh rigged in Blender with Miles's Rigify bone
+// names and bone-unit scale (so the same palm offset lands in the hand). The trench
+// coat skirt hangs from `spine` and follows each thigh 40%.
+RIGS.noir = {
+  ...RIGS.miles,
+  url: `${BASE}models/noir.glb`,
+  height: 1.95, // includes the fedora
+  armSplay: 0.3, // the coat is wider at the hips than Miles's suit
+};
+
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
+const _qf = new THREE.Quaternion();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+
+// GLTFLoader sanitizes node names (whitespace -> '_', drops '.:/[]'); Sketchfab adds a numeric suffix.
+const clean = (name) => name.replace(/\s/g, '_').replace(/[[\].:/]/g, '');
+const findBone = (bones, name) => {
+  const want = clean(name);
+  return bones.find((b) => b.name.replace(/_\d+$/, '') === want);
+};
+
+// Rotation of `node` relative to `top`, from local quaternions (no matrixWorld needed).
+function relQuat(node, top, out) {
+  out.identity();
+  for (let n = node; n && n !== top; n = n.parent) out.premultiply(n.quaternion);
+  return out;
+}
+
+const sources = new Map(); // id -> Promise<THREE.Object3D> (pruned scene, never added to a scene)
+
+function loadSource(id) {
+  const cfg = RIGS[id];
+  if (!cfg) return Promise.reject(new Error(`unknown character ${id}`));
+  if (!sources.has(id)) {
+    const p = new GLTFLoader().loadAsync(cfg.url).then((gltf) => {
+      const scene = gltf.scene;
+      const drop = [];
+      scene.traverse((o) => {
+        if (!o.isMesh) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        if (cfg.hide && mats.some((m) => cfg.hide.test(m.name))) drop.push(o);
+      });
+      for (const o of drop) o.removeFromParent();
+      return scene;
+    });
+    p.catch(() => sources.delete(id)); // allow a retry
+    sources.set(id, p);
+  }
+  return sources.get(id);
+}
+
+/** Warm the cache so picking a character in the title screen swaps instantly. */
+export function preloadCharacter(id) {
+  loadSource(id).catch(() => {});
+}
+
+const setBoxVisible = (rig, visible) => {
+  rig.hips.traverse((o) => { if (o.isMesh) o.visible = visible; });
+  for (const gl of rig.gauntlets) gl.visible = visible;
+};
+
+/**
+ * Per-rig skin controller: swaps the skinned character driven by `rig`.
+ * set(null) shows the procedural box hero; set('gwen') loads (cached) and attaches.
+ */
+export function createCharacterSkin(rig, { onChange } = {}) {
+  // where the gauntlet anchors live on the box rig, restored on detach
+  const home = rig.gauntlets.map((g) => ({
+    parent: g.parent, position: g.position.clone(), quaternion: g.quaternion.clone(), scale: g.scale.clone(),
+  }));
+  let current = null; // attached skin
+  let currentId = null;
+  let wanted = null;
+  let token = 0;
+
+  function detach() {
+    if (!current) return;
+    current.holder.removeFromParent();
+    rig.gauntlets.forEach((g, i) => {
+      const h = home[i];
+      h.parent.add(g);
+      g.position.copy(h.position); g.quaternion.copy(h.quaternion); g.scale.copy(h.scale);
+    });
+    current = null;
+    currentId = null;
+  }
+
+  function set(id) {
+    id = RIGS[id] ? id : null;
+    wanted = id;
+    const my = ++token;
+    if (!id) {
+      const changed = currentId !== null;
+      detach();
+      setBoxVisible(rig, true);
+      if (changed) onChange?.(null);
+      return;
+    }
+    if (id === currentId) return;
+    loadSource(id).then((src) => {
+      if (my !== token) return;
+      detach();
+      current = attach(rig, cloneSkinned(src), RIGS[id]);
+      currentId = id;
+      setBoxVisible(rig, false);
+      onChange?.(id);
+    }).catch((err) => {
+      if (my !== token) return;
+      console.warn(`[character] ${id} failed to load, falling back to the box hero`, err);
+      detach();
+      setBoxVisible(rig, true);
+      onChange?.(null);
+    });
+  }
+
+  return {
+    set,
+    get id() { return currentId; },
+    get wanted() { return wanted; },
+    update() { current?.update(); },
+    dispose() { token++; detach(); },
+  };
+}
+
+function attach(rig, model, cfg) {
+  const g = rig.group;
+  // holder: the model's orientation + scale fix, under rig.group so facing/tilt/flip apply
+  const holder = new THREE.Group();
+  holder.add(model);
+
+  const skinnedMeshes = [];
+  model.traverse((o) => {
+    if (o.isSkinnedMesh) {
+      skinnedMeshes.push(o);
+      o.castShadow = true;
+      o.receiveShadow = true;
+      o.frustumCulled = false; // bounds are bind-pose only
+      if (o.material.map) o.material.map.anisotropy = 4;
+    }
+  });
+  const bones = skinnedMeshes[0].skeleton.bones; // every mesh shares one skeleton
+  const B = (n) => {
+    const b = findBone(bones, n);
+    if (!b) throw new Error(`bone "${n}" not found`);
+    return b;
+  };
+
+  // calibrate with rig.group detached and at the origin, so world space == rig.group space
+  // (the player root sits wherever the player is when the model finishes loading)
+  const gParent = g.parent;
+  gParent?.remove(g);
+  const savedQ = g.quaternion.clone(), savedP = g.position.clone();
+  g.quaternion.identity(); g.position.set(0, 0, 0);
+  g.add(holder);
+  g.updateMatrixWorld(true);
+
+  // ---- orient: up = hips->head, left = R arm -> L arm; want up=+Y, left=+X, fwd=+Z
+  const wp = (b, v) => b.getWorldPosition(v);
+  const up = wp(B(cfg.head), _a).sub(wp(B(cfg.hips), new THREE.Vector3())).normalize();
+  const left = wp(B(cfg.armL), _b).sub(wp(B(cfg.armR), new THREE.Vector3()));
+  left.addScaledVector(up, -left.dot(up)).normalize();
+  const fwd = new THREE.Vector3().crossVectors(left, up);
+  const basis = new THREE.Matrix4().makeBasis(left, up, fwd); // model axes -> world
+  holder.quaternion.setFromRotationMatrix(basis).invert();
+  g.updateMatrixWorld(true);
+
+  // ---- scale + ground: soles at y=0 (rig.group's origin is the feet), height = cfg.height
+  // skinned vertices in world space (computeBoundingBox ignores the armature's own scale)
+  const box = new THREE.Box3();
+  const vtx = new THREE.Vector3();
+  for (const m of skinnedMeshes) {
+    const n = m.geometry.attributes.position.count;
+    for (let i = 0; i < n; i += 5) box.expandByPoint(m.localToWorld(m.getVertexPosition(i, vtx)));
+  }
+  const s = cfg.height / (box.max.y - box.min.y);
+  holder.scale.setScalar(s);
+  holder.position.set(-(box.min.x + box.max.x) / 2 * s, -box.min.y * s, -(box.min.z + box.max.z) / 2 * s);
+  g.updateMatrixWorld(true);
+
+  // ---- calibrate rest pose in rig.group space (rig.group is at identity here)
+  const modelQ = (o, out) => o.getWorldQuaternion(out);
+  const drive = new Map(); // bone -> { rest: Quaternion (model space), get(q) }
+  const dirTo = (bone, child, out) => wp(child, out).sub(wp(bone, new THREE.Vector3())).normalize();
+  const upperArms = new Set([B(cfg.armL), B(cfg.armR)]);
+
+  for (const [name, getDriver] of cfg.limbs) {
+    const bone = B(name);
+    const child = bone.children.find((c) => c.isBone);
+    const rest = modelQ(bone, new THREE.Quaternion());
+    // rest direction: straight down like the box rig; upper arms splay out a little so
+    // the hands clear the hips (the skinned bodies are narrower than the box hero)
+    const side = Math.sign(wp(bone, _b).x);
+    _b.set(upperArms.has(bone) ? side * cfg.armSplay : 0, -1, 0).normalize();
+    const align = new THREE.Quaternion().setFromUnitVectors(dirTo(bone, child, _a), _b);
+    rest.premultiply(align);
+    const driver = getDriver(rig);
+    drive.set(bone, { rest, get: (out) => relQuat(driver, g, out) });
+  }
+  const spineDrivers = { hips: rig.hips, torso: rig.torso, head: rig.head };
+  const spineParent = { hips: null, torso: rig.hips, head: rig.torso };
+  for (const [name, key, frac] of cfg.spine) {
+    const bone = findBone(bones, name);
+    if (!bone) continue;
+    const rest = modelQ(bone, new THREE.Quaternion());
+    const driver = spineDrivers[key], parent = spineParent[key];
+    drive.set(bone, {
+      rest,
+      get: (out) => {
+        relQuat(driver, g, out);
+        if (frac < 1 && parent) out.slerp(relQuat(parent, g, _q2), 1 - frac);
+        return out;
+      },
+    });
+  }
+
+  // helpers keep their bind offset from the bone they shadow:
+  // helper = leaderNow * leaderBind^-1 * helperBind
+  const follow = new Map(); // bone -> { lead: drive entry, offset }
+  for (const [name, leaderName] of cfg.follow) {
+    const bone = findBone(bones, name);
+    const leader = B(leaderName);
+    if (!bone) continue;
+    const offset = modelQ(leader, new THREE.Quaternion()).invert().multiply(modelQ(bone, new THREE.Quaternion()));
+    follow.set(bone, { lead: drive.get(leader), offset });
+  }
+
+  // roots of the bone forest that hold driven bones, with the constant rotation above each
+  const rootOf = (b) => { while (b.parent?.isBone) b = b.parent; return b; };
+  const roots = [...new Set([...drive.keys(), ...follow.keys()].map(rootOf))]
+    .map((bone) => ({ bone, baseQ: modelQ(bone.parent, new THREE.Quaternion()) }));
+  // hip bob moves the root above the hips (driver metres -> root-parent units)
+  const bobRoot = roots.find((r) => r.bone === rootOf(B(cfg.hips)));
+  const hipRest = bobRoot.bone.position.clone();
+  const parentWorldScale = new THREE.Vector3();
+  bobRoot.bone.parent.getWorldScale(parentWorldScale);
+  const hipUpLocal = new THREE.Vector3(0, 1, 0)
+    .applyQuaternion(_q.copy(bobRoot.baseQ).invert()); // model +Y in root-parent space
+
+  g.quaternion.copy(savedQ); g.position.copy(savedP);
+  gParent?.add(g);
+
+  // ---- hand anchors (embers / web origin) move to the skinned hands
+  rig.gauntlets.forEach((obj, i) => {
+    B(cfg.hands[i]).add(obj);
+    obj.position.fromArray(cfg.palm);
+    obj.rotation.set(0, 0, 0);
+    obj.scale.setScalar(1);
+  });
+
+  // reused per-frame quaternions to avoid allocs in the recursion
+  const pool = [];
+  let poolI = 0;
+  function apply(bone, parentQ) {
+    const d = drive.get(bone);
+    if (d) {
+      d.get(_q).multiply(d.rest);
+      bone.quaternion.copy(parentQ).invert().multiply(_q);
+    } else {
+      const f = follow.get(bone);
+      if (f) {
+        f.lead.get(_qf).multiply(f.lead.rest).multiply(f.offset);
+        bone.quaternion.copy(parentQ).invert().multiply(_qf);
+      }
+    }
+    const mine = pool[poolI] ??= new THREE.Quaternion();
+    poolI++;
+    mine.multiplyQuaternions(parentQ, bone.quaternion);
+    for (const c of bone.children) if (c.isBone) apply(c, mine);
+  }
+  return {
+    holder,
+    update() {
+      poolI = 0;
+      for (const r of roots) apply(r.bone, r.baseQ);
+      const bob = (rig.hips.position.y - HIPS_REST_Y) / parentWorldScale.y;
+      bobRoot.bone.position.copy(hipRest).addScaledVector(hipUpLocal, bob);
+    },
+  };
+}

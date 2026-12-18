@@ -1,11 +1,12 @@
 import { createWebSocketServer, READY_STATE } from './ws.js';
+import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 
 export const DEFAULT_MAX_PLAYERS = 3;
 
 const SPAWN_OFFSETS = [
   { x: 0, y: 0, z: 0 },
-  { x: 0, y: 0, z: -2.8 },
-  { x: 0, y: 0, z: 2.8 },
+  { x: -2.6, y: 0, z: 1.8 },
+  { x: 2.6, y: 0, z: 1.8 },
 ];
 
 function sanitizeName(raw, fallback) {
@@ -22,9 +23,9 @@ function sanitizeState(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const swinging = Boolean(raw.sw);
   const state = {
-    x: finite(raw.x, -220),
-    y: finite(raw.y, 2),
-    z: finite(raw.z, 30),
+    x: finite(raw.x, 0),
+    y: finite(raw.y, 0.25),
+    z: finite(raw.z, 14),
     vx: finite(raw.vx, 0),
     vy: finite(raw.vy, 0),
     vz: finite(raw.vz, 0),
@@ -77,6 +78,18 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     return -1;
   }
 
+  // characters are first come, first served: one wearer each
+  function characterHolder(character) {
+    for (const p of players.values()) if (p.character === character) return p;
+    return null;
+  }
+
+  // the requested character if free, else the first free one, else none (box hero)
+  function allocateCharacter(requested) {
+    if (isCharacterId(requested) && !characterHolder(requested)) return requested;
+    return CHARACTER_IDS.find((c) => !characterHolder(c)) ?? null;
+  }
+
   function broadcast(payload, excludeId = null) {
     const raw = JSON.stringify(payload);
     for (const p of players.values()) {
@@ -92,6 +105,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       id: p.id,
       slot: p.slot,
       name: p.name,
+      character: p.character,
       state: p.state,
     };
   }
@@ -102,7 +116,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       maxPlayers,
       players: [...players.values()]
         .sort((a, b) => a.slot - b.slot)
-        .map((p) => ({ id: p.id, slot: p.slot, name: p.name })),
+        .map((p) => ({ id: p.id, slot: p.slot, name: p.name, character: p.character })),
     };
   }
 
@@ -122,9 +136,11 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
 
     const id = `p${nextId++}`;
     let requestedName = '';
+    let requestedCharacter = '';
     try {
       const url = new URL(req.url || '/ws', 'http://localhost');
       requestedName = url.searchParams.get('name') || '';
+      requestedCharacter = url.searchParams.get('char') || '';
     } catch {}
 
     const name = sanitizeName(requestedName, `Player ${slot + 1}`);
@@ -133,6 +149,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       id,
       slot,
       name,
+      character: allocateCharacter(requestedCharacter),
       ws,
       state: null,
       joinedAt: Date.now(),
@@ -146,6 +163,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       id,
       slot,
       name,
+      character: player.character,
       maxPlayers,
       spawnOffset,
       serverTime: Date.now(),
@@ -153,7 +171,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     }));
 
     broadcast({ type: 'join', player: snapshotPlayer(player) }, id);
-    log(`${name} (${id}, slot ${slot + 1}) joined — ${players.size}/${maxPlayers} online`);
+    log(`${name} (${id}, slot ${slot + 1}, ${player.character ?? 'incendio'}) joined — ${players.size}/${maxPlayers} online`);
 
     ws.on('message', (raw, isBinary) => {
       if (isBinary) return;
@@ -180,6 +198,20 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
             broadcast({ type: 'name', id, name: nextName });
             log(`${id} renamed to ${nextName}`);
           }
+          break;
+        }
+        case 'pick': {
+          const want = msg.character === null ? null : msg.character;
+          if (want !== null && !isCharacterId(want)) return;
+          if (want === player.character) return;
+          const holder = want && characterHolder(want);
+          if (holder) {
+            ws.send(JSON.stringify({ type: 'pick-denied', character: want, by: holder.name }));
+            return;
+          }
+          player.character = want;
+          broadcast({ type: 'character', id, character: want });
+          log(`${player.name} (${id}) is now ${want ?? 'incendio'}`);
           break;
         }
         case 'ping': {

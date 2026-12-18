@@ -4,34 +4,17 @@ import { createCity } from './world/city.js';
 import { createPlayer } from './player/player.js';
 import { createPipeline } from './render/pipeline.js';
 import { initTitleScreen } from './ui/titleScreen.js';
+import { createPlayerTracker } from './ui/playerTracker.js';
 import { createMultiplayer, getSavedCallsign } from './net/multiplayer.js';
-
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-document.body.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 4000);
-
-// Contracts (see README "Team split"):
-//   createEnvironment(scene, renderer) -> { update(dt) }
-//   createCity(scene) -> { colliders: THREE.Box3[], update(dt) }
-//   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
-const environment = createEnvironment(scene, renderer);
-const city = createCity(scene);
-const colliders = [...city.colliders, ...(environment.colliders ?? [])];
-const player = createPlayer(scene, camera, renderer.domElement, { colliders });
-environment.setFocus?.(player.object); // lets the sun's shadow camera follow the player
-const pipeline = createPipeline(renderer, scene, camera);
+import { createCharacterSelect } from './ui/characterSelect.js';
+import { preloadCharacter } from './player/characterRig.js';
+import { CHARACTERS } from './player/characterList.js';
 
 const titleScreen = document.getElementById('title-screen');
 const hud = document.getElementById('hud');
 const mpHud = document.getElementById('mp-hud');
+const minimapWrap = document.getElementById('minimap-wrap');
+const playerMarkers = document.getElementById('player-markers');
 const mpHudDot = document.getElementById('mp-hud-dot');
 const mpHudCount = document.getElementById('mp-hud-count');
 const mpHudPing = document.getElementById('mp-hud-ping');
@@ -41,7 +24,96 @@ const titleMpDot = document.getElementById('title-mp-dot');
 const titleMpText = document.getElementById('title-mp-text');
 const nameInput = document.getElementById('mp-name-input');
 
+let started = !titleScreen;
+let titleController = null;
+let multiplayer = null;
+let rendererRef = null;
+
+for (const c of CHARACTERS) preloadCharacter(c.id); // remote players may wear any of them
+const characterSelect = createCharacterSelect({
+  container: document.getElementById('char-select'),
+  note: document.getElementById('char-note'),
+  onPick: (id) => multiplayer?.pickCharacter(id),
+});
+const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
+
+function revealHud() {
+  if (hud) hud.classList.add('visible');
+  if (mpHud) mpHud.classList.add('visible');
+  if (minimapWrap) minimapWrap.classList.add('visible');
+  if (playerMarkers) playerMarkers.classList.add('visible');
+}
+
+function enterGame() {
+  if (started) return;
+  started = true;
+  if (nameInput && multiplayer) multiplayer.setPlayerName(nameInput.value);
+  revealHud();
+  if (titleScreen) {
+    let done = false;
+    const onTransitionEnd = (e) => {
+      if (e.target === titleScreen && e.propertyName === 'opacity') hide();
+    };
+    const hide = () => {
+      if (done) return;
+      done = true;
+      titleScreen.removeEventListener('transitionend', onTransitionEnd);
+      titleController?.destroy();
+      titleController = null;
+      titleScreen.hidden = true;
+    };
+    titleScreen.addEventListener('transitionend', onTransitionEnd);
+    setTimeout(() => { titleScreen.classList.add('entering'); }, 120);
+    setTimeout(hide, 1100);
+  }
+  try {
+    const lock = rendererRef?.domElement?.requestPointerLock?.();
+    if (lock && typeof lock.catch === 'function') lock.catch(() => {});
+  } catch {}
+}
+
+// Bind title screen immediately so clicking/pressing Enter always responds right away.
+if (titleScreen) {
+  titleController = initTitleScreen({ titleScreen, onEnter: enterGame });
+} else {
+  revealHud();
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+rendererRef = renderer;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.2, 1200);
+
+// Contracts (see README "Team split"):
+//   createEnvironment(scene, renderer) -> { update(dt) }
+//   createCity(scene) -> { colliders: THREE.Box3[], update(dt) }
+//   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
+const environment = createEnvironment(scene, renderer);
+const city = createCity(scene);
+const colliders = [...city.colliders, ...(environment.colliders ?? [])];
+const player = createPlayer(scene, camera, renderer.domElement, { colliders });
+environment.setFocus?.(player.object);
+let pipeline;
+try {
+  pipeline = createPipeline(renderer, scene, camera);
+} catch (err) {
+  console.warn('[pipeline] falling back to direct renderer', err);
+  pipeline = {
+    render() { renderer.render(scene, camera); },
+    setSize(nw, nh) { renderer.setSize(nw, nh); },
+  };
+}
+
 function renderMultiplayerStatus(info) {
+  characterSelect.render(info);
   const dotClass = `mp-status-dot ${info.status}`;
   if (titleMpDot) titleMpDot.className = dotClass;
   if (mpHudDot) mpHudDot.className = dotClass;
@@ -74,7 +146,9 @@ function renderMultiplayerStatus(info) {
       label.textContent = p.name;
       const tag = document.createElement('span');
       tag.className = 'mp-roster-tag';
-      tag.textContent = p.isSelf ? `P${p.slot + 1} · You` : `P${p.slot + 1}`;
+      if (!p.isSelf) tag.dataset.rosterId = p.id;
+      const who = characterLabel(p.character);
+      tag.textContent = p.isSelf ? `P${p.slot + 1} · ${who} · You` : `P${p.slot + 1} · ${who}`;
       li.append(swatch, label, tag);
       mpRoster.appendChild(li);
     }
@@ -94,12 +168,13 @@ function renderMultiplayerStatus(info) {
   }
 }
 
-const multiplayer = createMultiplayer({
+multiplayer = createMultiplayer({
   scene,
   camera,
   player,
   onStatusChange: renderMultiplayerStatus,
 });
+const playerTracker = createPlayerTracker({ camera, player, multiplayer });
 
 if (nameInput) {
   nameInput.value = getSavedCallsign();
@@ -109,49 +184,8 @@ if (nameInput) {
 }
 
 // Debug handle for profiling/headless checks (read-only use).
-window.__game = { renderer, scene, camera, player, colliders, multiplayer };
+window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker };
 player.update(0); // position camera behind hero at spawn before entering
-
-let started = !titleScreen;
-if (started) {
-  if (hud) hud.classList.add('visible');
-  if (mpHud) mpHud.classList.add('visible');
-}
-
-let titleController = null;
-
-function enterGame() {
-  if (started) return;
-  started = true;
-  if (nameInput) multiplayer.setPlayerName(nameInput.value);
-  if (hud) hud.classList.add('visible');
-  if (mpHud) mpHud.classList.add('visible');
-  if (titleScreen) {
-    let done = false;
-    const onTransitionEnd = (e) => {
-      if (e.target === titleScreen && e.propertyName === 'opacity') hide();
-    };
-    const hide = () => {
-      if (done) return;
-      done = true;
-      titleScreen.removeEventListener('transitionend', onTransitionEnd);
-      titleController?.destroy();
-      titleController = null;
-      titleScreen.hidden = true;
-    };
-    titleScreen.addEventListener('transitionend', onTransitionEnd);
-    setTimeout(() => { titleScreen.classList.add('entering'); }, 120);
-    setTimeout(hide, 1100);
-  }
-  try {
-    const lock = renderer.domElement.requestPointerLock?.();
-    if (lock && typeof lock.catch === 'function') lock.catch(() => {});
-  } catch {}
-}
-
-if (titleScreen) {
-  titleController = initTitleScreen({ titleScreen, onEnter: enterGame });
-}
 
 const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
@@ -160,6 +194,7 @@ renderer.setAnimationLoop(() => {
   city.update(dt);
   if (started) player.update(dt);
   multiplayer.update(dt);
+  playerTracker.update(dt);
   pipeline.render(dt);
 });
 

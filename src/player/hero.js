@@ -119,39 +119,124 @@ export function applyHeroPalette(rig, palette) {
 }
 
 const damp = (cur, target, dt, rate = 14) => cur + (target - cur) * (1 - Math.exp(-dt * rate));
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const TAU = Math.PI * 2;
+
+// Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
+// gives follow-through and overshoot (limbs trail, then settle); high stiffness tracks
+// cycle-driven poses tightly. `wrap` keeps angle springs on the short way round.
+function spring(rig, key, target, dt, w, z, wrap = false) {
+  let st = rig._sp[key];
+  if (!st) st = rig._sp[key] = [target, 0];
+  if (wrap) {
+    while (st[0] - target > Math.PI) st[0] -= TAU;
+    while (st[0] - target < -Math.PI) st[0] += TAU;
+  }
+  const n = dt > 1 / 60 ? Math.min(4, Math.ceil(dt * 60)) : 1;
+  const h = dt / n;
+  let x = st[0], v = st[1];
+  for (let i = 0; i < n; i++) {
+    v += (w * w * (target - x) - 2 * z * w * v) * h;
+    x += v * h;
+  }
+  st[0] = x; st[1] = v;
+  return x;
+}
+
+// swing poses, blended by where the hero is in the arc
+// [lLeg, rLeg, lKnee, rKnee, freeArm, freeArmZ, freeFore, lean]
+const POSE_DANGLE = [0.1, -0.15, 0.25, 0.45, 0.1, -0.15, -0.3, 0.05];
+const POSE_DOWN = [0.35, 0.55, 0.35, 0.9, 0.55, -0.35, -0.2, 0.2];      // legs trail, chest leads
+const POSE_BOTTOM = [-0.55, -0.15, 0.35, 0.75, -0.2, -0.25, -0.4, -0.05]; // legs whip through
+const POSE_UP = [-1.35, -0.85, 1.9, 1.5, -1.7, -0.3, -0.5, 0.3];          // tuck, reach for the next line
+const _pose = [0, 0, 0, 0, 0, 0, 0, 0];
 
 const _v = new THREE.Vector3();
+/**
+ * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
+ * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel, sprint,
+ *      time, tension, anchor (world Vector3 of the rope pivot while swinging) }
+ */
 export function animate(rig, dt, s) {
   const { armL, armR, legL, legR, torso, hips, head } = rig;
+  const g = rig.group;
+  rig._sp ??= {};
+  const vy = s.vy ?? 0;
   const moving = s.hSpeed > 0.5;
   const amp = Math.min(s.hSpeed / 12, 1);
   rig._phase = (rig._phase ?? 0) + dt * (s.climbing ? 5 + Math.abs(s.climbVel) * 1.5 : 6 + s.hSpeed * 0.9);
   const sw = Math.sin(rig._phase);
 
+  // landing absorb: knees and hips soak up a hard touchdown
+  const airborneBefore = rig._wasGrounded === false;
+  if (s.grounded && airborneBefore && !s.climbing && !s.swinging) {
+    const hit = clamp((-(rig._prevVy ?? 0) - 6) / 22, 0, 1);
+    if (hit > (rig._land ?? 0)) rig._land = hit;
+  }
+  rig._wasGrounded = s.grounded;
+  rig._prevVy = vy;
+  rig._land = (rig._land ?? 0) * Math.exp(-dt * 5);
+  const land = rig._land;
+
   let lLeg = 0, rLeg = 0, lKnee = 0, rKnee = 0, lArm = 0, rArm = 0, lFore = 0, rFore = 0;
-  let lean = 0, bob = 0, armSplay = 0;
+  let lArmZ = 0, rArmZ = 0;
+  let lean = 0, bob = 0, twist = 0;
+  let w = 16, z = 0.85; // limb spring for this mode
+  let aim = false;
 
   if (s.flip > 0) { // tucked release flip
-    lArm = -0.9; rArm = -0.9; armSplay = 0.1; lFore = -1.6; rFore = -1.6;
+    lArm = -0.9; rArm = -0.9; lArmZ = 0.1; rArmZ = -0.1; lFore = -1.6; rFore = -1.6;
     lLeg = -1.5; rLeg = -1.5; lKnee = 2.1; rKnee = 2.1;
     lean = 0.5;
+    w = 22; z = 0.9;
   } else if (s.swinging) {
-    lArm = 0.7; rArm = -2.9; armSplay = 0.15;
-    lFore = -0.3; rFore = -0.1;
-    lLeg = -0.9; rLeg = 0.4; lKnee = 1.5; rKnee = 0.9;
-    lean = 0.1;
+    aim = !!s.anchor;
+    const tension = s.tension ?? 1;
+    rFore = -0.05 - 0.4 * (1 - tension); // the rope arm locks out as the line goes taut
+    if (s.zipping) { // streamlined: both hands toward the anchor, legs trailing
+      lArm = -2.7; lArmZ = 0.15; lFore = -0.15;
+      lLeg = 0.25; rLeg = 0.45; lKnee = 0.25; rKnee = 0.65;
+      lean = 0.1;
+      w = 12; z = 0.7;
+    } else {
+      const speed = Math.hypot(s.hSpeed, vy);
+      const sp = clamp((speed - 3) / 22, 0, 1);
+      rig._arc = damp(rig._arc ?? 0, speed > 1 ? clamp(vy / speed, -1, 1) : 0, dt, 6);
+      const a = rig._arc;
+      const wd = Math.max(0, -a), wu = Math.max(0, a), wb = 1 - wd - wu;
+      for (let i = 0; i < 8; i++) {
+        const arcPose = POSE_DOWN[i] * wd + POSE_BOTTOM[i] * wb + POSE_UP[i] * wu;
+        _pose[i] = POSE_DANGLE[i] + (arcPose - POSE_DANGLE[i]) * sp;
+      }
+      // a little life when hanging slowly
+      const idle = (1 - sp) * Math.sin(s.time * 1.7);
+      lLeg = _pose[0] + idle * 0.12; rLeg = _pose[1] - idle * 0.12;
+      lKnee = _pose[2]; rKnee = _pose[3];
+      lArm = _pose[4]; lArmZ = _pose[5]; lFore = _pose[6];
+      lean = _pose[7];
+      twist = 0.15 * sp; // chest opens toward the rope arm
+      w = 8.5; z = 0.5; // loose: legs lag and swing through the arc
+    }
   } else if (s.climbing) {
     const c = s.climbVel === 0 ? 0 : sw;
     lArm = -2.6 + c * 0.35; rArm = -2.6 - c * 0.35;
     lLeg = -0.5 - c * 0.5; rLeg = -0.5 + c * 0.5;
     lKnee = 0.9 + c * 0.4; rKnee = 0.9 - c * 0.4;
     lFore = 0.2; rFore = 0.2;
-    armSplay = 0.2;
+    lArmZ = 0.2; rArmZ = -0.2;
     lean = -0.12;
+    w = 20; z = 0.85;
   } else if (!s.grounded) {
-    lArm = -1.9; rArm = -1.3; armSplay = 0.4;
-    lLeg = -0.7; rLeg = 0.35; lKnee = 1.0; rKnee = 0.2;
-    lean = 0.1;
+    // rising: gathered; falling: limbs open for balance, legs reach for the ground
+    const fall = clamp(-vy / 22, 0, 1);
+    const fl = Math.sin(s.time * 9) * 0.12 * fall;
+    lArm = -1.9 + (-0.4) * fall + fl; rArm = -1.3 + (-0.8) * fall - fl;
+    lArmZ = 0.4 - 0.95 * fall; rArmZ = -0.4 + 0.95 * fall;
+    lFore = -0.4 * fall; rFore = -0.4 * fall;
+    lLeg = -0.7 + 0.35 * fall - fl; rLeg = 0.35 - 0.2 * fall + fl;
+    lKnee = 1.0 - 0.3 * fall; rKnee = 0.2 + 0.4 * fall;
+    lean = 0.1 - 0.05 * fall;
+    w = 10; z = 0.6;
   } else if (moving) {
     const a = 0.6 + amp * 0.7;
     lLeg = sw * a; rLeg = -sw * a;
@@ -160,34 +245,80 @@ export function animate(rig, dt, s) {
     lFore = -0.5 - amp * 0.7; rFore = -0.5 - amp * 0.7;
     lean = 0.08 + amp * 0.3;
     bob = Math.abs(Math.cos(rig._phase)) * 0.06 * (1 + amp);
+    w = 30; z = 1; // track the gait cycle closely
   } else {
     const br = Math.sin(s.time * 2.2);
-    lArm = 0.04 * br; rArm = 0.04 * br; armSplay = 0.08 + 0.02 * br;
+    lArm = 0.04 * br; rArm = 0.04 * br; lArmZ = 0.08 + 0.02 * br; rArmZ = -lArmZ;
     lFore = -0.15; rFore = -0.15;
     bob = br * 0.008;
+    w = 14; z = 0.9;
   }
 
-  armL.pivot.rotation.x = damp(armL.pivot.rotation.x, lArm, dt);
-  armR.pivot.rotation.x = damp(armR.pivot.rotation.x, rArm, dt);
-  armL.pivot.rotation.z = damp(armL.pivot.rotation.z, armSplay, dt);
-  armR.pivot.rotation.z = damp(armR.pivot.rotation.z, -armSplay, dt);
-  armL.fore.rotation.x = damp(armL.fore.rotation.x, lFore, dt);
-  armR.fore.rotation.x = damp(armR.fore.rotation.x, rFore, dt);
-  legL.pivot.rotation.x = damp(legL.pivot.rotation.x, lLeg, dt);
-  legR.pivot.rotation.x = damp(legR.pivot.rotation.x, rLeg, dt);
-  legL.shin.rotation.x = damp(legL.shin.rotation.x, lKnee, dt);
-  legR.shin.rotation.x = damp(legR.shin.rotation.x, rKnee, dt);
-  torso.rotation.x = damp(torso.rotation.x, lean, dt, 10);
-  torso.scale.y = 1 + Math.sin(s.time * 2.2) * 0.01;
-  hips.position.y = 0.95 + bob;
-  head.rotation.x = -lean * 0.5;
+  if (land > 0.01 && s.grounded) {
+    lLeg -= land * 0.55; rLeg -= land * 0.55;
+    lKnee += land * 1.1; rKnee += land * 1.1;
+    lArm += land * 0.35; rArm += land * 0.35;
+    lean += land * 0.4;
+    bob -= land * 0.12;
+  }
 
-  // body pitch about the body centre (swinging: hang from the hands, lean into the arc)
-  const g = rig.group;
+  // ---- whole-body orientation: pitch (tilt + flip) and roll about the body centre
+  let rollT = 0;
+  const yaw = g.rotation.y;
+  if (dt > 0) {
+    let dYaw = yaw - (rig._prevYaw ?? yaw);
+    dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+    const yawRate = dYaw / dt;
+    if (s.swinging && s.anchor && g.parent) {
+      // hang from the hands: tip sideways so the body lines up with the rope
+      const p = g.parent.position;
+      _v.set(p.x - s.anchor.x, p.y + 1.3 - s.anchor.y, p.z - s.anchor.z).normalize(); // anchor -> hand
+      rollT = clamp(Math.asin(clamp(_v.x * Math.cos(yaw) - _v.z * Math.sin(yaw), -1, 1)) * 0.85, -0.9, 0.9);
+    } else if (s.grounded && moving && !s.climbing) {
+      rollT = clamp(-Math.atan(s.hSpeed * yawRate / 26) * 0.7, -0.35, 0.35); // lean into turns
+    } else if (!s.grounded && !s.climbing) {
+      rollT = clamp(-Math.atan(s.hSpeed * yawRate / 26) * 0.5, -0.5, 0.5); // bank through air turns
+    }
+  }
+  rig._prevYaw = yaw;
   g.rotation.x = damp(g.rotation.x - rig._flipPrev, s.tilt, dt, 10) + s.flip;
   rig._flipPrev = s.flip;
+  g.rotation.z = spring(rig, 'roll', rollT, dt, 9, 0.8);
   _v.set(0, 1, 0).applyEuler(g.rotation);
   g.position.set(-_v.x, 1 - _v.y, -_v.z);
+
+  // ---- trunk
+  hips.position.y = 0.95 + bob;
+  torso.rotation.x = spring(rig, 'lean', lean, dt, Math.min(w, 14), Math.max(z, 0.7));
+  torso.rotation.y = spring(rig, 'twist', twist, dt, 8, 0.8);
+  torso.scale.y = 1 + Math.sin(s.time * 2.2) * 0.01;
+  // keep the gaze steadier than the body: counter part of the pitch and roll
+  head.rotation.x = -torso.rotation.x * 0.5 - (s.swinging ? s.tilt * 0.35 : 0);
+  head.rotation.z = -g.rotation.z * 0.4;
+
+  // ---- rope arm: point the shoulder straight at the anchor
+  let rArmW = w, rArmZt = z;
+  if (aim) {
+    torso.updateWorldMatrix(true, false);
+    _v.copy(s.anchor);
+    torso.worldToLocal(_v).sub(armR.pivot.position).normalize();
+    // arm hangs along -y; Euler XYZ applies z first, then x:
+    // dir = (sin z, -cos z cos x, -cos z sin x)
+    rArmZ = Math.asin(clamp(_v.x, -1, 1));
+    rArm = Math.atan2(-_v.z, -_v.y);
+    rArmW = 26; rArmZt = 0.9;
+  }
+
+  armL.pivot.rotation.x = spring(rig, 'lArm', lArm, dt, w, z, true);
+  armR.pivot.rotation.x = spring(rig, 'rArm', rArm, dt, rArmW, rArmZt, true);
+  armL.pivot.rotation.z = spring(rig, 'lArmZ', lArmZ, dt, w, z);
+  armR.pivot.rotation.z = spring(rig, 'rArmZ', rArmZ, dt, rArmW, rArmZt);
+  armL.fore.rotation.x = spring(rig, 'lFore', lFore, dt, w, z);
+  armR.fore.rotation.x = spring(rig, 'rFore', rFore, dt, aim ? 20 : w, aim ? 0.9 : z);
+  legL.pivot.rotation.x = spring(rig, 'lLeg', lLeg, dt, w, z);
+  legR.pivot.rotation.x = spring(rig, 'rLeg', rLeg, dt, w, z);
+  legL.shin.rotation.x = Math.max(0, spring(rig, 'lKnee', lKnee, dt, w, z)); // knees never hyperextend
+  legR.shin.rotation.x = Math.max(0, spring(rig, 'rKnee', rKnee, dt, w, z));
 
   const flick = 1.8 + Math.sin(s.time * 17) * 0.25 + Math.sin(s.time * 41) * 0.2;
   rig.glowMats[0].emissiveIntensity = flick;

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { buildHero, buildEmbers, animate, lerpAngle } from '../player/hero.js';
+import { createCharacterSkin } from '../player/characterRig.js';
+import { WORLD } from '../world/config.js';
 import { getPlayerPalette } from './palettes.js';
 
 const S = 18; // rope segments
@@ -89,13 +91,48 @@ function createNameTag(initialName, cssColor) {
   };
 }
 
-export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initialState = null }) {
+export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null }) {
   const palette = getPlayerPalette(slot);
   const rig = buildHero(palette);
   const root = new THREE.Group();
   root.add(rig.group);
+  const skin = createCharacterSkin(rig);
+  skin.set(character);
+
+  // Subtle vertical sky-beacon so teammates are immediately visible across Times Square rooftops
+  const beaconGeo = new THREE.CylinderGeometry(0.14, 0.42, 46, 8, 1, true);
+  beaconGeo.translate(0, 24.5, 0);
+  const beaconMat = new THREE.MeshBasicMaterial({
+    color: palette.seam,
+    transparent: true,
+    opacity: 0.24,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+  beacon.renderOrder = 40;
+  root.add(beacon);
+
+  // Crisp glowing feet locator ring so players pop cleanly against busy Times Square neon
+  const ringGeo = new THREE.RingGeometry(0.55, 0.78, 24);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: palette.seam,
+    transparent: true,
+    opacity: 0.72,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const locatorRing = new THREE.Mesh(ringGeo, ringMat);
+  locatorRing.position.y = 0.08;
+  root.add(locatorRing);
 
   const tag = createNameTag(name, palette.css);
+  tag.sprite.visible = false; // replaced by crisp always-visible HUD screen-space tracker
   root.add(tag.sprite);
   scene.add(root);
 
@@ -213,8 +250,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
   }
 
   // Interpolation / networked state
-  const curPos = new THREE.Vector3(-220, 2, 30);
-  const targetPos = new THREE.Vector3(-220, 2, 30);
+  const curPos = new THREE.Vector3(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
+  const targetPos = new THREE.Vector3(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
   const vel = new THREE.Vector3();
   const anchor = new THREE.Vector3();
   const finalAnchor = new THREE.Vector3();
@@ -230,6 +267,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
   let climbVel = 0;
   let sprint = false;
   let swinging = false;
+  let zipping = false;
   let tension = 0;
   let wrapped = false;
   let extend = 0;
@@ -257,6 +295,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
     climbVel = s.cv || 0;
     sprint = Boolean(s.sp);
     swinging = Boolean(s.sw);
+    zipping = Boolean(s.zp);
     tension = s.tn || 0;
     wrapped = Boolean(s.wr);
 
@@ -312,6 +351,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
     const hSpeed = Math.hypot(vel.x, vel.z);
     animate(rig, dt, {
       swinging,
+      zipping,
+      anchor: swinging ? anchor : null,
+      tension,
+      vy: vel.y,
       flip,
       tilt,
       hSpeed,
@@ -321,22 +364,37 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
       sprint,
       time,
     });
+    skin.update();
     root.updateMatrixWorld(true);
 
-    // Scale nameplate gently with distance so you can spot teammates across blocks
+    // Fade the vertical sky-beacon smoothly: hidden up close (< 12m), bright across rooftops (> 24m)
     if (camera) {
       const dist = camera.position.distanceTo(curPos);
-      const scale = THREE.MathUtils.clamp(dist * 0.055, 1.35, 7.5);
-      tag.sprite.scale.set(scale * 1.4, scale * 0.35, 1);
-      tag.sprite.position.y = 2.25 + Math.min(2.2, dist * 0.015);
+      const beaconVis = THREE.MathUtils.clamp((dist - 12) / 16, 0, 1);
+      beacon.visible = beaconVis > 0.02;
+      if (beacon.visible) {
+        beaconMat.opacity = (0.14 + 0.16 * beaconVis) * (0.88 + Math.sin(time * 4.5) * 0.12);
+        const bw = 0.75 + Math.min(2.2, dist * 0.014);
+        beacon.scale.set(bw, 1, bw);
+      }
+      const rp = 1 + Math.sin(time * 5) * 0.08;
+      locatorRing.scale.set(rp, rp, 1);
     }
 
     embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging);
 
-    // Update burst particles
+    // Update burst particles (skip GPU upload when idle)
     const brgb = palette.emberRgb;
+    let anyBurst = false;
     for (let i = 0; i < N; i++) {
-      if (bl[i] <= 0) { bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0; continue; }
+      if (bl[i] <= 0) {
+        if (bc[i * 3] !== 0 || bc[i * 3 + 1] !== 0 || bc[i * 3 + 2] !== 0) {
+          bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0;
+          anyBurst = true;
+        }
+        continue;
+      }
+      anyBurst = true;
       bl[i] -= dt;
       bv[i * 3 + 1] -= 9 * dt;
       bp[i * 3] += bv[i * 3] * dt;
@@ -347,8 +405,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
       bc[i * 3 + 1] = f * f * brgb[1];
       bc[i * 3 + 2] = f * brgb[2];
     }
-    burstGeo.attributes.position.needsUpdate = true;
-    burstGeo.attributes.color.needsUpdate = true;
+    if (anyBurst) {
+      burstGeo.attributes.position.needsUpdate = true;
+      burstGeo.attributes.color.needsUpdate = true;
+    }
 
     // Update remote ember tether
     if (swinging) {
@@ -390,6 +450,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
   }
 
   function dispose() {
+    skin.dispose(); // the skinned model shares geometry/materials with the cached source
     scene.remove(root, core, glow, anchorGlow, burstPts);
     root.traverse((obj) => {
       if (obj.isMesh) {
@@ -406,6 +467,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
     anchorMat.dispose();
     burstGeo.dispose();
     burstMat.dispose();
+    beaconGeo.dispose();
+    beaconMat.dispose();
+    ringGeo.dispose();
+    ringMat.dispose();
     embers.dispose();
     tag.dispose();
   }
@@ -415,9 +480,13 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', initi
     slot,
     palette,
     get name() { return name; },
+    get hasState() { return hasState; },
+    position: curPos,
     object: root,
     applyState,
     setName,
+    setCharacter: (c) => skin.set(c),
+    get character() { return skin.wanted; },
     update,
     dispose,
   };

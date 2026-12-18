@@ -1,11 +1,13 @@
 import { createRemotePlayer } from './remotePlayer.js';
 import { getPlayerPalette } from './palettes.js';
+import { CHARACTERS, isCharacterId } from '../player/characterList.js';
 
 const SEND_INTERVAL = 1 / 30; // 30 Hz state updates
 const PING_INTERVAL = 3.0;    // seconds
 const STORAGE_KEY = 'incendio.callsign';
+const CHARACTER_KEY = 'incendio.character';
 
-function resolveServerUrl(name) {
+function resolveServerUrl(name, character) {
   const params = new URLSearchParams(window.location.search);
   const override = params.get('server');
   let base;
@@ -19,6 +21,7 @@ function resolveServerUrl(name) {
   }
   const url = new URL(base);
   if (name) url.searchParams.set('name', name);
+  if (character) url.searchParams.set('char', character);
   return url.toString();
 }
 
@@ -38,14 +41,31 @@ export function saveCallsign(name) {
   } catch {}
 }
 
+export function getSavedCharacter() {
+  try {
+    const id = localStorage.getItem(CHARACTER_KEY);
+    return isCharacterId(id) ? id : CHARACTERS[0].id;
+  } catch {
+    return CHARACTERS[0].id;
+  }
+}
+
+function saveCharacter(id) {
+  try { localStorage.setItem(CHARACTER_KEY, id); } catch {}
+}
+
 export function createMultiplayer({ scene, camera, player, onStatusChange } = {}) {
   const remotes = new Map(); // id -> RemotePlayer
   let ws = null;
   let status = 'connecting'; // connecting | connected | full | offline
   let statusMessage = 'Connecting to local server...';
   let maxPlayers = 3;
-  let self = null; // { id, slot, name, palette }
+  let self = null; // { id, slot, name, palette, character }
   let desiredName = getSavedCallsign();
+  // the character this player wants; the server may hand out another (first come, first served)
+  let desiredCharacter = getSavedCharacter();
+  let pickNote = '';
+  player.setCharacter?.(desiredCharacter); // solo until the server answers
   let pingMs = null;
   let sendAcc = 0;
   let pingAcc = 0;
@@ -62,6 +82,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
         slot: self.slot,
         name: self.name,
         color: self.palette.css,
+        character: self.character,
         isSelf: true,
       });
     }
@@ -71,11 +92,21 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
         slot: r.slot,
         name: r.name,
         color: r.palette.css,
+        character: r.character,
         isSelf: false,
       });
     }
     roster.sort((a, b) => a.slot - b.slot);
+    const online = status === 'connected' && self;
+    const characters = CHARACTERS.map((c) => {
+      const holder = online ? roster.find((p) => p.character === c.id) : null;
+      const mine = online ? holder?.isSelf : c.id === desiredCharacter;
+      return { ...c, mine: Boolean(mine), takenBy: holder && !holder.isSelf ? holder.name : null };
+    });
     onStatusChange({
+      characters,
+      character: online ? self.character : desiredCharacter,
+      pickNote,
       status,
       message: statusMessage,
       maxPlayers,
@@ -102,6 +133,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
       id: info.id,
       slot: info.slot ?? 0,
       name: info.name || `Player ${(info.slot ?? 0) + 1}`,
+      character: info.character ?? null,
       initialState: info.state || null,
     });
     remotes.set(info.id, remote);
@@ -142,7 +174,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
 
     let socket;
     try {
-      socket = new WebSocket(resolveServerUrl(desiredName));
+      socket = new WebSocket(resolveServerUrl(desiredName, desiredCharacter));
     } catch {
       status = 'offline';
       statusMessage = 'Solo mode (server offline)';
@@ -179,8 +211,11 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
             slot: msg.slot ?? 0,
             name: msg.name || `Player ${(msg.slot ?? 0) + 1}`,
             palette,
+            character: msg.character ?? null,
           };
           player.setSlotAppearance?.(palette, msg.spawnOffset, true);
+          player.setCharacter?.(self.character);
+          pickNote = self.character === desiredCharacter ? '' : takenNote(desiredCharacter);
           if (Array.isArray(msg.players)) {
             for (const p of msg.players) addRemote(p);
           }
@@ -217,6 +252,21 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
           emitStatus();
           break;
         }
+        case 'character': {
+          if (self && msg.id === self.id) {
+            self.character = msg.character ?? null;
+            player.setCharacter?.(self.character);
+          } else {
+            remotes.get(msg.id)?.setCharacter(msg.character ?? null);
+          }
+          emitStatus();
+          break;
+        }
+        case 'pick-denied': {
+          pickNote = `${labelOf(msg.character)} was taken by ${msg.by || 'another player'}`;
+          emitStatus();
+          break;
+        }
         case 'pong': {
           if (typeof msg.t === 'number') {
             pingMs = Math.max(0, Math.round(performance.now() - msg.t));
@@ -245,6 +295,8 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
       const wasFull = status === 'full' || ev.code === 4000;
       clearRemotes();
       self = null;
+      pickNote = '';
+      player.setCharacter?.(desiredCharacter);
       if (wasFull) {
         status = 'full';
         statusMessage = `Room full (${maxPlayers}/${maxPlayers})`;
@@ -274,6 +326,23 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
       sendJson({ type: 'name', name: nextName });
       emitStatus();
     }
+  }
+
+  const labelOf = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
+  const takenNote = (id) => `${labelOf(id)} is taken`;
+
+  // claim a character; online the server arbitrates (first come, first served)
+  function pickCharacter(id) {
+    if (!isCharacterId(id)) return;
+    desiredCharacter = id;
+    saveCharacter(id);
+    pickNote = '';
+    if (status === 'connected' && self) {
+      sendJson({ type: 'pick', character: id });
+    } else {
+      player.setCharacter?.(id);
+    }
+    emitStatus();
   }
 
   function update(dt) {
@@ -310,6 +379,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
   return {
     update,
     setPlayerName,
+    pickCharacter,
     reconnect: connect,
     destroy,
     remotes,

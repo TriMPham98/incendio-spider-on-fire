@@ -3,11 +3,12 @@ import * as THREE from 'three';
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
 //   LMB / E  : fire tether (hop first on the ground). Hold to swing.
-//   W        : reel in harder + pump.   A/D : steer.
+//   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
-//   Space / release : let go (slingshot boost + flip at speed).
-// The rope is a spring-damper with slack: zero force while slack, firm when taut,
-// plus an active reel that tightens the arc (angular momentum -> speed at the bottom).
+//   Space / release : let go. The boost scales with timing: let go on the upswing.
+// The rope is a spring-damper with slack: zero force while slack, firm when taut.
+// Gravity drives the pendulum; W reels + pulls in on demand. The rope auto-reels only
+// when the bottom of the arc would scrape the street.
 // ---------------------------------------------------------------------------
 
 export const SWING = {
@@ -18,24 +19,30 @@ export const SWING = {
   RAY_MIN_RISE: 4,        // camera-ray anchors must be this far above the player (m)
   PREVIEW_INTERVAL: 0.09, // reticle refresh period (s)
   // rope
-  ROPE_SHORTEN: 0.94,     // rest length = distance * this at attach
+  ROPE_SHORTEN: 0.99,     // rest length = distance * this at attach (near 1: no yank)
   MIN_ROPE: 8,
   TENSION_TIME: 0.15,     // s for tension to build after attach
   K: 70,                  // spring stiffness (1/s^2) when taut
   C: 7,                   // damping on outward velocity (1/s) when taut
   MAX_STRETCH: 5,         // m, beyond this the rope is clamped
-  REEL: 3,                // m/s rest-length shortening
+  REEL: 0,                // m/s passive rest-length shortening
   REEL_W: 9,              // extra m/s while holding W
-  PULL: 15,               // m/s^2 active pull along the rope
-  PULL_W: 11,             // extra m/s^2 while holding W
+  PULL: 0,                // m/s^2 passive pull along the rope
+  PULL_W: 16,             // extra m/s^2 while holding W
   PULL_FADE_D: 16,        // pull fades out inside this distance to the anchor (m)
   PUMP: 10,               // m/s^2 forward tangent pump (W)
   STEER: 14,              // m/s^2 sideways (A/D)
+  LOOK_STEER: 0.9,        // rad/s the horizontal heading turns toward the camera's look direction
+  LOOK_STEER_MAX: 1.9,    // rad: looking further back than this does not steer (no U-turns)
   GRAVITY: 24,
   DRAG: 0.0004,           // quadratic air drag
   SPEED_CAP: 60,          // m/s
   GROUND_ASSIST: 18,      // m/s^2 upward nudge when swinging close to the street
   GROUND_ASSIST_H: 6,
+  ARC_CLEAR: 5,           // m the bottom of the arc should keep above the street
+  SMART_REEL: 12,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
+  FACADE_RISE: 1.2,       // aimed facade hits are lifted to this * horizontal distance above the hand
+  WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go and clings
   SUBSTEP: 1 / 120,
   // zip
   ZIP_ACCEL: 85,
@@ -46,7 +53,8 @@ export const SWING = {
   HOP_V: 7.5,
   RELEASE_UP: 5,
   RELEASE_FWD: 5,
-  SLING: 0.12,            // extra speed multiplier at full tension & 40 m/s
+  SLING: 0.18,            // extra speed multiplier at full tension, 40 m/s and perfect timing
+  PERFECT: 0.75,          // release timing quality counted as a perfect release
   FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
   BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
   FIRE_TIME: 0.08,        // s for the tether to shoot out
@@ -65,6 +73,8 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   let L = 0, age = 0, extend = 0, time = 0, tension = 0;
   let attachCount = 0, flipCount = 0, releaseCount = 0, lastReleaseSpeed = 0;
   let previewOK = false;
+  let needRepress = false, wallT = 0;
+  let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
 
   const anchor = new THREE.Vector3();       // active pivot (corner when wrapped)
   const finalAnchor = new THREE.Vector3();  // where the tether is actually stuck
@@ -191,6 +201,14 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     if (hit) {
       _p.copy(hit.point).addScaledVector(hit.normal, 0.2);
       const hb = hit.box;
+      // a facade hit near eye level makes a flat rope that drags you into the wall:
+      // lift it up the face (toward the roof edge) so the rope hangs at a swingable angle
+      if (Math.abs(hit.normal.y) < 0.5) {
+        const hd = Math.hypot(_p.x - hand.x, _p.z - hand.z);
+        const reach = Math.sqrt(Math.max(0, P.MAX_RAY * P.MAX_RAY - hd * hd));
+        const ty = Math.min(hb.max.y + 0.3, hand.y + Math.min(reach - 1, hd * P.FACADE_RISE));
+        if (ty > _p.y) _p.y = ty;
+      }
       const dist = _p.distanceTo(hand);
       if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE && !blocked(hand, _p, hb)) {
         out.copy(_p); previewBox = hb; return true;
@@ -221,7 +239,13 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       if (hd < 6 || Math.hypot(hd, dy) > P.AUTO_RANGE) continue;
       const dot = (dx * ax + dz * az) / hd;
       if (dot < 0.3) continue;
-      const score = dot * 40 - Math.abs(hd - 35) * 0.5 - Math.max(0, dy - 45) * 0.3;
+      // swinging past a building beats swinging into it: favour anchors off to the side of
+      // the travel line, and penalise ones whose building sits right in the path
+      const lat = Math.abs(dx * az - dz * ax);
+      const fx = pos.x + ax * (hd + 3), fz = pos.z + az * (hd + 3);
+      const inPath = fx > b.min.x && fx < b.max.x && fz > b.min.z && fz < b.max.z && y > pos.y + 4;
+      const score = dot * 40 - Math.abs(hd - 35) * 0.5 - Math.max(0, dy - 45) * 0.3 +
+        Math.min(lat, 12) * 0.6 - (inPath ? 18 : 0);
       // insert into top-4 list
       let j = nc < 4 ? nc : 3;
       if (nc >= 4 && score <= candS[3]) continue;
@@ -245,7 +269,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
     L = Math.max(P.MIN_ROPE, hand.distanceTo(anchor) * P.ROPE_SHORTEN);
     attached = true; zipping = zip; wrapped = false;
-    age = 0; extend = 0; tension = 0;
+    age = 0; extend = 0; tension = 0; wallT = 0;
     attachCount++;
     anchorGlow.position.copy(anchor);
     emitBurst(anchor);
@@ -254,22 +278,34 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, 3);
   }
 
+  // release timing: rising through the upswing is good, letting go while falling is not
+  function releaseQuality(vel) {
+    const speed = vel.length();
+    let q = speed > 6 ? Math.min(1, Math.max(0, (vel.y / speed + 0.1) / 0.6)) : 0;
+    return q * q * (3 - 2 * q);
+  }
+
   function release(ctx, boost) {
     attached = false; zipping = false; wrapped = false;
-    tension = 0;
+    tension = 0; releaseHint = 0;
     core.visible = glow.visible = anchorGlow.visible = false;
     releaseCount++;
     const vel = ctx.vel;
+    lastReleaseQuality = 0;
     if (boost) {
       const speed = vel.length();
       const sf = Math.min(1, speed / 40);
+      const q = releaseQuality(vel);
+      lastReleaseQuality = q;
+      if (q >= P.PERFECT && speed > 15) perfectCount++;
+      const qb = 0.2 + q;
       const h = Math.hypot(vel.x, vel.z);
       if (h > 0.5) {
-        const f = P.RELEASE_FWD * (0.4 + sf);
+        const f = P.RELEASE_FWD * (0.4 + sf) * qb;
         vel.x += (vel.x / h) * f; vel.z += (vel.z / h) * f;
       }
-      if (vel.y > -6) vel.y += P.RELEASE_UP * (0.5 + 0.5 * sf);
-      vel.multiplyScalar(1 + P.SLING * sf * lastTension);
+      if (vel.y > -6) vel.y += P.RELEASE_UP * (0.5 + 0.5 * sf) * qb;
+      vel.multiplyScalar(1 + P.SLING * sf * lastTension * q);
       const s = vel.length();
       if (s > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / s);
       lastReleaseSpeed = vel.length();
@@ -326,7 +362,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
     rr.subVectors(hand, anchor);
     const d = rr.length();
-    if (d < 1e-3) return;
+    if (d < 1e-3) return false;
     nn.copy(rr).divideScalar(d); // anchor -> hand
     ropeDir.copy(nn);
     age += h;
@@ -346,7 +382,11 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     } else {
       vel.y -= P.GRAVITY * h;
       // reel: rest length shortens
-      L = Math.max(P.MIN_ROPE, L - (P.REEL + (wDown ? P.REEL_W : 0)) * h);
+      let reel = P.REEL + (wDown ? P.REEL_W : 0);
+      // keep the bottom of the arc off the street
+      const lowest = anchor.y - L - P.BODY_HEIGHT;
+      if (lowest < P.ARC_CLEAR) reel = Math.max(reel, P.SMART_REEL * Math.min(1, (P.ARC_CLEAR - lowest) / P.ARC_CLEAR));
+      L = Math.max(P.MIN_ROPE, L - reel * h);
       // spring-damper with slack
       if (d > L) {
         const stretch = Math.min(d - L, P.MAX_STRETCH);
@@ -374,6 +414,24 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
         vel.x += (-_f.z / fl) * lat * P.STEER * h;
         vel.z += (_f.x / fl) * lat * P.STEER * h;
       }
+      // look-to-steer: bend the horizontal heading toward where the camera points.
+      // Rotates velocity (no energy added), rate-limited, and only once the rope bites.
+      const hv = Math.hypot(vel.x, vel.z);
+      if (hv > 4) {
+        camera.getWorldDirection(_f);
+        if (_f.x * _f.x + _f.z * _f.z > 0.04) {
+          let dA = Math.atan2(_f.x, _f.z) - Math.atan2(vel.x, vel.z);
+          dA = Math.atan2(Math.sin(dA), Math.cos(dA));
+          if (Math.abs(dA) < P.LOOK_STEER_MAX) {
+            const lim = P.LOOK_STEER * ramp * h;
+            const r = dA > lim ? lim : dA < -lim ? -lim : dA;
+            const c = Math.cos(r), sn = Math.sin(r);
+            const vx = vel.x;
+            vel.x = vx * c + vel.z * sn;
+            vel.z = vel.z * c - vx * sn;
+          }
+        }
+      }
       // keep clear of the street
       if (pos.y < P.GROUND_ASSIST_H && vel.y < 0) vel.y += P.GROUND_ASSIST * (1 - pos.y / P.GROUND_ASSIST_H) * h;
     }
@@ -383,7 +441,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     if (sp > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / sp);
     tension += (tv - tension) * Math.min(1, h * 20);
 
-    ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
+    return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
   }
 
   // Returns true while the tether drives movement.
@@ -403,7 +461,8 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       attemptCd -= dt;
       previewTimer -= dt;
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
-      if (fire || zip) {
+      if (!fire && !zip) needRepress = false;
+      if ((fire || zip) && !needRepress) {
         if (fire && !zip && ctx.grounded && !ctx.climbing) {
           if (firePressed) { ctx.vel.y = P.HOP_V; hopWait = 0.12; }
         } else if (hopWait <= 0 && attemptCd <= 0) {
@@ -415,7 +474,11 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       void firePressed; void zipPressed;
     }
 
-    if (spacePressed || (!fire && !zip)) { release(ctx, true); return false; }
+    if (spacePressed || (!fire && !zip)) {
+      if (spacePressed) needRepress = true; // no re-grab until fire is pressed again
+      release(ctx, true);
+      return false;
+    }
     zipping = zip;
     lastTension = tension;
 
@@ -427,7 +490,20 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     const lat = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
     const n = Math.min(6, Math.max(1, Math.ceil(dt / P.SUBSTEP)));
     const h = dt / n;
-    if (dt > 0) for (let i = 0; i < n; i++) step(ctx, h, wDown, lat);
+    let contact = false;
+    if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat)) contact = true;
+
+    // slammed into a wall mid-swing: let go and cling to it instead of dangling pinned
+    wallT = contact && !zipping ? wallT + dt : 0;
+    if (wallT > P.WALL_STICK_TIME && ctx.startClimb?.()) {
+      needRepress = true;
+      release(ctx, false);
+      return false;
+    }
+
+    // release cue: the rope brightens while letting go now would be a good release
+    const qNow = zipping || ctx.vel.length() < 15 ? 0 : releaseQuality(ctx.vel);
+    releaseHint += (qNow - releaseHint) * Math.min(1, dt * 14);
 
     // end conditions
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
@@ -470,17 +546,27 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   }
 
   function render(dt) {
-    // burst particles
+    // burst particles (only upload GPU buffers while sparks are alive)
+    let anyBurst = false;
     for (let i = 0; i < N; i++) {
-      if (bl[i] <= 0) { bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0; continue; }
+      if (bl[i] <= 0) {
+        if (bc[i * 3] !== 0 || bc[i * 3 + 1] !== 0 || bc[i * 3 + 2] !== 0) {
+          bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0;
+          anyBurst = true;
+        }
+        continue;
+      }
+      anyBurst = true;
       bl[i] -= dt;
       bv[i * 3 + 1] -= 9 * dt;
       bp[i * 3] += bv[i * 3] * dt; bp[i * 3 + 1] += bv[i * 3 + 1] * dt; bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
       const f = Math.max(0, bl[i] / 0.7);
       bc[i * 3] = f * burstRgb[0]; bc[i * 3 + 1] = f * f * burstRgb[1]; bc[i * 3 + 2] = f * burstRgb[2];
     }
-    bg.attributes.position.needsUpdate = true;
-    bg.attributes.color.needsUpdate = true;
+    if (anyBurst) {
+      bg.attributes.position.needsUpdate = true;
+      bg.attributes.color.needsUpdate = true;
+    }
 
     // reticle
     if (!attached && previewOK) {
@@ -514,12 +600,14 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       path[i].copy(_p);
     }
     const flick = 0.85 + Math.sin(time * 40) * 0.15;
-    writeTube(coreGeo, 0.035 + tension * 0.015, 1);
-    writeTube(glowGeo, 0.1, flick * (0.8 + tension * 0.6));
+    const hint = releaseHint * releaseHint; // ramps in late, peaks at the perfect window
+    writeTube(coreGeo, 0.035 + tension * 0.015 + hint * 0.02, 1);
+    writeTube(glowGeo, 0.1 + hint * 0.08, flick * (0.8 + tension * 0.6));
+    glowMat.opacity = 0.4 + hint * 0.35;
     coreMat.color.setRGB(
-      Math.min(1, ropeCoreBase[0] + tension * 0.15),
-      Math.min(1, ropeCoreBase[1] + tension * 0.2),
-      Math.min(1, ropeCoreBase[2] + tension * 0.35),
+      Math.min(1, ropeCoreBase[0] + tension * 0.15 + hint * 0.3),
+      Math.min(1, ropeCoreBase[1] + tension * 0.2 + hint * 0.4),
+      Math.min(1, ropeCoreBase[2] + tension * 0.35 + hint * 0.6),
     );
     core.visible = glow.visible = true;
     anchorGlow.position.copy(finalAnchor);
@@ -554,5 +642,8 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     get attachCount() { return attachCount; },
     get flipCount() { return flipCount; },
     get releaseCount() { return releaseCount; },
+    get perfectCount() { return perfectCount; },
+    get lastReleaseQuality() { return lastReleaseQuality; },
+    get releaseHint() { return releaseHint; },
   };
 }

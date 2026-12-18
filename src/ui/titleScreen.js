@@ -215,29 +215,36 @@ export function initTitleScreen({ titleScreen, onEnter }) {
     if (ignited || destroyed) return;
     ignited = true;
     igniteTime = 0;
+    if (document.activeElement?.matches?.('input, textarea')) {
+      document.activeElement.blur();
+    }
     titleScreen.classList.add('igniting');
     if (!reducedMotion) spawnIgnitionBurst();
     onEnter?.();
   }
 
   function onTitleClick(e) {
+    if (e.target?.closest?.('#title-enter-btn')) {
+      triggerEnter();
+      return;
+    }
     if (e.target?.closest?.('input, textarea, button, [data-no-enter]')) return;
     triggerEnter();
   }
 
   function onKeyDown(e) {
     if (ignited || destroyed) return;
+    const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
     const inInput = document.activeElement?.matches?.('input, textarea');
     if (inInput) {
-      if (e.code === 'Enter') {
+      if (isEnter) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        document.activeElement.blur();
         triggerEnter();
       }
       return;
     }
-    if (e.code === 'Enter' || e.code === 'Space') {
+    if (isEnter || e.code === 'Space') {
       e.preventDefault();
       e.stopImmediatePropagation();
       triggerEnter();

@@ -20,6 +20,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.glb': 'model/gltf-binary',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
@@ -92,9 +93,15 @@ export function startServer({ host = HOST, port = PORT, maxPlayers = MAX_PLAYERS
         return;
       }
       const ext = path.extname(filePath).toLowerCase();
+      const cacheControl = ext === '.html'
+        ? 'no-cache, no-store, must-revalidate'
+        : reqPath.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'no-cache';
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Content-Length': stats.size,
+        'Cache-Control': cacheControl,
       });
       if (req.method === 'HEAD') {
         res.end();
