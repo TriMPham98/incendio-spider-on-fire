@@ -489,7 +489,7 @@ const ADS = [
     T(c, 'THE MAGIC SPECTACULAR', 256, 154, { size: 16, weight: 700, spacing: 6, color: '#fff' });
     T(c, 'PALACE THEATRE · MUST CLOSE JAN 4', 256, 214, { size: 13, weight: 700, spacing: 3, color: '#f7c96a' });
   },
-  // 15 — New Year's Eve countdown (today: Dec 17)
+  // 15 — New Year's Eve countdown (live day count from the player's clock)
   (c) => {
     fill(c, lin(c, 0, 0, 0, TH, ['#030612', '#0c1838', '#030612']));
     const r = seeded(1515);
@@ -509,8 +509,11 @@ const ADS = [
     }
     c.fillStyle = '#c9d4e4'; c.fillRect(407, 140, 6, 116);
     T(c, "NEW YEAR'S EVE", 40, 50, { size: 20, weight: 800, align: 'left', spacing: 6, color: '#ffd84a' });
-    T(c, '2027', 38, 120, { size: 92, weight: 900, align: 'left', color: '#fff', shadow: 'rgba(120,180,255,0.8)' });
-    T(c, '14 DAYS TO GO · BALL DROP AT MIDNIGHT', 40, 214, { size: 14, weight: 700, align: 'left', spacing: 2, color: '#cfe0ff' });
+    const now = new Date();
+    const nye = new Date(now.getFullYear(), 11, 31);
+    const days = Math.max(0, Math.ceil((nye - now) / 86400000));
+    T(c, String(now.getFullYear() + 1), 38, 120, { size: 92, weight: 900, align: 'left', color: '#fff', shadow: 'rgba(120,180,255,0.8)' });
+    T(c, `${days === 0 ? 'TONIGHT' : days === 1 ? '1 DAY TO GO' : days + ' DAYS TO GO'} · BALL DROP AT MIDNIGHT`, 40, 214, { size: 14, weight: 700, align: 'left', spacing: 2, color: '#cfe0ff' });
   },
 
   // ---------------- PAGE B (index 16-31): rotates into the same screens ----------------

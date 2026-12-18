@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD } from './config.js';
 
@@ -33,7 +32,7 @@ function makeMidtownWindowTextures() {
     for (let x = 0; x < C; x++) {
       ca.fillStyle = '#141c29';
       ca.fillRect(x * cell + 2, y * cell + 2, cell - 4, cell - 5);
-      if (r() < 0.42) {
+      if (r() < 0.3) {
         cb.fillStyle = r() < 0.55 ? '#ffcf88' : '#b8ddff';
         cb.fillRect(x * cell + 2, y * cell + 2, cell - 4, cell - 5);
       }
@@ -137,8 +136,10 @@ function buildMidtownBackdrop(scene) {
   scene.add(mesh);
 }
 
-function patchFogChunks(sunDir) {
-  const sd = `vec3(${sunDir.x.toFixed(4)}, ${sunDir.y.toFixed(4)}, ${sunDir.z.toFixed(4)})`;
+// Midnight fog: dark blue-black haze that picks up the warm sodium/LED light-pollution glow
+// near the horizon and a faint halo around the moon.
+function patchFogChunks(moonDir) {
+  const md = `vec3(${moonDir.x.toFixed(4)}, ${moonDir.y.toFixed(4)}, ${moonDir.z.toFixed(4)})`;
   THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
 	varying float vFogDepth;
 	varying vec3 vFogDir;
@@ -155,79 +156,148 @@ function patchFogChunks(sunDir) {
 #endif`;
   THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
 	float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-	float fogDist = length( vFogDir );
-	vec3 fogDirN = vFogDir / max( fogDist, 0.001 );
-	float fogSun = pow( max( dot( fogDirN, ${sd} ), 0.0 ), 4.0 );
-	vec3 fogCol = mix( fogColor, vec3( 0.86, 0.44, 0.28 ), fogSun * 0.65 );
+	vec3 fogDirN = vFogDir / max( length( vFogDir ), 0.001 );
+	float cityGlow = pow( 1.0 - abs( fogDirN.y ), 6.0 );
+	float moonGlow = pow( max( dot( fogDirN, ${md} ), 0.0 ), 24.0 );
+	vec3 fogCol = fogColor + vec3( 0.075, 0.042, 0.05 ) * cityGlow + vec3( 0.03, 0.035, 0.05 ) * moonGlow;
 	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
 #endif`;
 }
 
-export function createEnvironment(scene, renderer) {
-  renderer.toneMappingExposure = 0.88;
-
-  // Late golden-dusk / Manhattanhenge twilight sun low to the WSW (~6.5 deg elevation)
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(
-    1,
-    THREE.MathUtils.degToRad(90 - 6.5),
-    THREE.MathUtils.degToRad(-84),
-  );
-  patchFogChunks(sunDir);
-  scene.fog = new THREE.FogExp2(new THREE.Color(0x28324a), 0.0019);
-
-  // Atmospheric twilight Sky dome
-  const sky = new Sky();
+// Midnight sky dome: near-black zenith, orange-magenta light-pollution dome over Manhattan,
+// a bright moon with halo, and only the handful of stars that survive Midtown's glare.
+function createNightSky(moonDir) {
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: { moonDir: { value: moonDir } },
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main() {
+        vDir = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position.z = gl_Position.w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 moonDir;
+      varying vec3 vDir;
+      float hash(vec3 p) {
+        p = fract(p * 0.3183099 + 0.1);
+        p *= 17.0;
+        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+      }
+      void main() {
+        vec3 d = normalize(vDir);
+        float h = d.y;
+        vec3 zenith = vec3(0.003, 0.005, 0.014);
+        vec3 mid = vec3(0.014, 0.018, 0.04);
+        vec3 horizon = vec3(0.15, 0.08, 0.07);
+        float t = max(h, 0.0);
+        vec3 col = mix(horizon, mid, smoothstep(0.0, 0.25, t));
+        col = mix(col, zenith, smoothstep(0.2, 0.9, t));
+        col += vec3(0.05, 0.015, 0.07) * exp(-t * 16.0);
+        col = mix(col, horizon * 0.5, smoothstep(0.0, -0.12, h));
+        float m = dot(d, moonDir);
+        col += vec3(0.95, 0.97, 1.0) * smoothstep(0.99972, 0.9998, m) * 5.0;
+        col += vec3(0.06, 0.07, 0.1) * pow(max(m, 0.0), 400.0);
+        col += vec3(0.015, 0.02, 0.035) * pow(max(m, 0.0), 10.0);
+        vec3 sp = d * 300.0;
+        float star = step(0.9984, hash(floor(sp))) * smoothstep(0.45, 0.0, length(fract(sp) - 0.5));
+        col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.12, 0.45, h) * 0.8;
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), mat);
   sky.scale.setScalar(1100);
-  const su = sky.material.uniforms;
-  su.turbidity.value = 6.5;
-  su.rayleigh.value = 3.1;
-  su.mieCoefficient.value = 0.0055;
-  su.mieDirectionalG.value = 0.86;
-  su.sunPosition.value.copy(sunDir);
+  sky.frustumCulled = false;
+  sky.renderOrder = -1;
+  return sky;
+}
 
-  // Bake PMREM environment once from twilight sky for crisp glass & wet-asphalt reflections
+export function createEnvironment(scene, renderer) {
+  renderer.toneMappingExposure = 0.95;
+
+  // Midnight: winter moon high in the south-southwest (~52 deg elevation)
+  const moonDir = new THREE.Vector3().setFromSphericalCoords(
+    1,
+    THREE.MathUtils.degToRad(90 - 52),
+    THREE.MathUtils.degToRad(-20),
+  );
+  patchFogChunks(moonDir);
+  scene.fog = new THREE.FogExp2(new THREE.Color(0x0b0e18), 0.0021);
+
+  const sky = createNightSky(moonDir);
+
+  // Bake PMREM reflections from the night sky plus a ring of glowing screen-colored panels,
+  // so tower glass and wet asphalt mirror Times Square's neon instead of a flat dark sky.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   envScene.add(sky);
+  const neon = [0xff2a55, 0x2fa8ff, 0xffb02e, 0xc040ff, 0xffffff, 0x30e080, 0xff6a10];
+  const r = rng(777);
+  for (let i = 0; i < 22; i++) {
+    const a = (i / 22) * Math.PI * 2 + r() * 0.2;
+    const panel = new THREE.Mesh(
+      new THREE.PlaneGeometry(60 + r() * 80, 40 + r() * 60),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(neon[i % neon.length]).multiplyScalar(1.2 + r()), side: THREE.DoubleSide }),
+    );
+    panel.position.set(Math.cos(a) * 420, 20 + r() * 110, Math.sin(a) * 420);
+    panel.lookAt(0, panel.position.y, 0);
+    envScene.add(panel);
+  }
   const envRT = pmrem.fromScene(envScene, 0, 1, 1200);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.72;
+  scene.environmentIntensity = 0.6;
   pmrem.dispose();
+  envScene.traverse((o) => {
+    if (o !== sky && o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
+  });
   envScene.remove(sky);
   scene.add(sky);
 
-  // Twilight hemisphere ambient: deep blue-hour sky + warm Midtown neon/street bounce
-  const hemi = new THREE.HemisphereLight(0x7c9ad8, 0x6b453c, 0.92);
+  // Night ambient: deep navy sky above, warm screen/streetlight bounce from the street below
+  const hemi = new THREE.HemisphereLight(0x23335c, 0x6b4636, 0.75);
   scene.add(hemi);
 
-  // Single tightly-fitted directional sun covering the ENTIRE compact Times Square block
-  // (1 shadow pass instead of 3 CSM cascades -> 3x faster shadow rendering & zero shimmer!)
-  const sun = new THREE.DirectionalLight(0xffa96e, 2.6);
-  sun.position.copy(sunDir).multiplyScalar(280);
-  sun.target.position.set(0, 15, 0);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  const sc = sun.shadow.camera;
+  // Cool moonlight: the single shadow caster, tightly fitted over the compact Times Square block
+  const moon = new THREE.DirectionalLight(0x9db4e6, 0.55);
+  moon.position.copy(moonDir).multiplyScalar(280);
+  moon.target.position.set(0, 15, 0);
+  moon.castShadow = true;
+  moon.shadow.mapSize.set(2048, 2048);
+  const sc = moon.shadow.camera;
   sc.left = -126;
   sc.right = 126;
   sc.top = 136;
   sc.bottom = -136;
   sc.near = 60;
   sc.far = 560;
-  sun.shadow.bias = -0.00045;
-  sun.shadow.normalBias = 0.28;
-  scene.add(sun, sun.target);
+  moon.shadow.bias = -0.00045;
+  moon.shadow.normalBias = 0.28;
+  scene.add(moon, moon.target);
 
-  // Subtle cool fill light from the east so shadowed skyscrapers stay crisp and legible
-  const fill = new THREE.DirectionalLight(0x6e98e0, 0.55);
-  fill.position.set(160, 120, 80);
-  fill.castShadow = false;
-  scene.add(fill);
+  // Warm, low "billboard wash" from the north (One Times Square's screen stack) so facades
+  // facing the bowtie read as screen-lit rather than moonlit
+  const wash = new THREE.DirectionalLight(0xffb48a, 0.45);
+  wash.position.set(10, 40, -160);
+  wash.castShadow = false;
+  scene.add(wash);
 
   buildMidtownBackdrop(scene);
 
+  // Soft screen-glow key light that follows the player from the camera side. The suit is
+  // near-black, so at midnight it needs its own light to read against the street. Short
+  // range keeps it on the player and a little of the ground at their feet.
+  const playerKey = new THREE.PointLight(0xffe2cc, 14, 9, 2);
+  playerKey.castShadow = false;
+  scene.add(playerKey);
+
   let focus = null;
   const tgt = new THREE.Vector3();
+  const toCam = new THREE.Vector3();
 
   return {
     colliders: [],
@@ -235,6 +305,11 @@ export function createEnvironment(scene, renderer) {
       if (focus) {
         focus.getWorldPosition(tgt);
         sky.position.set(tgt.x, 0, tgt.z);
+        const cam = envRuntime.camera;
+        if (cam) toCam.subVectors(cam.position, tgt).setY(0);
+        if (toCam.lengthSq() < 1e-4) toCam.set(0, 0, 1);
+        toCam.normalize().multiplyScalar(2.6);
+        playerKey.position.set(tgt.x + toCam.x, tgt.y + 2.4, tgt.z + toCam.z);
       }
     },
     setFocus(obj) {

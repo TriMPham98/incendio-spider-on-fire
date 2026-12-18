@@ -11,9 +11,9 @@ const FinalGradeShader = {
   name: 'FinalGradeShader',
   uniforms: {
     tDiffuse: { value: null },
-    exposure: { value: 0.92 },
-    vignette: { value: 0.26 },
-    saturation: { value: 1.14 },
+    exposure: { value: 1.0 },
+    vignette: { value: 0.32 },
+    saturation: { value: 1.12 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -49,10 +49,10 @@ const FinalGradeShader = {
       vec4 texel = texture2D(tDiffuse, vUv);
       vec3 col = min(texel.rgb, vec3(4.5)) * exposure;
 
-      // Subtle cinematic twilight grade: cool indigo shadows, warm neon highlights
+      // Midnight grade: cool blue-black shadows, warm neon highlights
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(vec3(luma), col, saturation);
-      vec3 shadowTint = vec3(0.93, 0.97, 1.06);
+      vec3 shadowTint = vec3(0.88, 0.94, 1.12);
       vec3 highTint = vec3(1.06, 1.01, 0.95);
       col *= mix(shadowTint, highTint, smoothstep(0.04, 1.1, luma));
 
@@ -108,7 +108,7 @@ export function createPipeline(renderer, scene, camera) {
   const renderPass = new RenderPass(scene, camera);
   const bloom = new UnrealBloomPass(
     new THREE.Vector2(Math.max(1, size.x * 0.5), Math.max(1, size.y * 0.5)),
-    0.22, // strength: crisp neon glow without washing out storefronts or cabs
+    0.34, // strength: neon halos around screens, lamps and the moon at midnight
     0.48, // radius
     1.28, // threshold: emissive billboards, TKTS steps, embers, NYE ball
   );

@@ -79,6 +79,7 @@ export function createCity(scene) {
     vertexColors: true,
     toneMapped: false,
   });
+  glowMat.color.setScalar(1.6); // HDR lamps, marquees & subway globes bloom against the midnight sky
   const tktsRedMat = new THREE.MeshStandardMaterial({
     color: 0xe61c34,
     emissive: 0xff1936,
@@ -1129,12 +1130,14 @@ export function createCity(scene) {
   commitBucket(markingsGeos, markingsMat, false, true);
 
   // =========================================================================
-  // 10. THREE NON-SHADOW NEON BOUNCE POINT LIGHTS IN THE BOWTIE CANYON
+  // 10. FOUR NON-SHADOW NEON BOUNCE POINT LIGHTS IN THE BOWTIE CANYON
   // =========================================================================
   const neonLights = [
-    { col: 0xff3b5c, int: 46, dist: 65, pos: [0, 15, 52] },    // TKTS ruby red glow
-    { col: 0x38b6ff, int: 42, dist: 68, pos: [-16, 18, -14] }, // Nasdaq electric blue glow
-    { col: 0xffa64d, int: 48, dist: 72, pos: [2, 22, -46] },   // One Times Square warm billboard glow
+    // At midnight the screens ARE the light source: colored spill washes the plaza from every side.
+    { col: 0xff3b5c, int: 60, dist: 65, pos: [0, 15, 52] },    // TKTS ruby red glow
+    { col: 0x38b6ff, int: 58, dist: 70, pos: [-16, 18, -14] }, // Nasdaq electric blue glow
+    { col: 0xffa64d, int: 70, dist: 76, pos: [2, 22, -46] },   // One Times Square warm billboard glow
+    { col: 0xd04dff, int: 50, dist: 62, pos: [14, 20, 8] },    // East mega-screen magenta spill
   ];
   for (const nl of neonLights) {
     const l = new THREE.PointLight(nl.col, nl.int, nl.dist, 1.45);

@@ -306,7 +306,7 @@ export function createFacadeTextures() {
     glassDark: { ...glassDark, bayW: 3.2, floorH: 3.9, glass: true, emissiveBoost: 0.92 },
     artDeco: { ...artDeco, bayW: 3.4, floorH: 3.7, glass: false, emissiveBoost: 0.8 },
     theaterBrick: { ...theaterBrick, bayW: 3.6, floorH: 3.5, glass: false, emissiveBoost: 0.72 },
-    storefront: { ...storefront, bayW: 4.2, floorH: 5.2, glass: true, emissiveBoost: 0.65 },
+    storefront: { ...storefront, bayW: 4.2, floorH: 5.2, glass: true, emissiveBoost: 0.95 },
   };
 }
 
