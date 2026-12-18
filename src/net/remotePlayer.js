@@ -158,7 +158,7 @@ function createPointBadge(cssColor) {
   };
 }
 
-export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null }) {
+export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null, grid = null }) {
   const palette = getPlayerPalette(slot);
   const rig = buildHero(palette);
   const root = new THREE.Group();
@@ -581,6 +581,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       grounded,
       climbing,
       climbVel,
+      wallYaw: Math.round(targetFacing / (Math.PI / 2)) * (Math.PI / 2), // walls are axis-aligned
+      grid,
       climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0,
       sprint,
       time,

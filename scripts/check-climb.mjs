@@ -77,6 +77,32 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyW', 'Sh
   check(`${name}: limbs settle after stopping (m)`, r.restOff, 0, 0.12);
   check(`${name}: at rest after stopping (m/s)`, r.restSpeed, 0, 0);
 }
+// Holds stay on the wall: hands come down onto a ledge, feet hang free below an overhang.
+{
+  const { createColliderGrid } = await import('../src/world/colliderGrid.js');
+  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-60, 10, -0.4), new THREE.Vector3(60, 20, 0))]);
+  const gait = createWallGait(), root = new THREE.Vector3(0, 13, 0.401);
+  const [armL, armR, legL, legR] = gait.limbs;
+  let above = -Infinity, off = 0;
+  for (let i = 0; i < 400 && root.y < 19; i++) { // straight up to the height where the pull-up starts
+    root.y += 3.2 / 60;
+    gait.update(1 / 60, root, Math.PI, 0, 0, 3.2, false, grid);
+    for (const l of gait.limbs) { above = Math.max(above, l.point.y - 20); off = Math.max(off, Math.abs(l.point.z)); }
+  }
+  check('highest hold above a ledge with nothing behind it (m)', above, -0.2, 0);
+  check('holds lie on the wall face (m off it)', off, 0, 0.01);
+  for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
+  const y = [armL, armR].map((l) => l.point.y);
+  for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
+  check('hands rest still at the ledge (m moved)', Math.max(...[armL, armR].map((l, i) => Math.abs(l.point.y - y[i]))), 0, 1e-6);
+  root.y = 8.8; // hanging from the bottom edge
+  for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
+  check('hands grip below an overhang', Math.min(armL.grip, armR.grip), 0.95, 1);
+  root.y = 8.4;
+  for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
+  check('feet hang free below an overhang (grip)', Math.max(legL.grip, legR.grip), 0, 0.05);
+}
+
 const a = climb({ keys: ['KeyW'], fps: 30 }), b = climb({ keys: ['KeyW'], fps: 144 });
 check('30 vs 144 fps drift (m)', Math.abs(a.dist - b.dist), 0, 0.15);
 check('W over the roof edge (final height, m)', climb({ keys: ['KeyW'], y: 76 }).y, 79.9, 80.1);

@@ -98,7 +98,10 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       // the ball of the foot carries the push-off; the toes fold back from it
       leg.toeBind = leg.toeBone.quaternion.clone();
       leg.tip = leg.toeBone.worldToLocal(leg.end.localToWorld(leg.toe.clone()));
-      const ball = leg.toeBone.getWorldPosition(new THREE.Vector3()).setY(floor + 0.005);
+      const joint = leg.toeBone.getWorldPosition(new THREE.Vector3());
+      const tip = leg.end.localToWorld(leg.toe.clone());
+      leg.droop = (tip.y - joint.y) / tip.distanceTo(joint); // slope from the joint to the tip at rest
+      const ball = joint.setY(floor + 0.005);
       leg.roll = [leg.sole[0], leg.end.worldToLocal(ball)];
     }
     leg.flat = leg.end.getWorldQuaternion(new THREE.Quaternion()); // bind pose stands flat
@@ -219,16 +222,18 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
 
   // Fold the toes up where the pitched foot would push them through the ground.
   // They uncurl over a few frames once the foot leaves.
-  function bendToes(leg, floor, dt, S) {
+  function bendToes(leg, floor, toeOff, dt, S) {
     if (!leg.toeBone) return;
     const ball = pos(leg.toeBone, _A);
     const tip = v.copy(leg.tip).applyMatrix4(leg.toeBone.matrixWorld);
     leg.bend = (leg.bend ?? 0) * Math.exp(-dt * 16);
-    if (tip.y >= floor && leg.bend < 0.01) return;
+    if (tip.y >= floor && leg.bend < 0.01 && toeOff < 0.01) return;
     _dir.copy(tip).sub(ball);
     const len = _dir.length();
     const need = tip.y < floor ? Math.asin(clamp((floor + 0.004 * S - ball.y) / len, -1, 1)) - Math.asin(clamp(_dir.y / len, -1, 1)) : 0;
-    leg.bend = clamp(Math.max(leg.bend, need), 0, 1.05);
+    // pushing off, the toes trail near level even when the leg is too short to hold the ground
+    const pitch = Math.asin(clamp(-_dir.y / len, -1, 1)) - Math.asin(clamp(-leg.droop, -1, 1));
+    leg.bend = clamp(Math.max(leg.bend, need, toeOff * clamp(pitch - 0.3, 0, 0.7)), 0, 1.05);
     _pole.set(-_dir.z, 0, _dir.x).normalize(); // horizontal axis; + lifts the tip
     rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
   }
@@ -283,14 +288,13 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + 6 * c.crouch));
       solveLimb(leg, leg.target, hint);
       setWorldQuat(leg.end, leg.q);
-      bendToes(leg, floor, dt, S);
+      bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
     }
   }
 
-  // t = what moves a palm or toe at `from` onto `point` of the wall, `depth` in front of the body
-  function onWall(from, point, depth) {
-    t.copy(point).sub(from);
-    t.addScaledVector(into, depth - _A.copy(from).sub(rootPos).dot(into) - t.dot(into));
+  // t = what moves a palm or toe at `from` onto its hold, or `off` metres in front of it
+  function onWall(from, limb, off) {
+    t.copy(limb.point).addScaledVector(into, -off).sub(from);
   }
 
   function feetOnWall(c, S) {
@@ -298,16 +302,16 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       const leg = legs[i];
       pos(leg.end, _C); quat(leg.end, keep);
       // edge of the foot on the wall: toes outward and in, square to the shin
-      const out = i === 0 ? -1 : 1;
+      const out = i === 0 ? -1 : 1, limb = rig.gait.limbs[2 + i], w = c.w * limb.grip;
       _B.copy(right).multiplyScalar(0.7 * out).addScaledVector(into, 0.65).addScaledVector(up, 0.1 - 0.5 * c.footLift[i]).normalize();
       _A.copy(into).multiplyScalar(-0.75).addScaledVector(up, 0.65);
       _A.addScaledVector(_B, -_A.dot(_B)).normalize();
       q.setFromRotationMatrix(footBasis.makeBasis(v.crossVectors(_A, _B), _A, _B)).multiply(leg.flat);
-      setWorldQuat(leg.end, keep.slerp(q, c.w));
+      setWorldQuat(leg.end, keep.slerp(q, w));
       const target = leg.target ??= new THREE.Vector3();
       v.copy(leg.toe).applyMatrix4(leg.end.matrixWorld);
-      onWall(v, rig.gait.limbs[2 + i].point, (WALL - 0.02 - 0.12 * c.footLift[i]) * S);
-      target.copy(_C).addScaledVector(t, c.w);
+      onWall(v, limb, (0.02 + 0.12 * c.footLift[i]) * S);
+      target.copy(_C).addScaledVector(t, w);
       // knees stay out to the sides, frog style
       hint.copy(right).multiplyScalar(out * 4).addScaledVector(up, 1.5).addScaledVector(into, -1);
       solveLimb(leg, target, hint);
@@ -370,7 +374,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
       wrist.lerp(v, h.w);
     } else if (h.kind === 'wall') {
-      onWall(v.copy(wrist).add(palm), rig.gait.limbs[i].point, (WALL - 0.12 * h.lift) * S);
+      onWall(v.copy(wrist).add(palm), rig.gait.limbs[i], 0.12 * h.lift * S);
       wrist.addScaledVector(t, h.w);
     } else {
       hold(arm, wrist, h.lift < 0.35, h.w * (1 - h.lift), 0.3 * S, into);

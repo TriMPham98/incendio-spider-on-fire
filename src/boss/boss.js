@@ -234,7 +234,8 @@ function applyPose(rig, P) {
 }
 
 // ===========================================================================
-export function createBoss({ scene, camera, player, multiplayer }) {
+export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) {
+  let aimLock = false; // aim is on Kingpin during the fight, drives the reticle
   const hud = createBossHud();
   const sfx = createBossAudio();
   const local = createBossAuthority();
@@ -478,7 +479,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
         if (s === 'stunned') {
           sendHit(BOLT_DMG);
           hurtGlow = 1;
-          hud.hitMarker();
+          onHitMarker?.();
           blast(b.to.x, b.to.y, b.to.z, 1.4, 0xffb050, 0.3);
           sfx.clank();
         } else if (s === 'shielded' || s === 'intro' || s === 'recover') {
@@ -515,7 +516,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
         if (st === 'stunned') {
           sendHit(DIVE_DMG);
           hurtGlow = 1;
-          hud.hitMarker();
+          onHitMarker?.();
           hud.toast('DIVE SLAM!', 0.9);
         }
       }
@@ -849,7 +850,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     }
     camera.getWorldDirection(_dir);
     _v.copy(CHEST).sub(camera.position);
-    const lock = _v.length() < BOLT_RANGE && _v.normalize().dot(_dir) > Math.cos(LOCK_ANGLE);
+    aimLock = fighting && _v.length() < BOLT_RANGE && _v.normalize().dot(_dir) > Math.cos(LOCK_ANGLE);
     const crew = 1 + (multiplayer.remotes?.size ?? 0);
     hud.setVisible(started);
     hud.update(dt, {
@@ -862,7 +863,6 @@ export function createBoss({ scene, camera, player, multiplayer }) {
         ? `Kingpin waits beneath One Times Square. Get close to challenge him${crew > 1 ? ` (co-op: ${crew} heroes)` : ''}`
         : statusLine(s, st, cellsDone),
       hero: { hp: heroHp, show: fighting },
-      reticle: fighting ? (lock ? 'lock' : 'idle') : 'off',
       markers,
       win: st === 'defeated' && tm > 2.4 ? { time: s.ft, shields: s.solved, crew } : null,
     });
@@ -892,7 +892,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     if (st === 'stunned') {
       sendHit(dmg);
       hurtGlow = 1;
-      hud.hitMarker();
+      onHitMarker?.();
       const blastR = attack.kind === 'special' ? 4.2 : attack.kind === 'air' ? 3.2 : 1.9;
       blast(px, py, pz, blastR, style.primaryHex, attack.kind === 'special' ? 0.52 : 0.32);
       if (attack.kind === 'special' || attack.comboIndex === 2 || attack.kind === 'air') {
@@ -927,6 +927,8 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     applyPlayerAttack,
     getCombatTarget: () => combatTarget,
     get state() { return current?.st ?? 'dormant'; },
+    /** True while a web bolt fired now would lock onto Kingpin. */
+    get aimLock() { return aimLock; },
     root,
   };
 }

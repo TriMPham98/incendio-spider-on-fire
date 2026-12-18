@@ -134,7 +134,7 @@ export function buildHero(palette = null) {
 //   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | null surface under the palm
 function restContact() {
   const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false });
-  return { mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, w: 0, feet: [1, 1], flat: [1, 1], footLift: [0, 0], clear: [0, 0], hands: [hand(), hand()] };
+  return { mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, w: 0, feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0], hands: [hand(), hand()] };
 }
 
 export function applyHeroPalette(rig, palette) {
@@ -246,7 +246,8 @@ const STANCES = {
 /**
  * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
  * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel,
- *      climbSide (m/s along the wall toward the figure's +x), sprint,
+ *      climbSide (m/s along the wall toward the figure's +x), wallYaw (heading into the wall),
+ *      grid (colliders to find holds in), sprint,
  *      vx, vz (world velocity), look (world Vector3 worth looking at, or null), lookHard (never look away),
  *      time, tension, anchor (world Vector3 of the rope pivot while swinging),
  *      swingHand (0=armL/right, 1=armR/left), twoHanded, swingAge, catchImpact,
@@ -596,7 +597,7 @@ export function animate(rig, dt, s) {
     const side = s.climbSide ?? 0, climbSpeed = Math.hypot(side, s.climbVel);
     rig._crawl = damp(rig._crawl ?? 0, climbSpeed > 0.15 ? 1 : 0, dt, 8);
     const m = rig._crawl;
-    if (g.parent) rig.gait.update(dt, g.parent.position, g.rotation.y, g.rotation.z, side, s.climbVel, move === MOVE.ABSORB);
+    if (g.parent) rig.gait.update(dt, g.parent.position, s.wallYaw ?? g.rotation.y, g.rotation.z, side, s.climbVel, move === MOVE.ABSORB, s.grid);
     const [hA, hB, fB, fA] = rig.gait.limbs;
     const rA = clamp((hA.reach - hB.reach) / 2, -1, 1), rB = -rA; // +1 = limb at the top of its reach
     const lA = hA.lift, lB = hB.lift; // limb peeled off the wall mid-reach
@@ -614,6 +615,13 @@ export function animate(rig, dt, s) {
     lLegY = -1.15; rLegY = 1.15;
     lKnee = 1.75 + 0.4 * rB; rKnee = 1.75 + 0.4 * rA;
     lFoot = -0.35 + 0.3 * fB.lift; rFoot = -0.35 + 0.3 * fA.lift;
+    // a leg with no wall behind it (below a ledge or sign) hangs instead
+    const fL = 1 - fB.grip, fR = 1 - fA.grip;
+    lLeg += (-0.35 - lLeg) * fL; rLeg += (-0.2 - rLeg) * fR;
+    lLegZ += (-0.12 - lLegZ) * fL; rLegZ += (0.12 - rLegZ) * fR;
+    lLegY *= 1 - fL; rLegY *= 1 - fR;
+    lKnee += (0.6 - lKnee) * fL; rKnee += (0.45 - rKnee) * fR;
+    lFoot += (0.4 - lFoot) * fL; rFoot += (0.4 - rFoot) * fR;
     // trunk: hips sink and hug the wall, weight rocks onto the planted diagonal
     // and the body surges up with each pull
     bob = -0.13 + 0.035 * Math.sin(rig.gait.phase * TAU * 2 - 0.6) * m + 0.006 * still;
@@ -1034,7 +1042,9 @@ function updateContact(rig, dt, s, p) {
   const onGround = s.grounded && !s.swinging && !s.climbing && !tumbling;
   c.mode = s.climbing ? 'wall' : onGround ? 'ground' : null;
   c.w = damp(c.w, s.climbing ? 1 : 0, dt, 14);
-  if (!s.climbing) rig.gait.stop();
+  // pulling up out of a climb: the hands stay on the ledge and press the body over it
+  const pressing = p.move === MOVE.MANTLE && rig.gait.active;
+  if (!s.climbing && !pressing) rig.gait.stop();
 
   // feet: both down at rest, alternating through the gait, free during attacks, tricks and slides
   const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
@@ -1047,7 +1057,8 @@ function updateContact(rig, dt, s, p) {
   for (let i = 0; i < 2; i++) {
     const k = i === 0 ? cos : -cos; // 1 = mid-stance
     // the trailing foot stays down on its ball a little longer, to push off
-    const push = 0.24 * smooth(0, 0.4, i === 0 ? Math.sin(rig._phase) : -Math.sin(rig._phase));
+    const behind = smooth(0, 0.4, i === 0 ? Math.sin(rig._phase) : -Math.sin(rig._phase)), push = 0.24 * behind;
+    c.toeOff[i] = p.moving && !free && onGround ? behind * smooth(-0.1, 0.25, k) : 0;
     const gait = p.moving && !free ? smooth(0.05 + 0.3 * p.amp - push, 0.3 + 0.3 * p.amp - push, k) : 0;
     // braking: the front heel stays down, the other leg has no part in it
     const brake = p.moving && !free ? rig._mo.brake : 0, dug = i === rig._mo.lead ? 1 : 0;
@@ -1068,7 +1079,12 @@ function updateContact(rig, dt, s, p) {
     const [armL, armR, legL, legR] = rig.gait.limbs;
     c.footLift[0] = legL.lift; c.footLift[1] = legR.lift;
     hl.lift = armL.lift; hr.lift = armR.lift;
-    for (const h of c.hands) { h.kind = 'wall'; h.w = c.w; h.shape = 'splay'; }
+    for (const h of c.hands) { h.kind = 'wall'; h.shape = 'splay'; }
+    hl.w = c.w * armL.grip; hr.w = c.w * armR.grip;
+  } else if (pressing) {
+    const w = 1 - smooth(0.4, 0.7, s.moveU ?? 0);
+    hl.w = w * rig.gait.limbs[0].grip; hr.w = w * rig.gait.limbs[1].grip;
+    for (const h of c.hands) { h.kind = 'wall'; h.shape = 'splay'; }
   } else if (p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT) {
     const h = p.move === MOVE.RUN_LEFT ? hr : hl;
     h.kind = 'side'; h.shape = 'splay';

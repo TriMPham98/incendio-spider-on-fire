@@ -1,4 +1,4 @@
-// DOM overlay for the Kingpin fight: boss health, objective, hero health, reticle,
+// DOM overlay for the Kingpin fight: boss health, objective, hero health,
 // screen-space markers for the boss and the power cells, banners and the victory card.
 // Self-contained: injects its own markup and styles.
 
@@ -27,11 +27,6 @@ const CSS = `
 .bh-hp-fill { height: 100%; transform-origin: left; background: linear-gradient(90deg, #ff7a1a, #ffc35a); transition: transform .15s; }
 .bh-hp-fill.low { background: linear-gradient(90deg, #ff2a2a, #ff6a3d); }
 .bh-hp-label { font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: rgba(255,255,255,.6); margin-bottom: 4px; }
-.bh-reticle { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.45); transition: border-color .1s, transform .1s, opacity .3s; }
-.bh-reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px; border-radius: 50%; background: #fff; }
-.bh-reticle.lock { border-color: #ff5a2a; transform: scale(1.25); box-shadow: 0 0 10px rgba(255,90,42,.7); }
-.bh-reticle.hit { border-color: #fff; transform: scale(.8); }
-.bh-reticle.off { opacity: 0; }
 .bh-vignette { position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(200,0,20,.65)); opacity: 0; }
 .bh-ko { position: absolute; inset: 0; background: rgba(30,0,4,.85); opacity: 0; transition: opacity .35s; }
 .bh-banner { position: absolute; top: 30%; left: 0; right: 0; text-align: center; opacity: 0; transition: opacity .35s, transform .35s; transform: translateY(8px); }
@@ -74,7 +69,6 @@ export function createBossHud() {
         <div class="bh-notch" style="left:33.33%"></div><div class="bh-notch" style="left:66.66%"></div></div>
       <div class="bh-status"></div>
     </div>
-    <div class="bh-reticle off"></div>
     <div class="bh-toast"></div>
     <div class="bh-banner"><h2></h2><p></p></div>
     <div class="bh-hp off"><div class="bh-hp-label">Health</div><div class="bh-hp-bar"><div class="bh-hp-fill"></div></div></div>
@@ -90,14 +84,14 @@ export function createBossHud() {
   const $ = (sel) => root.querySelector(sel);
   const el = {
     top: $('.bh-top'), phase: $('.bh-name small'), bar: $('.bh-bar'), fill: $('.bh-fill'), lag: $('.bh-lag'),
-    status: $('.bh-status'), reticle: $('.bh-reticle'), toast: $('.bh-toast'),
+    status: $('.bh-status'), toast: $('.bh-toast'),
     banner: $('.bh-banner'), bannerH: $('.bh-banner h2'), bannerP: $('.bh-banner p'),
     hp: $('.bh-hp'), hpFill: $('.bh-hp-fill'), vignette: $('.bh-vignette'), ko: $('.bh-ko'),
     win: $('.bh-win'), wTime: $('.w-time'), wShields: $('.w-shields'), wCrew: $('.w-crew'),
     markers: $('.bh-markers'),
   };
 
-  let bannerTimer = 0, toastTimer = 0, hitTimer = 0, flash = 0;
+  let bannerTimer = 0, toastTimer = 0, flash = 0;
   const markerPool = [];
   let lastStatus = '';
 
@@ -138,14 +132,13 @@ export function createBossHud() {
     toast,
     setVisible(v) { root.classList.toggle('hidden', !v); },
     damageFlash(amount) { flash = Math.min(1, flash + amount); },
-    hitMarker() { hitTimer = 0.12; },
     setKO(v) { el.ko.style.opacity = v ? '1' : '0'; },
     /**
      * boss: { engaged, hp, mhp, ph, shielded, phaseLabel } | status: html
-     * hero: { hp, show } | reticle: 'off' | 'idle' | 'lock'
+     * hero: { hp, show }
      * markers: [{ x, y, text, kind, edge }] (screen px)
      */
-    update(dt, { boss, status, hero, reticle, markers, win }) {
+    update(dt, { boss, status, hero, markers, win }) {
       el.top.classList.toggle('off', !boss.engaged);
       if (boss.engaged) {
         const f = boss.mhp ? Math.max(0, boss.hp / boss.mhp) : 0;
@@ -159,11 +152,6 @@ export function createBossHud() {
       el.hp.classList.toggle('off', !hero.show);
       el.hpFill.style.transform = `scaleX(${Math.max(0, hero.hp / 100)})`;
       el.hpFill.classList.toggle('low', hero.hp < 35);
-
-      hitTimer -= dt;
-      el.reticle.classList.toggle('off', reticle === 'off');
-      el.reticle.classList.toggle('lock', reticle === 'lock');
-      el.reticle.classList.toggle('hit', hitTimer > 0);
 
       flash *= Math.exp(-dt * 3);
       el.vignette.style.opacity = flash.toFixed(3);

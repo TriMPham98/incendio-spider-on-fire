@@ -1082,6 +1082,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
+      wallYaw: Math.atan2(-wallN.x, -wallN.z), grid,
       climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       swingHand: swing.hand,

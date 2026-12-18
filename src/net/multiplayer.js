@@ -137,6 +137,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
       name: info.name || `Player ${(info.slot ?? 0) + 1}`,
       character: info.character ?? null,
       initialState: info.state || null,
+      grid: player?.grid ?? null,
     });
     remotes.set(info.id, remote);
   }

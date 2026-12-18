@@ -594,6 +594,8 @@ export function createCombat({
     setTargetProvider(fn) { getTargets = fn || (() => []); },
     setHitHandler(fn) { onAttackHit = fn || null; },
     get active() { return Boolean(activeSpec); },
+    /** True while a pullable target is near the aim (same check as the lock diamond). */
+    get hasLock() { return Boolean(hoverLockTarget); },
     get facing() { return attackFacing; },
     get activeId() { return activeId; },
     get seq() { return seq; },

@@ -15,6 +15,7 @@ import { CHARACTERS } from './player/characterList.js';
 import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
+import { createReticle } from './ui/reticle.js';
 import { setMuted as setAudioMuted, setDuck } from './audio/bus.js';
 
 const titleScreen = document.getElementById('title-screen');
@@ -52,6 +53,7 @@ const menuCharacterSelect = createCharacterSelect({
 const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
 
 const combatHud = createCombatHud();
+const reticle = createReticle();
 
 function revealHud() {
   if (menuBtn) menuBtn.classList.add('visible');
@@ -211,7 +213,7 @@ multiplayer = createMultiplayer({
   onStatusChange: renderMultiplayerStatus,
 });
 const playerTracker = createPlayerTracker({ camera, player, multiplayer });
-const boss = createBoss({ scene, camera, player, multiplayer });
+const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit() });
 
 // Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
 const _combatTargets = [];
@@ -256,6 +258,7 @@ player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged
   if (target.kind === 'boss') {
     boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
   } else if (target.kind === 'player' && multiplayer.online) {
+    reticle.hit();
     multiplayer.send({
       type: 'combat',
       targetId: target.id,
@@ -319,6 +322,11 @@ renderer.setAnimationLoop(() => {
   playerTracker.update(dt);
   boss.update(dt, started);
   const bossSt = boss.state;
+  reticle.update(dt, {
+    visible: started && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
+    charId: player.character,
+    lock: player.combat.hasLock || boss.aimLock,
+  });
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
   pipeline.render(dt);
 });

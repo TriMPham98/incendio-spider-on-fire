@@ -41,6 +41,7 @@ export const CHARACTER_STYLES = {
     particleRgb: [1.0, 0.84, 0.22],
     particleAltRgb: [0.28, 0.94, 1.0],
     audioProfile: 'miles',
+    reticle: { shape: 'volt', color: '#ffd428', lock: '#3ef0ff', glow: true },
   },
   gwen: {
     id: 'gwen',
@@ -60,6 +61,7 @@ export const CHARACTER_STYLES = {
     particleRgb: [1.0, 0.38, 0.68],
     particleAltRgb: [0.58, 0.96, 1.0],
     audioProfile: 'gwen',
+    reticle: { shape: 'silk', color: '#ff5fa2', lock: '#ff8fc0', glow: true },
   },
   noir: {
     id: 'noir',
@@ -79,6 +81,7 @@ export const CHARACTER_STYLES = {
     particleRgb: [0.92, 0.92, 0.96],
     particleAltRgb: [0.55, 0.52, 0.48],
     audioProfile: 'noir',
+    reticle: { shape: 'brackets', color: '#c8c8cc', lock: '#ffffff', glow: false },
   },
   peter: {
     id: 'peter',
@@ -98,6 +101,7 @@ export const CHARACTER_STYLES = {
     particleRgb: [1.0, 0.22, 0.3],
     particleAltRgb: [0.24, 0.62, 1.0],
     audioProfile: 'peter',
+    reticle: { shape: 'web', color: '#ff3044', lock: '#ff5060', glow: true },
   },
   incendio: {
     id: 'incendio',
@@ -117,6 +121,7 @@ export const CHARACTER_STYLES = {
     particleRgb: [1.0, 0.46, 0.08],
     particleAltRgb: [1.0, 0.82, 0.25],
     audioProfile: 'incendio',
+    reticle: { shape: 'ember', color: '#ff6210', lock: '#ffcf40', glow: true },
   },
 };
 
