@@ -473,7 +473,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
   const _from = new THREE.Vector3();
 
   function hurt(amount, fromX, fromZ, push, lift) {
-    if (invuln > 0 || koT >= 0) return;
+    if (invuln > 0 || koT >= 0 || player.dodging) return;
     heroHp -= amount;
     sinceHurt = 0;
     invuln = HURT_INVULN;

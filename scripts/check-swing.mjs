@@ -296,4 +296,91 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
   check('LMB swing holds thwip while flying and grips on latch', bool(preLatchHand === 'thwip' && postLatchHand === 'grip'), 1, 1);
 }
 
+// The body follows the arc: legs trail on the way down, hang long at the lowest point, whip through after it
+for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+  for (const keys of [{}, { KeyW: true }]) {
+    const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-1, 74, -31), new THREE.Vector3(1, 75, -29))]);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const pos = new THREE.Vector3(0, 40, 0), vel = new THREE.Vector3(0, -12, -16);
+    const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => charId);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true, ...keys }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+      meetWall: () => false,
+    };
+    const rig = buildHero(), root = new THREE.Group();
+    rig.group.rotation.y = Math.PI;
+    root.add(rig.group);
+    const at = {};
+    const dt = 1 / 60;
+    let jump = 0, prev = null;
+    swing.update(ctx, 0);
+    for (let i = 0; i < 180 && !at.after; i++) {
+      swing.update(ctx, dt);
+      root.position.copy(pos);
+      animate(rig, dt, {
+        swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.hypot(vel.x, vel.z), vx: vel.x, vy: vel.y, vz: vel.z,
+        grounded: false, climbing: false, sprint: false, time: i * dt, tension: swing.tension,
+        anchor: swing.anchor, swingHand: swing.hand, twoHanded: swing.twoHanded, swingAge: swing.age,
+        swingLatched: swing.latched, swingLatchAge: swing.latchAge, catchImpact: swing.catchImpact,
+        pumping: swing.pumping, steer: 0, charId,
+      });
+      const legs = [rig.legL.pivot.rotation.x, rig.legR.pivot.rotation.x];
+      const now = { legs: (legs[0] + legs[1]) / 2, split: Math.abs(legs[0] - legs[1]), knees: Math.max(rig.legL.shin.rotation.x, rig.legR.shin.rotation.x) };
+      if (prev) jump = Math.max(jump, Math.abs(now.legs - prev.legs));
+      prev = now;
+      const climb = vel.y / vel.length();
+      if (swing.latched && swing.latchAge > 0.25) {
+        if (climb < -0.2) at.before = now;
+        if (climb >= 0 && !at.bottom) at.bottom = now;
+        if (climb >= 0.4) at.after = now;
+      }
+    }
+    const tag = `${charId}${keys.KeyW ? ' pumping' : ''}`;
+    if (at.before) check(`${tag} swing: legs trail on the way down (rad)`, at.before.legs, 0.15, 1);
+    check(`${tag} swing: legs close together at the lowest point (rad)`, at.bottom.split, 0, keys.KeyW ? 0.7 : 0.5);
+    check(`${tag} swing: knees long at the lowest point (rad)`, at.bottom.knees, 0, keys.KeyW ? 1.1 : 0.8);
+    check(`${tag} swing: legs whip forward past it (rad)`, at.after.legs - at.bottom.legs, -1.8, -0.7);
+    check(`${tag} swing: no popping (rad per frame)`, jump, 0, 0.16);
+  }
+}
+
+// Ragdoll: limbs answer to what the body is put through, then settle. One hero on a still 30 m line,
+// `kick` is the sideways (+x, the model's left) acceleration for 0.25 s from t = 1.
+function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
+  const rig = buildHero(), root = new THREE.Group(), anchor = new THREE.Vector3(0, 31.3, 0);
+  root.add(rig.group);
+  const vel = new THREE.Vector3(), seen = new THREE.Vector3(), out = { side: 0, knee: 0, jump: 0 };
+  let last = 0;
+  for (let i = 0; i < 4 * fps; i++) {
+    const t = i / fps;
+    if (t >= 1 && t < 1.25) { vel.x += kick / fps; vel.y += up / fps; }
+    if (i % hold === 0) seen.copy(vel); // a remote hero's velocity only changes when a packet lands
+    animate(rig, 1 / fps, {
+      swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.abs(seen.x), vx: seen.x, vy: seen.y, vz: seen.z,
+      grounded: false, climbing: false, sprint: false, time: 0, tension: 0.4, anchor, swingHand: 1, twoHanded: false,
+      swingAge: 5 + t, swingLatched: true, swingLatchAge: 5 + t, catchImpact: 0, steer: 0, charId,
+    });
+    const z = rig.legL.pivot.rotation.z;
+    if (t < 1) out.rest = z;
+    else out.side = Math.abs(z - out.rest) > Math.abs(out.side) ? z - out.rest : out.side;
+    out.jump = Math.max(out.jump, Math.abs(z - last)); last = z;
+    out.end = z;
+    out.safe = (out.safe ?? true) && rig.legL.shin.rotation.x >= 0 && rig.legR.shin.rotation.x >= 0 && rig.armL.fore.rotation.x <= 0;
+  }
+  return out;
+}
+{
+  const m = doll({ kick: 40 }), n = doll({ charId: 'noir', kick: 40 });
+  check('ragdoll: shoved to the left, legs are left behind (rad)', m.side, -0.9, -0.12);
+  check('ragdoll: shoved the other way, so do they (rad)', doll({ kick: -40 }).side, 0.12, 0.9);
+  check('ragdoll: noir holds himself firmer than miles (share)', n.side / m.side, 0.3, 0.9);
+  check('ragdoll: 30 vs 144 fps (rad)', Math.abs(doll({ kick: 40, fps: 30 }).side - doll({ kick: 40, fps: 144 }).side), 0, 0.08);
+  check('ragdoll: remote hero, velocity in steps (rad per frame)', doll({ kick: 40, hold: 3 }).jump, 0, 0.12);
+  const y = doll({ kick: 150, up: 200 });
+  check('ragdoll: a violent yank never bends a joint backwards', bool(y.safe), 1, 1);
+  check('ragdoll: and never throws a leg over the body (rad)', Math.abs(y.side), 0, 1.4);
+}
+
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

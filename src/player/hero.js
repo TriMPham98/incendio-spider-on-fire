@@ -4,6 +4,8 @@ import { getJumpTrick, sampleJumpPose } from './jumpData.js';
 import { createWallGait } from './wallGait.js';
 import { LEDGE_POSES, HANGS } from './poses.js';
 import { readLedge } from './ledge.js';
+import { GRAVITY } from './physics.js';
+import { createRagdoll } from './ragdoll.js';
 
 export function lerpAngle(a, b, t) {
   let d = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -166,7 +168,8 @@ export const ROLL_TIME = 0.55;
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
 // gives follow-through and overshoot (limbs trail, then settle); high stiffness tracks
 // cycle-driven poses tightly. `wrap` keeps angle springs on the short way round.
-function spring(rig, key, target, dt, w, z, wrap = false) {
+// `push` is an outside acceleration on the joint (rad/s^2, ragdoll.js).
+function spring(rig, key, target, dt, w, z, wrap = false, push = 0) {
   let st = rig._sp[key];
   if (!st) st = rig._sp[key] = [target, 0];
   if (wrap) {
@@ -177,7 +180,7 @@ function spring(rig, key, target, dt, w, z, wrap = false) {
   const h = dt / n;
   let x = st[0], v = st[1];
   for (let i = 0; i < n; i++) {
-    v += (w * w * (target - x) - 2 * z * w * v) * h;
+    v += (w * w * (target - x) - 2 * z * w * v + push) * h;
     x += v * h;
   }
   st[0] = x; st[1] = v;
@@ -887,8 +890,6 @@ export function animate(rig, dt, s) {
       // 4. Carving Bank & Counter-Twist
       torsoZ += st * 0.16;
       twist -= st * 0.18;
-      const fling = st * (0.08 + 0.14 * rig._load); // legs swing to the outside of the turn
-      lLegZ += fling; rLegZ += fling;
 
       hipsY = (rLeg - lLeg) * 0.12; // pelvis follows the leading leg
       w = profile.w;
@@ -1550,6 +1551,7 @@ export function animate(rig, dt, s) {
     }
   }
   rig._prevYaw = yaw;
+  rig._wasSwing = Boolean(s.swinging && !s.zipping && !atkSpec && move !== MOVE.HANG);
   // hanging: over backwards into it, and back up if the swing starts again
   rig._hang = s.swinging ? clamp((rig._hang ?? 0) + (move === MOVE.HANG ? dt : -dt) / 0.75, 0, 1) : 0;
   const totalFlip = flip + jumpFlip + Math.PI * smooth(0, 1, rig._hang);
@@ -1677,18 +1679,37 @@ export function animate(rig, dt, s) {
     }
   }
 
-  armL.pivot.rotation.x = spring(rig, 'lArm', lArm, dt, lArmW, lArmZt, !zipArm);
-  armR.pivot.rotation.x = spring(rig, 'rArm', rArm, dt, rArmW, rArmZt, !zipArm);
-  armL.pivot.rotation.z = spring(rig, 'lArmZ', lArmZ, dt, lArmW, lArmZt);
-  armR.pivot.rotation.z = spring(rig, 'rArmZ', rArmZ, dt, rArmW, rArmZt);
-  armL.fore.rotation.x = zipArm ? Math.min(-0.05, spring(rig, 'lFore', lFore, dt, 30, 0.72)) : spring(rig, 'lFore', lFore, dt, aimL ? 22 : w, aimL ? 0.9 : z);
-  armR.fore.rotation.x = zipArm ? Math.min(-0.05, spring(rig, 'rFore', rFore, dt, 30, 0.72)) : spring(rig, 'rFore', rFore, dt, aimR ? 22 : w, aimR ? 0.9 : z);
-  legL.pivot.rotation.x = spring(rig, 'lLeg', lLeg, dt, w, z);
-  legR.pivot.rotation.x = spring(rig, 'rLeg', rLeg, dt, w, z);
-  legL.pivot.rotation.z = spring(rig, 'lLegZ', lLegZ, dt, w, z);
-  legR.pivot.rotation.z = spring(rig, 'rLegZ', rLegZ, dt, w, z);
-  legL.shin.rotation.x = Math.max(0, spring(rig, 'lKnee', lKnee, dt, w, z)); // knees never hyperextend
-  legR.shin.rotation.x = Math.max(0, spring(rig, 'rKnee', rKnee, dt, w, z));
+  // loose limbs answer to the world as well as to the pose (ragdoll.js); a hand on the line does not
+  const doll = rig.ragdoll ??= createRagdoll();
+  doll.update(dt, {
+    on: rig._wasSwing && s.swingLatched !== false,
+    carry: !s.swinging && !s.grounded && !s.climbing && !wallRun && !atkSpec && !jumpSpec && flip <= 0 && move === MOVE.NONE,
+    vx, vy, vz, body: g, pitch: g.rotation.x - rig._flipPrev, charId,
+    jolt: s.swinging && !s.zipping ? (s.catchImpact ?? 0) * (1 - smooth(0.1, 0.6, s.swingLatchAge ?? 1)) : 0,
+  });
+  const limp = doll.loose > 0, give = doll.give;
+  const speedOf = (key) => rig._sp[key]?.[1] ?? 0;
+  const limb = (upper, up, low, side, sideT, upT, lowT, isArm, held, uw, uz, lw, lz) => {
+    const free = limp && !held;
+    const k = free ? give : 1;
+    const base = isArm ? torso.rotation.x : 0;
+    const was = speedOf(up);
+    const now = rig._sp[up]?.[0] ?? upT;
+    const a = spring(rig, up, upT, dt, uw * k, uz, isArm && !zipArm, free ? (isArm ? doll.arm : doll.leg)(now + base) : 0);
+    upper.rotation.x = a;
+    upper.rotation.z = spring(rig, side, sideT, dt, uw * k, uz, false, free ? doll.side(rig._sp[side]?.[0] ?? sideT) : 0);
+    const upperAcc = free && dt > 0 ? clamp((speedOf(up) - was) / dt, -120, 120) : 0;
+    const bend = a + base + (rig._sp[low]?.[0] ?? lowT);
+    return spring(rig, low, lowT, dt, lw * k, lz, false, free ? (isArm ? doll.fore : doll.shin)(bend, upperAcc) : 0);
+  };
+  const foreW = (aim) => (zipArm ? 30 : aim ? 22 : w), foreZ = (aim) => (zipArm ? 0.72 : aim ? 0.9 : z);
+  const lBend = limb(armL.pivot, 'lArm', 'lFore', 'lArmZ', lArmZ, lArm, lFore, true, aimL || zipArm, lArmW, lArmZt, foreW(aimL), foreZ(aimL));
+  const rBend = limb(armR.pivot, 'rArm', 'rFore', 'rArmZ', rArmZ, rArm, rFore, true, aimR || zipArm, rArmW, rArmZt, foreW(aimR), foreZ(aimR));
+  const foreMax = zipArm ? -0.05 : limp ? 0 : Infinity; // elbows do not bend backwards when thrown about
+  armL.fore.rotation.x = Math.min(foreMax, lBend);
+  armR.fore.rotation.x = Math.min(foreMax, rBend);
+  legL.shin.rotation.x = Math.max(0, limb(legL.pivot, 'lLeg', 'lKnee', 'lLegZ', lLegZ, lLeg, lKnee, false, false, w, z, w, z)); // knees never hyperextend
+  legR.shin.rotation.x = Math.max(0, limb(legR.pivot, 'rLeg', 'rKnee', 'rLegZ', rLegZ, rLeg, rKnee, false, false, w, z, w, z));
   armL.pivot.rotation.y = spring(rig, 'lArmY', aimL ? 0 : lArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   legL.pivot.rotation.y = spring(rig, 'lLegY', lLegY, dt, 14, 0.85);

@@ -227,7 +227,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
 
   // a point on the ledge the hero perches on: `side` toward box side 1, `over` past the lip, `high` above it
   function onLip(side, over, high, out) {
-    const edge = lip.front - rootPos.dot(lipDir);
+    let edge = lip.front - rootPos.dot(lipDir);
+    if (lip.corner) { // the edges run back from the tip on both sides
+      side += lip.tipSide - rootPos.dot(lipRight);
+      edge -= Math.abs(side - (lip.tipSide - rootPos.dot(lipRight)));
+    }
     return out.copy(rootPos).addScaledVector(lipDir, edge + over).addScaledVector(lipRight, side).addScaledVector(up, high);
   }
 
@@ -584,8 +588,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     palmToSurface(arm.hand, into, v, q);
     keep.slerp(q, h.w);
     const wrist = arm.target ??= new THREE.Vector3();
-    v.copy(pos(legs[h.at].lower, _A)).addScaledVector(up, 0.06 * S).addScaledVector(fwd, 0.19 * S)
-      .addScaledVector(right, (i === 0 ? 1 : -1) * 0.03 * S);
+    v.copy(pos(legs[h.at].lower, _A)).addScaledVector(up, 0.085 * S).addScaledVector(fwd, 0.035 * S)
+      .addScaledVector(right, (i === 0 ? 1 : -1) * 0.05 * S);
     wrist.lerpVectors(pos(arm.end, _C), v, h.w);
     hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 0.8);
     solveLimb(arm, wrist, hint);

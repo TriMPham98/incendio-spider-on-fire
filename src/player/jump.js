@@ -233,6 +233,40 @@ export function createJump({
     return true;
   }
 
+  /** Timed Point-Launch off a web-zip roof arrival / vault: carries zip momentum back into the sky. */
+  function doPointLaunch(pos, vel, dirX, dirZ, zipSpeed = 28) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+    const fwdSpd = THREE.MathUtils.clamp(Math.max(zipSpeed * 0.92, 26), 24, 42);
+    const upSpd = 13.8 + profile.airVy * 0.28;
+    vel.set(dirX * fwdSpd, upSpd, dirZ * fwdSpd);
+
+    airJumpsLeft = 1;
+    hasLastWall = false;
+    sameWallUsed = false;
+    coyoteTimer = 0;
+    bufferTimer = 0;
+    chain = 0;
+    chainTimer = 0;
+    holdTimer = profile.holdDuration * 0.8;
+    floatTimer = profile.airFloatDuration * 0.65;
+    jumpedThisAir = true;
+
+    const pool = profile.swingTricks;
+    const id = pool[swingTrickIdx++ % pool.length];
+    startTrick(id, false);
+    calloutText = 'Point Launch!';
+    calloutTimer = 0.95;
+
+    _burstPos.set(pos.x, pos.y + 0.25, pos.z);
+    vfx.jumpBurst?.(_burstPos, charId, 'air');
+    audio.vault?.(charId);
+    audio.jump?.(charId, 'air');
+    onFovKick?.(9.5);
+    onShake?.(0.11);
+    return true;
+  }
+
   /** Dive off a ledge toward (dx, dz). Only for drops long enough to finish the dive. */
   function doLedgeLeap(vel, dx, dz) {
     const charId = currentCharId();
@@ -499,6 +533,7 @@ export function createJump({
     tickPassive,
     doWallKick,
     doLedgeLeap,
+    doPointLaunch,
     triggerSwingFlip,
     reset,
     getJumpState,

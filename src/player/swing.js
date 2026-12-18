@@ -55,6 +55,8 @@ export const SWING = {
   SMART_REEL: 15,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
   FACADE_RISE: 1.2,       // aimed facade hits are lifted to this * horizontal distance above the hand
   WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go to run along it or cling
+  WALL_GLANCE_TIME: 0.045, // s of glancing facade contact mid-swing before curving straight into a wall-run
+  ZIP_POINT_LAUNCH_DIST: 7.2, // m from a roof edge within which Space during zip triggers a Point Launch
   SUBSTEP: 1 / 120,
   // brake + hang (S)
   BRAKE: 1.8,             // share of the pendulum's own rate (rad/s) shed per second: settles without swinging back
@@ -782,7 +784,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     if (spacePressed || (!fire && !zip)) {
-      if (spacePressed) needRepress = true; // no re-grab until fire is pressed again
+      if (spacePressed) {
+        needRepress = true; // no re-grab until fire is pressed again
+        // Pressing Space right as an upward roof-edge zip arrives triggers a timed Point Launch!
+        if (zipping && !zipDown && latched && anchorBox && finalAnchor.y > anchorBox.max.y - 3.5) {
+          hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+          if (hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST && ctx.tryPointLaunch?.(finalAnchor, ctx.vel.length())) {
+            release(ctx, false);
+            return false;
+          }
+        }
+      }
       release(ctx, true);
       return false;
     }
@@ -840,7 +852,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // brushing a facade slides along it; staying on it turns into a wall-run or a cling
     const onWall = contact && (!zipping || zipWebReleased) && !easy;
     wallT = onWall ? wallT + dt : 0;
-    if (onWall && ctx.meetWall(wallT > P.WALL_STICK_TIME)) {
+    if (onWall && ctx.meetWall(wallT > P.WALL_STICK_TIME, wallT)) {
       needRepress = true;
       release(ctx, false);
       return false;

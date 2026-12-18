@@ -59,6 +59,24 @@ const perched = (g) => g.state().mv === MOVE.PERCH;
   check('plain roof: back face is the far side of the roof (m)', flat.back, [-40.1, -39.9]);
   check('not quite square to the edge: still found', at(roof(60), 60, 0.3, Math.PI + 0.4).front + 0.3, [0.299, 0.301]);
 }
+{ // a corner of the building: take it, and look out diagonally
+  const tower = [box(-20, 0, 0, 20, 60, 40)];
+  const g = start(tower, [19.2, 60, 0.6]);
+  key('keydown', 'KeyW'); g.run(0.03); key('keyup', 'KeyW');
+  g.run(4);
+  check('near a corner: perched', perched(g), true);
+  check('near a corner: on it, x (m)', g.pos.x, [19.77, 19.83]);
+  check('near a corner: on it, z (m)', g.pos.z, [0.17, 0.23]);
+  check('near a corner: looking out diagonally', Math.sin(g.player.facing) * Math.SQRT1_2 - Math.cos(g.player.facing) * Math.SQRT1_2, [0.99, 1.001]);
+  const l = readLedge(createColliderGrid(tower), g.pos, g.player.facing, { dir: new THREE.Vector3() });
+  check('near a corner: the rig finds its tip (m ahead)', l.corner && l.front - g.pos.dot(l.dir), [0.26, 0.31]);
+  key('keydown', 'Space'); g.run(0.1); key('keyup', 'Space'); g.run(0.5);
+  check('near a corner: dives out past both walls', g.pos.x > 21 && g.pos.z < -1, true);
+  const p = start([...tower, box(-20, 60, 0, 20, 61.25, 0.4), box(19.6, 60, 0, 20, 61.25, 40)], [19, 60, 3]);
+  key('keydown', 'KeyW'); p.run(2); key('keyup', 'KeyW'); p.run(0.5);
+  check('running into a parapet by a corner: perched', perched(p), true);
+  check('running into a parapet by a corner: on it (m)', Math.hypot(p.pos.x - 19.8, p.pos.z - 0.2), [0, 0.03]);
+}
 { // not a drop, or a wall in the way
   const low = start(roof(3), [0, 3, 0.5]); low.run(4);
   check('no perch on a 3 m ledge', perched(low), false);

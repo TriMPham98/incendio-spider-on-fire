@@ -54,11 +54,16 @@ const ACCEL_WALK = 22, ACCEL_SPRINT = 26, BRAKE = 38; // m/s^2 on foot (athletic
 const OVERSPEED = 12.6; // m/s above which traction blends smoothly into a high-speed carve/skid
 const ROLL_IMPACT = 14, ROLL_SPEED = 9; // m/s down / forward that turn a landing into a roll
 const HARD_LAND = 22; // m/s down that costs a recovery when there is no forward speed
+const DODGE_SPEED = 18.0; // m/s active evade / parkour roll burst
+const DODGE_TIME = 0.36; // s active evade roll duration (snappier than heavy landing ROLL_TIME)
+const DODGE_CD = 0.55; // s cooldown between active dodges
+const DODGE_BUFFER = 0.18; // s input buffer (press just before touchdown to save any hard landing)
 
 // perching on a ledge
 const PERCH_DROP = 5; // m of clear air below the edge that makes a ledge worth perching on
 const PERCH_REACH = 0.9; // m from the edge at which an idle hero steps up to it
 const PERCH_INSET = LEDGE_EDGE; // m the body centre stays inside the edge (the middle of a parapet)
+const PERCH_CORNER = 1.3; // m along the edge within which a corner of the building is taken instead
 const PERCH_LIP = 1.7; // tallest parapet the hero springs onto from the roof behind it
 const PERCH_WAIT = 0.5, PERCH_WAIT_BEHIND = 2.5; // s standing still first, facing the edge or away from it
 const LEAP_DROP = 26; // m of clear air the ledge dive needs to play out
@@ -127,19 +132,22 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let noWallRunTimer = 0; // anti-bounce cooldown after a wall-run hits an un-clearable blocker
   let wallRunClear = 0; // metres to step outward around an overhead lip/cornice while sprinting up
   let contactSpeed = 0; // hardest horizontal hit this frame, along the wall normal
-  let wallRun = false, wallRunT = 0, wallRunSprinted = false;
+  let wallRun = false, wallRunT = 0, wallRunSprinted = false, wallRunVert = false;
   let absorbT = 0; // s left bracing against a wall after a hard hit
   let absorbDur = 1;
   const absorbVel = new THREE.Vector3();
   let mantleT = -1, mantleDur = 1, mantleEase = 0;
+  let mantleFromZip = false, mantleZipSpeed = 0, pointLaunchGrace = 0;
   const mantleA = new THREE.Vector3(), mantleB = new THREE.Vector3(), mantleC = new THREE.Vector3();
   const mantleExit = new THREE.Vector3();
-  let tumbleT = -1;
+  let tumbleT = -1, dodgeDur = ROLL_TIME, dodgeActive = false;
+  let dodgeBuffer = 0, dodgeCd = 0;
   let recoverT = 0, recoverDur = 1;
   let sliding = false;
   let perching = false, perchGap = 0, perchCam = 0; // perchGap: m left to the spot on the edge
   let perchLatch = false; // movement keys still held from running onto the ledge do not step off it
   let stillT = 0, ledgeT = 0;
+  let perchCorner = null; // { x, z } to stand on when the perch is a corner; perchDir is then diagonal
   const perchDir = new THREE.Vector3(); // out over the drop
   let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
   let facing = 0;
@@ -164,6 +172,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let speedSmooth = 0, speedBlur = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
   let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
+  const wallCamOff = new THREE.Vector3();
+  const _wallCamTarget = new THREE.Vector3();
+  let wallCamDist = 0, wallCamLeadY = 0, wallRunCamRem = 0;
   let seenAttach = 0, seenLatch = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
   const baseFov = camera.fov;
 
@@ -174,12 +185,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let pointWanted = false;
   let pointing = false;
   let jumpQueued = false;
+  let dodgeQueued = false;
   let inputEnabled = true;
   let mouseSensitivity = 1.0;
 
   function clearInputs() {
     for (const k in keys) keys[k] = false;
     jumpQueued = false;
+    dodgeQueued = false;
+    dodgeBuffer = 0;
   }
 
   function setInputEnabled(enabled) {
@@ -202,6 +216,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       e.preventDefault();
       if (!keys.Space) jumpQueued = true;
     }
+    if (e.code === 'KeyV' || e.code === 'ControlLeft') {
+      if (!keys[e.code]) dodgeQueued = true;
+    }
     keys[e.code] = true;
   };
   const onKeyUp = (e) => { keys[e.code] = false; };
@@ -209,6 +226,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const onMouseMove = (e) => {
     if (!inputEnabled || document.pointerLockElement !== domElement) return;
     wrapCam = false;
+    wallRunCamRem = 0;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
     yaw -= e.movementX * step;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
@@ -250,6 +268,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     stopClimb() { exitCornerWrap(); climbing = false; absorbT = 0; },
     meetWall,
     vaultOnto,
+    tryPointLaunch,
     moveBody,
   };
 
@@ -322,10 +341,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     exitCornerWrap();
     wallRun = false;
     wallRunSprinted = false;
+    wallRunVert = false;
     wallRunClear = 0;
+    wallRunCamRem = 0;
     absorbT = 0;
     mantleT = -1;
+    mantleFromZip = false;
     tumbleT = -1;
+    dodgeActive = false;
     recoverT = 0;
     sliding = false;
     perching = false;
@@ -740,6 +763,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         const lift = Math.hypot(edge.x - pos.x, apexY - pos.y, edge.z - pos.z);
         const dur = THREE.MathUtils.clamp(2 * lift / Math.max(speed, 1), 0.15, 0.32);
         startMantle(edge.x, apexY, edge.z, ex, fy, ez, dirX * carry, dirZ * carry, dur, 0);
+        mantleFromZip = true;
+        mantleZipSpeed = Math.max(speed, 26);
         return true;
       }
       return false;
@@ -786,6 +811,31 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return grid.raycast(_ledge, _dir, 4) ? null : edge; // nothing to see with a wall in the way
   }
 
+  // A corner of the building near the spot (x, z) on the edge facing (dx, dz), its top at height y:
+  // { x, z, dx, dz } of the best seat in the city, looking out diagonally, or null.
+  function cornerNear(x, y, z, dx, dz) {
+    const lx = Math.abs(dz), lz = Math.abs(dx); // along the edge
+    let best = null, bestD = Infinity;
+    for (const s of [1, -1]) {
+      let end = null;
+      for (let d = 0; d <= PERCH_CORNER + 0.2; d += 0.1) {
+        const hit = grid.raycast(_ledge.set(x + lx * s * d, y + 0.2, z + lz * s * d), _down, 0.3);
+        if (!hit) break;
+        const b = hit.box;
+        end = s * (lx ? (s > 0 ? b.max.x : b.min.x) - x : (s > 0 ? b.max.z : b.min.z) - z);
+      }
+      if (end === null || end > PERCH_CORNER || end >= bestD) continue;
+      const at = end - PERCH_INSET, cx = x + lx * s * at, cz = z + lz * s * at;
+      const ox = (dx + lx * s) * Math.SQRT1_2, oz = (dz + lz * s) * Math.SQRT1_2;
+      const open = [0.4, 1.4].every((o) => openBelow(x + lx * s * (end + o), z + lz * s * (end + o), PERCH_DROP)
+        && openBelow(cx + ox * (o + 0.3), cz + oz * (o + 0.3), PERCH_DROP));
+      if (!open || grid.raycast(_ledge.set(cx, y + 0.9, cz), _dir.set(ox, 0, oz), 4)) continue;
+      best = { x: cx, z: cz, dx: ox, dz: oz };
+      bestD = end;
+    }
+    return best;
+  }
+
   // Standing still near a drop: pick the edge the hero faces, or after a while any edge.
   function findPerch(dt) {
     stillT += dt;
@@ -805,6 +855,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (best === -Infinity) return;
     perching = true;
     perchLatch = false;
+    perchCorner = cornerNear(pos.x + perchDir.x * perchGap, pos.y, pos.z + perchDir.z * perchGap, perchDir.x, perchDir.z);
+    if (perchCorner) {
+      perchDir.set(perchCorner.dx, 0, perchCorner.dz);
+      perchGap = Math.hypot(perchCorner.x - pos.x, perchCorner.z - pos.z);
+    }
   }
 
   // Pushing into a parapet from the roof side: spring onto it instead of climbing over and off.
@@ -815,13 +870,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const edge = dx > 0.5 ? b.max.x - pos.x : dx < -0.5 ? pos.x - b.min.x : dz > 0.5 ? b.max.z - pos.z : pos.z - b.min.z;
     if (edge > RADIUS + 1) return false; // a step up, not a parapet
     for (const out of [0.4, 1.4]) if (!openBelow(pos.x + dx * (edge + out), pos.z + dz * (edge + out), PERCH_DROP)) return false;
-    const ex = pos.x + dx * (edge - PERCH_INSET), ez = pos.z + dz * (edge - PERCH_INSET), top = b.max.y;
+    let ex = pos.x + dx * (edge - PERCH_INSET), ez = pos.z + dz * (edge - PERCH_INSET);
+    const top = b.max.y;
+    perchCorner = cornerNear(ex, top, ez, dx, dz);
+    if (perchCorner && !blockedAt(perchCorner.x, top, perchCorner.z)) { ex = perchCorner.x; ez = perchCorner.z; }
+    else perchCorner = null;
     if (blockedAt(ex, top, ez)) return false;
     startMantle(pos.x + dx * 0.15, top + 0.45, pos.z + dz * 0.15, ex, top, ez, 0, 0, 0.3, 1);
     perching = true;
     perchLatch = true;
     perchGap = 0;
-    perchDir.set(dx, 0, dz);
+    perchDir.set(perchCorner?.dx ?? dx, 0, perchCorner?.dz ?? dz);
     audio.vault?.();
     return true;
   }
@@ -830,6 +889,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function updatePerch(dt, hasInput) {
     if (!hasInput) perchLatch = false;
     if ((hasInput && !perchLatch) || pointWanted) { perching = false; stillT = 0; return false; }
+    if (perchCorner) {
+      const tx = perchCorner.x - pos.x, tz = perchCorner.z - pos.z;
+      perchGap = Math.hypot(tx, tz);
+      if (perchGap > PERCH_CORNER + PERCH_REACH + 0.5) { perching = false; stillT = 0; return false; } // knocked away
+      const k = perchGap < 0.02 ? 0 : Math.min(perchGap * 5, 1.8) / perchGap;
+      vel.x = tx * k;
+      vel.z = tz * k;
+      sliding = false;
+      return true;
+    }
     const edge = ledgeAhead(perchDir.x, perchDir.z);
     if (edge === null) { perching = false; stillT = 0; return false; }
     perchGap = edge - PERCH_INSET;
@@ -856,6 +925,39 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let look = null;
   const _look = new THREE.Vector3();
 
+  // Timed Point-Launch: Space on zip roof arrival, mid-zip-vault, or just after landing off a zip
+  // cancels the speed-cut and slingshots the hero straight back into the skyline.
+  function tryPointLaunch(anchorPos = null, zipSpeed = 0) {
+    const launchSpd = Math.max(zipSpeed, mantleZipSpeed, vel.length(), 26);
+    let dx = 0, dz = 0;
+    if (_move.lengthSq() > 0.01) {
+      dx = _move.x; dz = _move.z;
+    } else if (Math.hypot(mantleExit.x, mantleExit.z) > 1 && mantleT >= 0) {
+      const ml = Math.hypot(mantleExit.x, mantleExit.z);
+      dx = mantleExit.x / ml; dz = mantleExit.z / ml;
+    } else if (Math.hypot(vel.x, vel.z) > 2) {
+      const vl = Math.hypot(vel.x, vel.z);
+      dx = vel.x / vl; dz = vel.z / vl;
+    } else {
+      dx = _fwd.x; dz = _fwd.z;
+    }
+    const dl = Math.hypot(dx, dz) || 1;
+    dx /= dl; dz /= dl;
+    if (anchorPos && pos.y < anchorPos.y - 0.1) {
+      // Lift cleanly over the parapet lip when launching just before cresting
+      pos.y = Math.max(pos.y, Math.min(anchorPos.y + 0.15, pos.y + 1.4));
+    }
+    cancelMoves();
+    climbing = false;
+    grounded = false;
+    pointLaunchGrace = 0;
+    mantleFromZip = false;
+    mantleZipSpeed = 0;
+    noClimbTimer = 0.34;
+    facing = Math.atan2(dx, dz);
+    return jumpCtrl.doPointLaunch(pos, vel, dx, dz, launchSpd);
+  }
+
   function updateMantle(dt) {
     const sx = pos.x, sy = pos.y, sz = pos.z;
     mantleT += dt;
@@ -866,7 +968,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
     pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
     if (p >= 1) {
+      const wasZip = mantleFromZip;
       mantleT = -1;
+      mantleFromZip = false;
+      if (wasZip) pointLaunchGrace = 0.18;
       vel.copy(mantleExit);
       grounded = true;
       noClimbTimer = 0.3;
@@ -883,11 +988,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   function startWallRun(inward, vertical = false, fromClimb = false) {
     if (!wallBox || wallBox.max.y - pos.y <= LIP) return false;
+    const wasGround = grounded;
     const tang = Math.hypot(vel.x, vel.z);
     cancelMoves();
     climbing = false;
+    grounded = false;
     wallRun = true;
     wallRunT = 0;
+    wallRunVert = vertical;
     wallRunSprinted = vertical && (fromClimb || Boolean((keys.ShiftLeft || keys.ShiftRight) && keys.KeyW));
     if (vertical) {
       // Redirect forward sprint/swing momentum upward along the facade (or launch smoothly from a climb)
@@ -895,9 +1003,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       vel.y = Math.max(vel.y, launch);
       vel.x *= 0.85; vel.z *= 0.85;
     } else {
-      const keep = 1 - 0.2 * Math.min(1, inward / Math.max(tang, 1));
+      const keep = 1 - 0.16 * Math.min(1, inward / Math.max(tang, 1));
       vel.x *= keep; vel.z *= keep;
-      if (vel.y > -4 && vel.y < 1.5) vel.y = Math.max(vel.y, 1.5);
+      if (wasGround) vel.y = Math.max(vel.y, 3.4); // bound cleanly onto the facade from a ground sprint
+      else if (vel.y > -4 && vel.y < 1.5) vel.y = Math.max(vel.y, 1.5);
     }
     audio.wallImpact(skin.wanted || 'incendio', 0.12 + Math.min(0.45, inward / 35), 'wallrun');
     shake = Math.max(shake, fromClimb ? 0.025 : 0.04);
@@ -906,9 +1015,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   // A swing touched a wall. `sustained`: still pressed against it after a moment.
   // Returns true when the hero let go of the rope to deal with the wall.
-  function meetWall(sustained) {
+  function meetWall(sustained, wallTime = 0) {
     if (!wallBox) return false;
-    if (isGlancing(contactSpeed)) return sustained && !grounded && startWallRun(contactSpeed, false);
+    if (isGlancing(contactSpeed)) return (sustained || wallTime > 0.045) && !grounded && startWallRun(contactSpeed, false);
     if (!sustained && contactSpeed <= HARD_HIT) return false;
     if (wallBox.max.y - pos.y <= LIP && mantleLip(contactSpeed, 0.2)) return true;
     if (sustained && !grounded && keys.KeyW && contactSpeed >= RUN_MIN && contactSpeed <= HARD_HIT * 1.45 && startWallRun(contactSpeed, true)) {
@@ -920,7 +1029,95 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function endWallRun() {
     wallRun = false;
     wallRunSprinted = false;
+    wallRunVert = false;
+    wallRunCamRem = 0;
     noClimbTimer = 0.25;
+  }
+
+  function queueWallRunCamTurn(oldN, newN) {
+    const oldCamYaw = Math.atan2(oldN.x, oldN.z);
+    const newCamYaw = Math.atan2(newN.x, newN.z);
+    const turn = Math.atan2(Math.sin(newCamYaw - oldCamYaw), Math.cos(newCamYaw - oldCamYaw));
+    wallRunCamRem += turn;
+  }
+
+  // Outer convex 90° corner-running: when running horizontally past the edge of a facade,
+  // bank seamlessly onto the perpendicular building face instead of dropping off into empty air.
+  function tryWallRunOuterCorner(tx, tz, hSpeed, sprint) {
+    if (wrapCooldown > 0 || (tx === 0 && tz === 0)) return false;
+    const R = RADIUS + EPS;
+    // 1. Locate exact old wall face plane just behind us along -T
+    _dir.copy(climbN).negate();
+    let oldHit = null;
+    for (const backOff of [RADIUS + 0.25, RADIUS + 0.72]) {
+      for (let k = 0; k < 2 && !oldHit; k++) {
+        _probe.set(pos.x - tx * backOff, pos.y + (k === 0 ? 0.35 : 1.1), pos.z - tz * backOff);
+        const h = grid.raycast(_probe, _dir, RADIUS + 0.65);
+        if (h && h.normal.dot(climbN) > 0.9) oldHit = h;
+      }
+      if (oldHit) break;
+    }
+    if (!oldHit) return false;
+    _wrapFace.copy(oldHit.point);
+
+    // 2. Confirm a real perpendicular adjacent building face (normal = +T) around the corner
+    _wrapT.set(tx, 0, tz);
+    _dir.set(-tx, 0, -tz);
+    const y0 = pos.y + 0.35;
+    const y1 = pos.y + 1.15;
+    const axisIsX = Math.abs(tx) > 0.5;
+    let sideHit = null;
+    let sidePlane = 0;
+    for (let dIdx = 0; dIdx < 2; dIdx++) {
+      const depthBack = dIdx === 0 ? 0.20 : WRAP_MIN_DEPTH;
+      const bx = axisIsX ? pos.x + tx * (RADIUS + 0.45) : _wrapFace.x - climbN.x * depthBack;
+      const bz = axisIsX ? _wrapFace.z - climbN.z * depthBack : pos.z + tz * (RADIUS + 0.45);
+      for (let hIdx = 0; hIdx < 2; hIdx++) {
+        _probe.set(bx, hIdx === 0 ? y0 : y1, bz);
+        const h = grid.raycast(_probe, _dir, RADIUS + 1.45);
+        if (!h || h.normal.dot(_wrapT) < 0.9) return false;
+        const plane = axisIsX ? h.point.x : h.point.z;
+        if (!sideHit) {
+          sideHit = h;
+          sidePlane = plane;
+        } else if (Math.abs(plane - sidePlane) > 0.08) {
+          return false;
+        }
+      }
+    }
+    if (!sideHit || sideHit.box.max.y - pos.y <= LIP) return false;
+
+    // 3. Exact 3D corner edge & verified clear landing spot on the perpendicular face
+    const pivotX = axisIsX ? sidePlane : _wrapFace.x;
+    const pivotZ = axisIsX ? _wrapFace.z : sidePlane;
+    const alongT = (pos.x - pivotX) * tx + (pos.z - pivotZ) * tz;
+    if (alongT < -0.15 || alongT > RADIUS + 0.95) return false;
+
+    const endX = pivotX + tx * R - climbN.x * 0.24;
+    const endZ = pivotZ + tz * R - climbN.z * 0.24;
+    if (blockedAt(endX, pos.y, endZ)) return false;
+
+    _probe.set(endX, y0, endZ);
+    _dir.set(-tx, 0, -tz);
+    const endCheck = grid.raycast(_probe, _dir, RADIUS + 0.2);
+    if (!endCheck || endCheck.normal.dot(_wrapT) < 0.9) return false;
+
+    // 4. Bank onto the new facade, preserving and refreshing momentum
+    pos.x = endX;
+    pos.z = endZ;
+    const nextSpd = Math.min(WALL_RUN_SPRINT + 1.5, Math.max(hSpeed * 1.03, sprint ? WALL_RUN_SPRINT : WALL_RUN_SPEED));
+    vel.x = -climbN.x * nextSpd;
+    vel.z = -climbN.z * nextSpd;
+    vel.y = Math.max(vel.y, 1.0);
+    wallRunT = Math.min(wallRunT, RUN_TIME * 0.35);
+    queueWallRunCamTurn(climbN, _wrapT);
+    wallN.set(tx, 0, tz);
+    wallBox = endCheck.box;
+    wrapCooldown = 0.12;
+    audio.wallImpact(skin.wanted || 'incendio', 0.24, 'wallrun');
+    fovKick = Math.max(fovKick, 2.6);
+    shake = Math.max(shake, 0.03);
+    return true;
   }
 
   // Smoothly catch the wall out of a vertical wall-sprint/run into wall-walk without dropping off
@@ -978,7 +1175,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     wallRunT += dt;
     const hSpeed = Math.hypot(vel.x, vel.z);
     const wallSpeed = Math.hypot(hSpeed, vel.y);
-    const vertRun = vel.y > Math.max(2, hSpeed * 1.15);
+    const mDotN = hasInput ? _move.dot(climbN) : 0;
+    const intoWall = -mDotN;
+    const mTx = hasInput ? _move.x - climbN.x * mDotN : 0;
+    const mTz = hasInput ? _move.z - climbN.z * mDotN : 0;
+
+    // Hysteresis between vertical and horizontal wall-running so diagonal arcs never snap-flip
+    if (wallRunVert) {
+      const keepSprint = sprint && Boolean(keys.KeyW);
+      if (!keepSprint && vel.y < Math.max(1.5, hSpeed * 0.82) && hSpeed >= RUN_END) {
+        wallRunVert = false;
+        wallRunSprinted = false;
+      }
+    } else if ((sprint && keys.KeyW && intoWall > 0.72 && vel.y > 3.0) || vel.y > Math.max(5.5, hSpeed * 1.38)) {
+      wallRunVert = true;
+    }
+
+    const vertRun = wallRunVert;
     const sprintUp = vertRun && sprint && Boolean(keys.KeyW);
     if (sprintUp) {
       wallRunSprinted = true;
@@ -997,7 +1210,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       endWallRun();
       return;
     }
-    if (!vertRun && !wallRunSprinted && !sprintUp && hasInput && _move.dot(climbN) > 0.6) { // steer off a horizontal wall-run
+    if (!vertRun && !wallRunSprinted && !sprintUp && wrapCooldown <= 0 && Math.abs(wallRunCamRem) < 0.2 && hasInput && _move.dot(climbN) > 0.6) { // steer off a horizontal wall-run
       vel.addScaledVector(climbN, 3);
       endWallRun();
       return;
@@ -1046,10 +1259,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
     // Active wall propulsion: hold W+Shift to sprint straight up any building facade
     const wantSpd = sprint ? WALL_RUN_SPRINT : WALL_RUN_SPEED;
-    const mDotN = hasInput ? _move.dot(climbN) : 0;
-    const intoWall = -mDotN;
-    const mTx = hasInput ? _move.x - climbN.x * mDotN : 0;
-    const mTz = hasInput ? _move.z - climbN.z * mDotN : 0;
     if (vertRun) {
       if (sprintUp) {
         if (vel.y < wantSpd) vel.y = Math.min(wantSpd, vel.y + 26 * dt);
@@ -1081,8 +1290,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     } else {
       const tx = hSpeed > 1e-3 ? vel.x / hSpeed : 0;
       const tz = hSpeed > 1e-3 ? vel.z / hSpeed : 0;
-      const fwdInput = hasInput ? mTx * tx + mTz * tz : 0;
-      const braking = fwdInput < -0.3;
+      const cornerTurning = Math.abs(wallRunCamRem) > 0.08;
+      const fwdInput = cornerTurning && keys.KeyW ? 1 : (hasInput ? mTx * tx + mTz * tz : 0);
+      const braking = !cornerTurning && fwdInput < -0.3;
       if (fwdInput > 0.2 && hSpeed < wantSpd) {
         const add = Math.min(wantSpd - hSpeed, WALL_RUN_DRIVE * fwdInput * dt);
         vel.x += tx * add; vel.z += tz * add;
@@ -1090,11 +1300,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         const keep = Math.exp(-(braking ? 2.5 : RUN_FRICTION) * dt);
         vel.x *= keep; vel.z *= keep;
       }
+      // Steering steeply into the wall while sprinting gives organic upward diagonal lift
+      if (sprint && intoWall > 0.62 && vel.y < 6.5) {
+        vel.y += 11 * intoWall * dt;
+      }
       vel.y -= GRAVITY * Math.min(0.9, 0.15 + 0.35 * wallRunT) * dt;
       if (vel.y < 0) vel.y *= Math.exp(-3 * dt);
     }
 
     const prevVy = vel.y;
+    const preRunSpd = Math.hypot(vel.x, vel.z);
     const press = stepOut > 0 ? stepOut : -2 * dt;
     const contact = moveBody(vel.x * dt + climbN.x * press, vel.y * dt, vel.z * dt + climbN.z * press);
     // Head hit an overhead lip/cornice despite early probe: smoothly step out around it instead of bonk-looping
@@ -1110,12 +1325,31 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (!startCling(0)) endWallRun();
       return;
     }
-    if (sideBox) { // ran into an inside corner: brace on the new wall
+    if (sideBox) {
+      // Inner concave 90° corner-run: bank smoothly onto a deep perpendicular wing instead of dead-stopping
+      if (!vertRun && wrapCooldown <= 0 && sideBox.max.y - pos.y > LIP && Math.abs(sideN.dot(climbN)) < 0.1 && preRunSpd >= RUN_END) {
+        const clearX = pos.x + climbN.x * 0.22, clearZ = pos.z + climbN.z * 0.22;
+        if (!blockedAt(clearX, pos.y, clearZ)) {
+          const keepSpd = Math.max(RUN_MIN, Math.min(WALL_RUN_SPRINT, preRunSpd * 0.94));
+          pos.x = clearX; pos.z = clearZ;
+          vel.x = climbN.x * keepSpd;
+          vel.z = climbN.z * keepSpd;
+          vel.y = Math.max(vel.y, 1.2);
+          wallRunT = Math.min(wallRunT, RUN_TIME * 0.4);
+          queueWallRunCamTurn(climbN, sideN);
+          wallN.copy(sideN);
+          wallBox = sideBox;
+          wrapCooldown = 0.12;
+          audio.wallImpact(skin.wanted || 'incendio', 0.24, 'wallrun');
+          fovKick = Math.max(fovKick, 2.2);
+          return;
+        }
+      }
       noWallRunTimer = 0.45;
       if (!startCling(wallSpeed)) endWallRun();
       return;
     }
-    if (grounded) { wallRun = false; return; } // ran down onto the street
+    if (grounded) { wallRun = false; wallRunVert = false; return; } // ran down onto the street
     if (contact) {
       if (vel.y > 0 && wallBox.max.y - pos.y <= LIP && mantleLip(Math.max(4, vel.y * 0.6), 0.2)) return;
       wallN.copy(climbN);
@@ -1137,6 +1371,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       wallN.copy(climbN);
       return;
     }
+    // Outer convex 90° corner-run: bank around skyscraper edges instead of dropping off
+    if (!vertRun && preRunSpd >= RUN_END) {
+      const tx = Math.abs(climbN.z) > 0.5 ? Math.sign(vel.x) : 0;
+      const tz = Math.abs(climbN.x) > 0.5 ? Math.sign(vel.z) : 0;
+      if (tryWallRunOuterCorner(tx, tz, preRunSpd, sprint)) return;
+    }
     if ((vertRun || wallRunSprinted) && wallBox && pos.y >= wallBox.max.y - LIP - 0.5) {
       if (mantleLip(Math.max(4, vel.y * 0.55), 0.22)) return;
     }
@@ -1144,11 +1384,44 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   }
 
   // ------------------------------------------------------------- ground
-  function onLanding() {
+  function startDodgeRoll(hasInput, isLandingSave = false) {
+    const prof = skin.wanted || 'incendio';
+    let dx = hasInput ? _move.x : _fwd.x;
+    let dz = hasInput ? _move.z : _fwd.z;
+    const dl = Math.hypot(dx, dz) || 1;
+    dx /= dl; dz /= dl;
+    const curH = Math.hypot(vel.x, vel.z);
+    const burst = Math.max(curH * (isLandingSave ? 0.95 : 0.98), isLandingSave ? DODGE_SPEED + 1.5 : DODGE_SPEED);
+    vel.x = dx * burst;
+    vel.z = dz * burst;
+    recoverT = 0;
+    perching = false;
+    sliding = false;
+    stillT = 0;
+    tumbleT = 0;
+    dodgeDur = DODGE_TIME;
+    dodgeActive = true;
+    dodgeCd = DODGE_CD;
+    dodgeBuffer = 0;
+    facing = Math.atan2(dx, dz);
+    audio.land(prof, isLandingSave ? Math.max(16, impact) : 15, 'roll');
+    fovKick = Math.max(fovKick, isLandingSave ? 5.8 : 4.2);
+    shake = Math.max(shake, isLandingSave ? 0.06 : 0.035);
+    if (isLandingSave) attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
+  }
+
+  function onLanding(hasInput = false) {
     const h = Math.hypot(vel.x, vel.z);
     const prof = skin.wanted || 'incendio';
+    // Timed Dodge press right before touchdown saves even a steep vertical drop into a momentum roll!
+    if (dodgeBuffer > 0 && dodgeCd <= 0 && impact > 4) {
+      startDodgeRoll(hasInput, true);
+      return;
+    }
     if (impact > ROLL_IMPACT && h > ROLL_SPEED) {
       tumbleT = 0;
+      dodgeDur = ROLL_TIME;
+      dodgeActive = false;
       const keep = 1 - 0.25 * Math.min(1, (impact - ROLL_IMPACT) / 40);
       vel.x *= keep; vel.z *= keep;
       audio.land(prof, impact, 'roll');
@@ -1171,7 +1444,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   function updateGroundVelocity(dt, hasInput, sprint) {
     const v = Math.hypot(vel.x, vel.z);
-    if (v < 1) tumbleT = -1; // rolled into something
+    if (v < 1) { tumbleT = -1; dodgeActive = false; } // rolled into something
     const rolling = tumbleT >= 0;
     sliding = !rolling && v > 15 && !hasInput;
     if (rolling || v > OVERSPEED) {
@@ -1181,10 +1454,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const over = THREE.MathUtils.clamp((v - OVERSPEED) / 14, 0, 1);
       let decel = hasInput ? 9 + 0.35 * v : 16 + 0.5 * v;
       if (hasInput && along < -0.3) decel += 14;
-      if (rolling) decel = 6;
+      if (rolling) decel = dodgeActive ? 4.5 : 6;
       if (hasInput && along > -0.9) {
         const cross = Math.atan2(_move.x * dz - _move.z * dx, along); // +: turn toward +yaw
-        const lim = (rolling ? 1 : 6.5 - 4.3 * over) * dt;
+        const lim = (rolling ? (dodgeActive ? 2.5 : 1) : 6.5 - 4.3 * over) * dt;
         const r = THREE.MathUtils.clamp(cross, -lim, lim);
         const c = Math.cos(r), s = Math.sin(r);
         const nx = dx * c + dz * s;
@@ -1273,6 +1546,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
     wrapCooldown = Math.max(0, wrapCooldown - dt);
+    pointLaunchGrace = Math.max(0, pointLaunchGrace - dt);
+    dodgeCd = Math.max(0, dodgeCd - dt);
+    if (dodgeQueued) { dodgeBuffer = DODGE_BUFFER; dodgeQueued = false; }
+    else dodgeBuffer = Math.max(0, dodgeBuffer - dt);
     impact = 0;
     contactSpeed = 0;
     const wasGrounded = grounded;
@@ -1289,15 +1566,61 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (hasInput) _move.normalize();
     const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
 
+    // Timed Point-Launch: Space during a zip roof-vault (or brief landing grace) launches straight back into the sky!
+    let pointLaunched = false;
+    if (jumpQueued && !swing.active && ((mantleT >= 0 && mantleFromZip) || pointLaunchGrace > 0)) {
+      jumpQueued = false;
+      pointLaunched = tryPointLaunch();
+    }
+
+    // Combat Dodge-Cancel: evade right out of melee/special attacks past brief startup
+    if (dodgeBuffer > 0 && dodgeCd <= 0 && combat.active && combat.canDodgeCancel) {
+      combat.cancel();
+      if (grounded) startDodgeRoll(hasInput, false);
+      else {
+        const dx = hasInput ? _move.x : _fwd.x, dz = hasInput ? _move.z : _fwd.z;
+        const dl = Math.hypot(dx, dz) || 1;
+        vel.x = (dx / dl) * 14; vel.z = (dz / dl) * 14;
+        vel.y = Math.max(vel.y, 4.5);
+        dodgeCd = DODGE_CD; dodgeBuffer = 0;
+        fovKick = Math.max(fovKick, 3.8);
+        audio.land(skin.wanted || 'incendio', 14, 'roll');
+      }
+    }
+
+    // Active Dodge / Parkour Roll on ground (also cancels hard-land recovery) or quick-detach off walls
+    if (dodgeBuffer > 0 && dodgeCd <= 0 && !swing.active && !combat.active && mantleT < 0) {
+      if (grounded && !dodgeActive) {
+        startDodgeRoll(hasInput, recoverT > 0);
+      } else if (climbing || wallRun) {
+        const nx = wallN.x, nz = wallN.z;
+        cancelMoves();
+        climbing = false;
+        climbRoll = 0;
+        noClimbTimer = 0.35;
+        vel.x = nx * 11 + (hasInput ? _move.x * 4 : 0);
+        vel.z = nz * 11 + (hasInput ? _move.z * 4 : 0);
+        vel.y = Math.max(vel.y * 0.25, 6.2);
+        dodgeCd = DODGE_CD;
+        dodgeBuffer = 0;
+        fovKick = Math.max(fovKick, 3.5);
+        audio.jump(skin.wanted || 'incendio', 'wall', { fromClimb: true });
+      }
+    }
+
     // a jump pressed while recovering or mantling fires as soon as the hero is ready
-    let jump = jumpQueued && recoverT <= 0 && mantleT < 0;
-    if (jump) jumpQueued = false;
+    const dodgeLock = dodgeActive && tumbleT >= 0 && tumbleT < dodgeDur * 0.62;
+    let jump = !pointLaunched && jumpQueued && recoverT <= 0 && mantleT < 0 && !dodgeLock;
+    if (jump) {
+      jumpQueued = false;
+      if (tumbleT >= 0) { tumbleT = -1; dodgeActive = false; } // crisp roll-jump chain
+    }
     ctx.jumpPressed = jump;
 
     const wasSwinging = swing.active;
     const mantling = mantleT >= 0;
     if (mantling) swing.idle(ctx);
-    const abilityActive = !mantling && abilities.update(ctx, dt);
+    const abilityActive = !mantling && !pointLaunched && abilities.update(ctx, dt);
     ctx.jumpPressed = false;
     if (abilityActive) { cancelMoves(); stillT = 0; }
     // Do not fire an air-jump on the exact same Space press that just detached a swing
@@ -1356,8 +1679,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           const hard = !grounded && contactSpeed > HARD_HIT;
           if (into > 0.35 && perchOnLip()) {
             // up on the parapet
-          } else if (isGlancing(contactSpeed)) {
-            if (!grounded && into > -0.35) startWallRun(contactSpeed, false);
+          } else if (isGlancing(contactSpeed) && height > LIP) {
+            if ((!grounded || (sprint && Math.hypot(vel.x, vel.z) >= RUN_MIN)) && into > -0.35) {
+              startWallRun(contactSpeed, false);
+            }
           } else if (into > 0.35 && height > LIP && (contactSpeed >= RUN_MIN || (sprint && keys.KeyW)) && contactSpeed <= HARD_HIT * 1.45) {
             if (!startWallRun(Math.max(contactSpeed, 10), true)) startCling(contactSpeed);
           } else if (into > 0.35 || (hard && into > -0.35)) {
@@ -1378,13 +1703,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
     let landedNormal = false;
     if (grounded && !wasGrounded && impact > 0 && !abilityActive) {
-      onLanding();
+      onLanding(hasInput);
       landedNormal = true;
     }
-    if (!grounded) { tumbleT = -1; recoverT = 0; sliding = false; }
+    if (!grounded) { tumbleT = -1; dodgeActive = false; recoverT = 0; sliding = false; }
     if (tumbleT >= 0) {
       tumbleT += dt;
-      if (tumbleT >= ROLL_TIME) tumbleT = -1;
+      if (tumbleT >= dodgeDur) { tumbleT = -1; dodgeActive = false; }
     }
 
     // world limits (soft clamp to the Times Square arena bounds)
@@ -1436,7 +1761,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
     const runSpeed = wallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
-    const vertWallRun = wallRun && vel.y > Math.max(2, hSpeed * 1.15);
+    const vertWallRun = wallRun && wallRunVert;
     const swinging = swing.active;
     moveId = MOVE.NONE;
     moveU = 0;
@@ -1446,7 +1771,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         if (vertWallRun) moveId = MOVE.RUN_UP;
         else moveId = wallN.x * vel.z - wallN.z * vel.x < 0 ? MOVE.RUN_LEFT : MOVE.RUN_RIGHT;
       } else if (climbing && absorbT > 0) { moveId = MOVE.ABSORB; moveU = 1 - absorbT / absorbDur; }
-      else if (tumbleT >= 0) { moveId = MOVE.ROLL; moveU = tumbleT / ROLL_TIME; }
+      else if (tumbleT >= 0) { moveId = MOVE.ROLL; moveU = Math.min(1, tumbleT / dodgeDur); }
       else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
       else if (sliding) moveId = MOVE.SLIDE;
       else if (perching && grounded && Math.abs(perchGap) < 0.25) moveId = MOVE.PERCH;
@@ -2048,8 +2373,31 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     swingCamDrop += (wantSwingDrop - swingCamDrop) * kSwingCam;
     swingCamSide += (wantSwingSide - swingCamSide) * kSwingCam;
 
+    if (Math.abs(wallRunCamRem) > 1e-4) {
+      const stepYaw = wallRunCamRem * (1 - Math.exp(-dt * 10));
+      yaw += stepYaw;
+      wallRunCamRem -= stepYaw;
+    } else {
+      wallRunCamRem = 0;
+    }
+
     const cp = Math.cos(pitch);
     _dir.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); // target -> camera
+
+    // Wall-aware camera framing: ease pivot outward along wallN during wall-runs & climbs
+    // (clamped in tight alleys) and lift look-ahead on vertical sprints to frame rooflines ahead.
+    if (wallRun || climbing) {
+      const wantPush = wallRun ? 0.78 : 0.42;
+      const wallClearHit = grid.raycast(camTarget, wallN, wantPush + 0.45);
+      const safePush = wallClearHit ? Math.max(0, Math.min(wantPush, wallClearHit.distance - 0.35)) : wantPush;
+      _wallCamTarget.copy(wallN).multiplyScalar(safePush);
+    } else {
+      _wallCamTarget.set(0, 0, 0);
+    }
+    const kWallCam = 1 - Math.exp(-dt * 6);
+    wallCamOff.lerp(_wallCamTarget, kWallCam);
+    wallCamDist += ((wallRun ? 0.9 : climbing ? 0.35 : 0) - wallCamDist) * (1 - Math.exp(-dt * 5));
+    wallCamLeadY += ((wallRun && wallRunVert ? 1.15 : 0) - wallCamLeadY) * (1 - Math.exp(-dt * 5));
 
     // shoulder offset, pulled in when a wall is beside the hero
     _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -2057,12 +2405,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const sideHit = grid.raycast(camTarget, _camRight, Math.max(CAM_SHOULDER, wantShoulder) + 0.4);
     if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
     shoulder = wantShoulder < shoulder ? wantShoulder : shoulder + (wantShoulder - shoulder) * (1 - Math.exp(-dt * 4));
-    camPivot.copy(camTarget).addScaledVector(_camRight, shoulder);
+    camPivot.copy(camTarget).add(wallCamOff).addScaledVector(_camRight, shoulder);
     // on a perch the camera sinks to the hero's level and eases back to take in the city
     perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
-    camPivot.y += swingCamDrop - 0.5 * perchCam;
+    camPivot.y += swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
 
-    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam;
+    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam + wallCamDist;
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
@@ -2083,7 +2431,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       camera.position.z += Math.sin(time * 53 + 2.1) * sh;
     }
     camera.position.y = Math.max(camera.position.y, 0.4);
-    camera.lookAt(camPivot.x + lead.x * 0.5, camPivot.y + 0.1 + lead.y * 0.5, camPivot.z + lead.z * 0.5);
+    camera.lookAt(camPivot.x + lead.x * 0.5, camPivot.y + 0.1 + lead.y * 0.5 + wallCamLeadY * 0.55, camPivot.z + lead.z * 0.5);
 
     // roll into turns
     const heading = Math.atan2(vel.x, vel.z);
@@ -2158,6 +2506,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     },
     get velocity() { return vel; },
     get grounded() { return grounded; },
+    get dodging() { return dodgeActive && tumbleT >= 0 && tumbleT < dodgeDur * 0.85; },
     get yaw() { return yaw; },
     /** 0..1 how strongly the screen edges should streak with speed. */
     get speedBlur() { return speedBlur; },
