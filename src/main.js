@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createEnvironment } from './world/environment.js';
 import { createCity } from './world/city.js';
+import { createCityAudio } from './world/cityAudio.js';
 import { createPlayer } from './player/player.js';
 import { createPipeline } from './render/pipeline.js';
 import { initTitleScreen } from './ui/titleScreen.js';
@@ -11,6 +12,8 @@ import { createCharacterSelect } from './ui/characterSelect.js';
 import { preloadCharacter } from './player/characterRig.js';
 import { CHARACTERS } from './player/characterList.js';
 import { createBoss } from './boss/boss.js';
+import { createPointMeme } from './ui/pointMeme.js';
+import { createCombatHud } from './ui/combatHud.js';
 
 const titleScreen = document.getElementById('title-screen');
 const menuBtn = document.getElementById('menu-btn');
@@ -30,6 +33,7 @@ let started = !titleScreen;
 let titleController = null;
 let menuScreen = null;
 let multiplayer = null;
+let cityAudio = null;
 let rendererRef = null;
 
 for (const c of CHARACTERS) preloadCharacter(c.id); // remote players may wear any of them
@@ -45,16 +49,20 @@ const menuCharacterSelect = createCharacterSelect({
 });
 const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
 
+const combatHud = createCombatHud();
+
 function revealHud() {
   if (menuBtn) menuBtn.classList.add('visible');
   if (mpHud) mpHud.classList.add('visible');
   if (minimapWrap) minimapWrap.classList.add('visible');
   if (playerMarkers) playerMarkers.classList.add('visible');
+  combatHud.setVisible(true);
 }
 
 function enterGame() {
   if (started) return;
   started = true;
+  cityAudio?.onEnterGame();
   if (menuScreen?.isOpen) menuScreen.close({ lockPointer: false });
   if (nameInput && multiplayer) multiplayer.setPlayerName(nameInput.value);
   revealHud();
@@ -111,6 +119,7 @@ const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerH
 //   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
 const environment = createEnvironment(scene, renderer);
 const city = createCity(scene);
+cityAudio = createCityAudio({ city });
 const colliders = [...city.colliders, ...(environment.colliders ?? [])];
 const player = createPlayer(scene, camera, renderer.domElement, { colliders });
 environment.setFocus?.(player.object);
@@ -123,7 +132,10 @@ menuScreen = createMenuScreen({
   onOpenChange: (open) => player.setInputEnabled(!open),
   onRespawn: () => player.respawn(),
   onSensitivityChange: (val) => player.setSensitivity(val),
-  onMuteChange: (muted) => player.setMuted(muted),
+  onMuteChange: (muted) => {
+    player.setMuted(muted);
+    cityAudio?.setMuted(muted);
+  },
 });
 let pipeline;
 try {
@@ -202,6 +214,61 @@ multiplayer = createMultiplayer({
 const playerTracker = createPlayerTracker({ camera, player, multiplayer });
 const boss = createBoss({ scene, camera, player, multiplayer });
 
+// Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
+const _combatTargets = [];
+player.combat.setTargetProvider(() => {
+  _combatTargets.length = 0;
+  const bt = boss.getCombatTarget?.();
+  if (bt) _combatTargets.push(bt);
+  for (const r of multiplayer.remotes.values()) {
+    if (!r.hasState) continue;
+    _combatTargets.push({
+      id: r.id,
+      kind: 'player',
+      pos: r.position,
+      radius: 0.65,
+      height: 1.85,
+      defeated: false,
+    });
+  }
+  return _combatTargets;
+});
+
+player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
+  if (!target) return;
+  if (target.kind === 'boss') {
+    boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
+  } else if (target.kind === 'player' && multiplayer.online) {
+    multiplayer.send({
+      type: 'combat',
+      targetId: target.id,
+      charId,
+      pull: Boolean(isPull),
+      ix: Math.round((impulse.x || 0) * 10) / 10,
+      iy: Math.round((impulse.y || 0) * 10) / 10,
+      iz: Math.round((impulse.z || 0) * 10) / 10,
+    });
+  }
+});
+
+player.setCombatHudHandler((state) => combatHud.render(state));
+
+// Quick suit switching with 1 / 2 / 3 (Miles / Gwen / Noir) when playing
+window.addEventListener('keydown', (e) => {
+  if (!started || menuScreen?.isOpen) return;
+  if (e.target?.matches?.('input, textarea')) return;
+  if (e.code === 'Digit1') multiplayer?.pickCharacter('miles');
+  else if (e.code === 'Digit2') multiplayer?.pickCharacter('gwen');
+  else if (e.code === 'Digit3') multiplayer?.pickCharacter('noir');
+});
+
+const pointMeme = createPointMeme({
+  player,
+  multiplayer,
+  camera,
+  isActive: () => started && !menuScreen?.isOpen,
+});
+
 if (nameInput) {
   nameInput.value = getSavedCallsign();
   nameInput.addEventListener('input', () => {
@@ -210,8 +277,11 @@ if (nameInput) {
 }
 
 // Debug handle for profiling/headless checks (read-only use).
-window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss };
+window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio };
 player.update(0); // position camera behind hero at spawn before entering
+
+const _audioRight = new THREE.Vector3(1, 0, 0);
+const _audioState = { pos: player.object.position, right: _audioRight, vel: player.velocity, grounded: true, started: false };
 
 const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
@@ -219,9 +289,14 @@ renderer.setAnimationLoop(() => {
   environment.update(dt);
   city.update(dt);
   if (started) player.update(dt);
+  _audioRight.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
+  _audioState.grounded = player.grounded;
+  _audioState.started = started;
+  cityAudio.update(dt, _audioState);
   multiplayer.update(dt);
   playerTracker.update(dt);
   boss.update(dt, started);
+  pointMeme.update(dt);
   pipeline.render(dt);
 });
 

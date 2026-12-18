@@ -5,6 +5,7 @@ import {
   createBossAuthority, attackEnd, ARENA, ATTACKS, BOSS_HIT, BOSS_SCALE, BOLT_DMG, DIVE_DMG,
 } from './bossLogic.js';
 import { createBossHud } from './bossHud.js';
+import { getCharacterStyle } from '../player/attackData.js';
 
 // ===========================================================================
 // Kingpin boss: the skinned model (driven by a hidden box rig, like the heroes),
@@ -407,11 +408,8 @@ export function createBoss({ scene, camera, player, multiplayer }) {
 
   window.addEventListener('keydown', (e) => {
     if (e.target?.matches?.('input, textarea')) return;
-    if (e.code === 'KeyF') fireKey.down = true;
-    if (e.code === 'KeyR' && current?.st === 'defeated' && current.tm > 3) restart();
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter') && current?.st === 'defeated' && current.tm > 3) restart();
   });
-  window.addEventListener('keyup', (e) => { if (e.code === 'KeyF') fireKey.down = false; });
-  window.addEventListener('blur', () => { fireKey.down = false; });
 
   let current = null; // the snapshot shown this frame
   let since = 0; // seconds since it was taken
@@ -453,7 +451,10 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     _v.copy(CHEST).sub(camera.position);
     const camDist = _v.length();
     const lock = camDist < BOLT_RANGE && _v.normalize().dot(_dir) > Math.cos(LOCK_ANGLE);
+    const style = getCharacterStyle(player.character);
     const b = takeBolt();
+    b.mesh.material.color.setHex(style.primaryHex);
+    b.trail.material.color.setHex(style.webGlowHex);
     b.from.copy(_from);
     b.onHit = null;
     if (lock) {
@@ -676,7 +677,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     if (st === 'recover') return 'He is back on his feet, and angrier';
     if (st === 'stunned') {
       const left = Math.max(0, Math.ceil(s.dur - s.tm - since));
-      return `Shield down! Blast him (F) or dive-slam him: ${left}s`;
+      return `Shield down! Attack (F melee · R web pull · C special) or dive-slam: ${left}s`;
     }
     if (st === 'shielded') {
       if (s.mode === 'solo') return `Break his shield: power cell ${Math.min(cellsDone + 1, s.cells.length)} of ${s.cells.length} ${cellPips()}`;
@@ -721,7 +722,7 @@ export function createBoss({ scene, camera, player, multiplayer }) {
           4,
         );
       } else if (st === 'stunned') {
-        hud.banner('Shield down!', 'Ember blast (F) or dive onto him from above', 2.6);
+        hud.banner('Shield down!', 'Strike with F melee, R web pull, or C special!', 2.6);
         sfx.boom(0.8, 300);
         blast(shield.position.x, shield.position.y, shield.position.z, 6.5, 0x7fe0ff, 0.7);
       } else if (st === 'recover' && s.ph !== prevPh) {
@@ -855,8 +856,64 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     });
   }
 
+  function applyPlayerAttack({ attack, charId, isPull = false, isRanged = false, hitPos = null }) {
+    const st = current?.st ?? 'dormant';
+    if (st === 'defeated') return;
+    const style = getCharacterStyle(charId);
+
+    // Mid-range / swinging F press launches a character-colored ranged strike bolt
+    if (isRanged && !isPull) {
+      if (boltCd <= 0) fireBolt();
+      return;
+    }
+
+    const dmg = attack.kind === 'special' ? 9
+      : attack.kind === 'air' ? DIVE_DMG
+      : attack.kind === 'pull' ? 5
+      : attack.comboIndex === 2 ? 6
+      : attack.comboIndex === 1 ? 4 : 3;
+
+    const px = hitPos ? hitPos.x : CHEST.x;
+    const py = hitPos ? hitPos.y : CHEST.y;
+    const pz = hitPos ? hitPos.z : CHEST.z;
+
+    if (st === 'stunned') {
+      sendHit(dmg);
+      hurtGlow = 1;
+      hud.hitMarker();
+      const blastR = attack.kind === 'special' ? 4.2 : attack.kind === 'air' ? 3.2 : 1.9;
+      blast(px, py, pz, blastR, style.primaryHex, attack.kind === 'special' ? 0.52 : 0.32);
+      if (attack.kind === 'special' || attack.comboIndex === 2 || attack.kind === 'air') {
+        shake = Math.max(shake, attack.kind === 'special' ? 0.35 : 0.22);
+        sfx.boom(attack.kind === 'special' ? 0.7 : 0.45, 220);
+        hud.toast(`${attack.label.toUpperCase()}!`, 0.9);
+      } else {
+        sfx.clank();
+      }
+    } else if (st === 'shielded' || st === 'intro' || st === 'recover') {
+      shield.material.uniforms.uHit.value = 0.78;
+      blast(px, py, pz, 1.3, 0x7fe0ff, 0.28);
+      if (time - lastShieldToast > 3) {
+        lastShieldToast = time;
+        hud.toast(current.mode === 'coop' ? 'Shielded: charge the power cells together' : 'Shielded: reach the power cells');
+      }
+    }
+  }
+
+  const combatTarget = {
+    id: 'kingpin',
+    kind: 'boss',
+    pos: new THREE.Vector3(ARENA.x, ARENA.y, ARENA.z),
+    radius: BOSS_HIT.radius + 0.5,
+    height: BOSS_HIT.height,
+    get defeated() { return current?.st === 'defeated'; },
+    get shielded() { const st = current?.st; return st === 'shielded' || st === 'intro' || st === 'recover'; },
+  };
+
   return {
     update,
+    applyPlayerAttack,
+    getCombatTarget: () => combatTarget,
     get state() { return current?.st ?? 'dormant'; },
     root,
   };

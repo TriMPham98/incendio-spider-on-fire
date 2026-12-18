@@ -272,6 +272,14 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           if (msg.b) onBoss?.(msg.b);
           break;
         }
+        case 'combat': {
+          player.onCombatHitReceived?.(
+            { x: msg.ix || 0, y: msg.iy || 0, z: msg.iz || 0 },
+            msg.charId ?? null,
+            Boolean(msg.pull),
+          );
+          break;
+        }
         case 'pong': {
           if (typeof msg.t === 'number') {
             pingMs = Math.max(0, Math.round(performance.now() - msg.t));

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { buildHero, buildEmbers, animate, lerpAngle } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
+import { createAttackVfx } from '../player/attackVfx.js';
+import { getAttack } from '../player/attackData.js';
 import { WORLD } from '../world/config.js';
 import { getPlayerPalette } from './palettes.js';
 
@@ -137,6 +139,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   scene.add(root);
 
   const embers = buildEmbers(scene, palette);
+  const attackVfx = createAttackVfx(scene);
 
   // Remote tether visuals (core + glow + anchor + spark burst)
   const coreGeo = createRopeGeometry();
@@ -270,6 +273,14 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let zipping = false;
   let tension = 0;
   let wrapped = false;
+  let pointing = false;
+  const pointTarget = new THREE.Vector3();
+  let atkId = null;
+  let atkU = 0;
+  let atkSeq = 0;
+  let atkHasTarget = false;
+  const atkTarget = new THREE.Vector3();
+  const _atkState = { id: null, u: 0, seq: 0, target: null };
   let extend = 0;
   let lastAttachCount = -1;
   let time = 0;
@@ -298,6 +309,23 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     zipping = Boolean(s.zp);
     tension = s.tn || 0;
     wrapped = Boolean(s.wr);
+    pointing = Boolean(s.pt);
+    if (pointing) pointTarget.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
+    if (typeof s.at === 'string' && getAttack(s.at)) {
+      atkId = s.at;
+      atkU = s.au || 0;
+      atkSeq = s.aq || 0;
+      if (typeof s.tx === 'number') {
+        atkTarget.set(s.tx, s.ty ?? s.y + 1.3, s.tz ?? s.z);
+        atkHasTarget = true;
+      } else {
+        atkHasTarget = false;
+      }
+    } else {
+      atkId = null;
+      atkU = 0;
+      atkHasTarget = false;
+    }
 
     if (swinging) {
       anchor.set(s.ax ?? s.x, s.ay ?? (s.y + 10), s.az ?? s.z);
@@ -349,6 +377,23 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     rig.group.rotation.y = facing;
 
     const hSpeed = Math.hypot(vel.x, vel.z);
+    let atkState = null;
+    if (atkId) {
+      const spec = getAttack(atkId);
+      if (spec) {
+        // Smoothly extrapolate normalized progress between 30 Hz network packets
+        atkU = Math.min(1, atkU + dt / spec.duration);
+        _atkState.id = atkId;
+        _atkState.u = atkU;
+        _atkState.seq = atkSeq;
+        _atkState.target = atkHasTarget ? atkTarget : null;
+        atkState = _atkState;
+        if (atkU >= 1 && sincePacket > 0.12) atkId = null;
+      } else {
+        atkId = null;
+      }
+    }
+
     animate(rig, dt, {
       swinging,
       zipping,
@@ -363,9 +408,18 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       climbVel,
       sprint,
       time,
+      point: pointing && !swinging && !climbing && !atkState ? pointTarget : null,
+      attack: atkState,
     });
     skin.update();
     root.updateMatrixWorld(true);
+    attackVfx.update(dt, {
+      rootPos: curPos,
+      facing,
+      gauntlets: rig.gauntlets,
+      attack: atkState,
+      charId: skin.wanted,
+    });
 
     // Fade the vertical sky-beacon smoothly: hidden up close (< 12m), bright across rooftops (> 24m)
     if (camera) {
@@ -472,6 +526,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     ringGeo.dispose();
     ringMat.dispose();
     embers.dispose();
+    attackVfx.dispose();
     tag.dispose();
   }
 
@@ -481,6 +536,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     palette,
     get name() { return name; },
     get hasState() { return hasState; },
+    get pointing() { return pointing; },
+    pointTarget,
     position: curPos,
     object: root,
     applyState,

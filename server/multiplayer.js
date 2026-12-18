@@ -46,6 +46,12 @@ function sanitizeState(raw) {
     wr: Boolean(raw.wr),       // rope wrapped
     ac: finite(raw.ac, 0),     // attachCount
   };
+  if (raw.pt) {                // pointing (easter egg) at px/py/pz
+    state.pt = true;
+    state.px = finite(raw.px, state.x);
+    state.py = finite(raw.py, state.y + 1.3);
+    state.pz = finite(raw.pz, state.z);
+  }
   if (swinging) {
     state.ax = finite(raw.ax, state.x);
     state.ay = finite(raw.ay, state.y + 10);
@@ -53,6 +59,16 @@ function sanitizeState(raw) {
     state.fx = finite(raw.fx, state.ax);
     state.fy = finite(raw.fy, state.ay);
     state.fz = finite(raw.fz, state.az);
+  }
+  if (typeof raw.at === 'string' && raw.at.length <= 24) {
+    state.at = raw.at;
+    state.au = Math.max(0, Math.min(1, finite(raw.au, 0)));
+    state.aq = finite(raw.aq, 0);
+    if (typeof raw.tx === 'number' && Number.isFinite(raw.tx)) {
+      state.tx = finite(raw.tx, state.x);
+      state.ty = finite(raw.ty, state.y + 1.3);
+      state.tz = finite(raw.tz, state.z);
+    }
   }
   return state;
 }
@@ -246,6 +262,21 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
         }
         case 'boss-restart': {
           boss.restart();
+          break;
+        }
+        case 'combat': {
+          const target = typeof msg.targetId === 'string' ? players.get(msg.targetId) : null;
+          if (!target || target.id === id || target.ws.readyState !== READY_STATE.OPEN) break;
+          const clampImp = (v) => Math.max(-35, Math.min(35, finite(v, 0)));
+          target.ws.send(JSON.stringify({
+            type: 'combat',
+            from: id,
+            charId: typeof msg.charId === 'string' ? msg.charId.slice(0, 16) : null,
+            pull: Boolean(msg.pull),
+            ix: clampImp(msg.ix),
+            iy: clampImp(msg.iy),
+            iz: clampImp(msg.iz),
+          }));
           break;
         }
         case 'ping': {

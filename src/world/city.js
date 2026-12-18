@@ -3,12 +3,12 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { WORLD } from './config.js';
 import {
   createFacadeTextures,
-  createBillboardAtlas,
   createTickerTexture,
   createAsphaltTexture,
   createSidewalkTexture,
   createPlazaTexture,
 } from './city/textures.js';
+import { createBillboardAtlas, createBillboardMaterial } from './city/billboards.js';
 
 function mulberry32(a) {
   return () => {
@@ -89,12 +89,10 @@ export function createCity(scene) {
   });
   envMats.push(trimMat, metalMat, tktsRedMat);
 
-  // Shared Times Square LED billboard atlas (1 draw call for all static billboards!)
+  // Shared Times Square LED billboard atlas (1 draw call for all billboards; ads rotate in-shader)
   const atlas = createBillboardAtlas();
-  const billboardMat = new THREE.MeshBasicMaterial({
-    map: atlas.map,
-    toneMapped: false,
-  });
+  const billboards = createBillboardMaterial(atlas);
+  const billboardMat = billboards.material;
 
   // Animated scrolling LED news zipper / ticker (1 draw call!)
   const tickerTex = createTickerTexture();
@@ -102,6 +100,7 @@ export function createCity(scene) {
     map: tickerTex,
     toneMapped: false,
   });
+  tickerMat.color.setScalar(1.5); // HDR-bright LEDs so the zipper blooms at night
 
   // ---------- global merged geometry buckets (ultra-low draw calls!) ----------
   const wallBuckets = {};
@@ -194,7 +193,7 @@ export function createCity(scene) {
   // Add a glowing LED billboard panel on an outward wall face (+Z, -Z, +X, -X)
   let nextAd = 0;
   function addBillboard(cx, cy, cz, w, h, face, adIdx = -1) {
-    const idx = adIdx >= 0 ? adIdx % (atlas.cols * atlas.rows) : (nextAd++ % (atlas.cols * atlas.rows));
+    const idx = adIdx >= 0 ? adIdx % atlas.pageTiles : (nextAd++ % atlas.pageTiles);
     const col = idx % atlas.cols;
     const row = Math.floor(idx / atlas.cols);
     const u0 = (col + 0.015) / atlas.cols;
@@ -269,7 +268,7 @@ export function createCity(scene) {
     const mk = (len, ry, tx, tz) => {
       const p = new THREE.PlaneGeometry(len, h);
       const uv = p.attributes.uv;
-      const rep = Math.max(1, len / 18);
+      const rep = len / tickerTex.userData.repeatMeters;
       for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * rep);
       if (ry) p.rotateY(ry);
       p.translate(tx, y0 + h / 2, tz);
@@ -443,11 +442,11 @@ export function createCity(scene) {
 
     // Iconic stacked vertical Times Square mega-billboards facing +Z (straight toward spawn!)
     const fz = oz + od;
-    addBillboard(0, 14.5, fz, 20.6, 10.5, '+Z', 7);   // TIMES SQ
-    addBillboard(0, 26.8, fz, 20.6, 11.2, '+Z', 0);   // INCENDIO
-    addBillboard(0, 39.8, fz, 20.6, 11.5, '+Z', 2);   // IGNITE
-    addBillboard(0, 52.8, fz, 20.0, 11.0, '+Z', 15);  // 2026 NYC
-    addBillboard(0, 66.5, fz - 3, 16.2, 12.0, '+Z', 10); // PULSE 24/7 upper tier
+    addBillboard(0, 14.5, fz, 20.6, 10.5, '+Z', 7);   // Times Square clock/weather <-> breaking news
+    addBillboard(0, 26.8, fz, 20.6, 11.2, '+Z', 0);   // INCENDIO musical <-> streaming premiere
+    addBillboard(0, 39.8, fz, 20.6, 11.5, '+Z', 2);   // Cresta cola <-> IGNITE energy
+    addBillboard(0, 52.8, fz, 20.0, 11.0, '+Z', 15);  // NYE 2027 countdown <-> weather
+    addBillboard(0, 66.5, fz - 3, 16.2, 12.0, '+Z', 10); // PULSE world tour <-> IRONCLAD movie
     // Side wrap billboards on One Times Square
     addBillboard(ox, 28, oz + od * 0.5, 22, 16, '-X', 1);
     addBillboard(ox + ow, 28, oz + od * 0.5, 22, 16, '+X', 6);
@@ -569,8 +568,8 @@ export function createCity(scene) {
           collideBox(cylX + xa, 6.5, cylZ - half, xb - xa, 36, half * 2);
         }
       }
-      addCurvedBillboard(cylX, 15.5, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 1); // NASDAQ
-      addCurvedBillboard(cylX, 31.0, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 6); // HYPERION
+      addCurvedBillboard(cylX, 15.5, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 1); // Nasdaq market wall <-> IPO congrats
+      addCurvedBillboard(cylX, 31.0, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 6); // NOVA phone <-> HYPERION laptop
       addTickerBand(ix + iw - frontW, 6.2, iz, frontW, 1.6, 24, ['+X', '-Z']);
       void hNasdaq;
 
@@ -580,8 +579,8 @@ export function createCity(scene) {
         floors: 11, variant: 'artDeco', color: pick(rng, DECO_COL), waterTower: true,
       });
       addMarquee(frontX, iz + 38, 16, '+X', 0xffc83d);
-      addBillboard(frontX, 16.5, iz + 38, 20, 12, '+X', 3); // MIDNIGHT MUSICAL
-      addBillboard(frontX, 31.0, iz + 38, 18, 12, '+X', 14); // NEON ACT
+      addBillboard(frontX, 16.5, iz + 38, 20, 12, '+X', 3); // LANTERNS musical <-> THE HARBOR
+      addBillboard(frontX, 31.0, iz + 38, 18, 12, '+X', 14); // VELVET magic show <-> art exhibit
 
       // Rear half (west side of block): Tall Midtown dark-glass office tower
       buildSkyscraper({
@@ -598,11 +597,11 @@ export function createCity(scene) {
       addTickerBand(ix, 6.0, iz, frontW, 1.7, id, ['-X', '-Z', '+Z']);
       addMarquee(frontX, iz + id * 0.5, 22, '-X', 0xff3b5c);
       // Giant multi-screen Times Square LED wall facing straight across the spawn plaza!
-      addBillboard(frontX, 16.5, iz + 13, 21, 12.5, '-X', 4);   // AURA NYC
-      addBillboard(frontX, 16.5, iz + 37, 21, 12.5, '-X', 5);   // 42ND ST
-      addBillboard(frontX, 31.5, iz + 25, 38, 13.5, '-X', 0);   // Giant horizontal INCENDIO mega-screen!
-      addBillboard(frontX, 47.0, iz + 14, 19, 12.0, '-X', 11);  // VERDANT
-      addBillboard(frontX, 47.0, iz + 36, 19, 12.0, '-X', 8);   // SOLARIS
+      addBillboard(frontX, 16.5, iz + 13, 21, 12.5, '-X', 4);   // MAISON VERRE <-> STRIDE sneakers
+      addBillboard(frontX, 16.5, iz + 37, 21, 12.5, '-X', 5);   // BIG CITY BLUES <-> late-night burgers
+      addBillboard(frontX, 31.5, iz + 25, 38, 13.5, '-X', 0);   // Giant horizontal mega-screen (INCENDIO <-> NIGHTFALL)
+      addBillboard(frontX, 47.0, iz + 14, 19, 12.0, '-X', 11);  // HARBOR TRUST bank <-> insurance
+      addBillboard(frontX, 47.0, iz + 36, 19, 12.0, '-X', 8);   // XVIII watches <-> NOIR fragrance
 
       // Rear half (east side of block): Limestone Art Deco + Glass tower
       buildSkyscraper({
@@ -797,6 +796,10 @@ export function createCity(scene) {
       addGeo(glowGeos, new THREE.SphereGeometry(0.24, 8, 6).translate(gx, SLAB_H + 3.45, gz), 0x38ff7a);
     }
   }
+  const SUBWAY_ENTRANCES = [
+    [-30.5, -49.5],
+    [30.5, -49.5],
+  ];
   addSubwayEntrance(-30.5, -49.5, Math.PI / 2);
   addSubwayEntrance(30.5, -49.5, -Math.PI / 2);
 
@@ -943,6 +946,7 @@ export function createCity(scene) {
   const addLaneCars = (axis, fixed, minC, maxC, dir, count, speedBase) => {
     const span = maxC - minC;
     for (let i = 0; i < count; i++) {
+      const color = pick(rng, CAB_PALETTE);
       trafficCars.push({
         axis,
         fixed,
@@ -951,7 +955,8 @@ export function createCity(scene) {
         maxC,
         dir,
         speed: speedBase * (0.85 + rng() * 0.3),
-        color: pick(rng, CAB_PALETTE),
+        color,
+        isTaxi: color === 0xf7b801 || color === 0xf2ad00,
         moving: true,
       });
     }
@@ -1145,7 +1150,8 @@ export function createCity(scene) {
   function update(dt) {
     elapsed += dt;
     // Scroll Times Square LED news ticker smoothly
-    tickerTex.offset.x = (tickerTex.offset.x + dt * 0.085) % 1;
+    tickerTex.offset.x = (tickerTex.offset.x + (dt * 4.5) / tickerTex.userData.repeatMeters) % 1;
+    billboards.update(dt);
 
     // Gentle pulse on the New Year's Eve Crystal Ball atop One Times Square
     if (nyeBall) {
@@ -1167,5 +1173,11 @@ export function createCity(scene) {
   }
   update(0);
 
-  return { colliders, update };
+  return {
+    colliders,
+    update,
+    trafficCars,
+    steamVents: STEAM_VENTS,
+    subwayEntrances: SUBWAY_ENTRANCES,
+  };
 }

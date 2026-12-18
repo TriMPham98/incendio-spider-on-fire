@@ -5,6 +5,8 @@ import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
 import { buildHero, buildEmbers, animate, lerpAngle, applyHeroPalette } from './hero.js';
 import { createCharacterSkin } from './characterRig.js';
+import { createAttackVfx } from './attackVfx.js';
+import { createCombat } from './combat.js';
 
 // ---------------------------------------------------------------------------
 // Incendio player: third-person controller, wall climbing, ember-tether swing.
@@ -101,6 +103,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const baseFov = camera.fov;
 
   const keys = {};
+  // easter-egg point pose: a world-space target to aim the arm at, or null
+  const pointTarget = new THREE.Vector3();
+  let pointWanted = false;
+  let pointing = false;
   let jumpQueued = false;
   let inputEnabled = true;
   let mouseSensitivity = 1.0;
@@ -187,9 +193,27 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const swing = createSwing(scene, domElement, camera, rig.gauntlets[1], grid, audio);
   abilities.register(swing);
 
+  let combatHudCb = null;
+  const attackVfx = createAttackVfx(scene);
+  const combat = createCombat({
+    scene,
+    camera,
+    grid,
+    audio,
+    vfx: attackVfx,
+    getCharacter: () => skin.wanted,
+    cancelSwing: () => swing.cancel(ctx),
+    isSwinging: () => swing.active,
+    onShake: (amt) => { shake = Math.max(shake, amt); },
+    onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
+    onCombatHud: (state) => combatHudCb?.(state),
+  });
+  abilities.register(combat);
+
   // --------------------------------------------------------------- helpers
   function respawn() {
     swing.cancel(ctx);
+    combat.cancel();
     pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
     vel.set(0, 0, 0);
     climbing = false;
@@ -245,6 +269,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       wr: swing.wrapped,
       ac: swing.attachCount,
     };
+    if (pointing) {
+      s.pt = true;
+      s.px = r2(pointTarget.x);
+      s.py = r2(pointTarget.y);
+      s.pz = r2(pointTarget.z);
+    }
     if (swinging) {
       s.ax = r2(swing.anchor.x);
       s.ay = r2(swing.anchor.y);
@@ -252,6 +282,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       s.fx = r2(swing.finalAnchor.x);
       s.fy = r2(swing.finalAnchor.y);
       s.fz = r2(swing.finalAnchor.z);
+    }
+    if (combat.active) {
+      s.at = combat.activeId;
+      s.au = r3(combat.progress);
+      s.aq = combat.seq;
+      const pt = combat.pullTarget;
+      if (pt) {
+        s.tx = r2(pt.x);
+        s.ty = r2(pt.y);
+        s.tz = r2(pt.z);
+      }
     }
     return s;
   }
@@ -486,13 +527,20 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
     const swinging = swing.active;
-    if (climbing) {
+    if (combat.active) {
+      facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
+    } else if (climbing) {
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * 14));
     } else if (hSpeed > 0.5) {
       // in the air the heading turns slower when nearly still (top of an arc), so the
       // body does not snap round when horizontal velocity briefly reverses
       const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8);
       facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * rate));
+    }
+    pointing = pointWanted && !swinging && !climbing && !combat.active;
+    if (pointing && hSpeed < 3) {
+      // square up to whoever we are pointing at
+      facing = lerpAngle(facing, Math.atan2(pointTarget.x - pos.x, pointTarget.z - pos.z), 1 - Math.exp(-dt * 10));
     }
     rig.group.rotation.y = facing;
 
@@ -502,7 +550,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const u = swing.ropeDir; // anchor -> hand
       const fwdC = -(u.x * Math.sin(facing) + u.z * Math.cos(facing));
       tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
-    } else if (!grounded && !climbing) {
+    } else if (!grounded && !climbing && !combat.active) {
       // free flight: dive into a fall, lean back on the rise, more so the faster we travel
       tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10);
     }
@@ -510,7 +558,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
     let flipAngle = 0;
     if (flipT >= 0) {
-      if (grounded || swinging) flipT = -1;
+      if (grounded || swinging || combat.active) flipT = -1;
       else {
         flipT += dt;
         const p = flipT / FLIP_TIME;
@@ -522,15 +570,25 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     lastFlipAngle = flipAngle;
     lastSprint = sprint;
 
+    const atkState = combat.getAttackState();
     animate(rig, dt, {
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vy: vel.y, grounded, climbing,
       climbVel: climbing ? vel.y : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
+      point: pointing ? pointTarget : null,
+      attack: atkState,
     });
     skin.update();
     root.updateMatrixWorld(true);
     swing.render(dt);
-    embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging);
+    attackVfx.update(dt, {
+      rootPos: pos,
+      facing,
+      gauntlets: rig.gauntlets,
+      attack: atkState,
+      charId: skin.wanted,
+    });
+    embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging || combat.active);
 
     const speed3 = vel.length();
     audio.update(speed3, swing.tension);
@@ -684,15 +742,37 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     abilities,
     respawn,
     swing,
+    combat,
+    attackVfx,
     grid,
     getNetworkState,
     setSlotAppearance,
+    setCombatHudHandler: (fn) => { combatHudCb = fn; },
+    onCombatHitReceived(impulse, charId, isPull = false) {
+      if (swing.active) swing.cancel(ctx);
+      vel.x = (isPull ? 0 : vel.x * 0.35) + (impulse.x || 0);
+      vel.y = Math.max(vel.y * 0.25, impulse.y || 0);
+      vel.z = (isPull ? 0 : vel.z * 0.35) + (impulse.z || 0);
+      if ((impulse.y || 0) > 0) grounded = false;
+      climbing = false;
+      noClimbTimer = 0.4;
+      shake = Math.max(shake, isPull ? 0.16 : 0.22);
+      fovKick = Math.max(fovKick, 6);
+      attackVfx.burst(new THREE.Vector3(pos.x, pos.y + 1.2, pos.z), charId, 24, 9, 3);
+      audio.attackHit?.(0.95, charId || 'incendio');
+    },
     setInputEnabled,
     setSensitivity,
     getSensitivity: () => mouseSensitivity,
     setMuted: (m) => audio.setMuted(m),
     isMuted: () => audio.isMuted(),
     setCharacter: (id) => skin.set(id),
+    /** Point at a world position (easter egg), or stop with null. */
+    setPoint(target) {
+      pointWanted = Boolean(target);
+      if (target) pointTarget.copy(target);
+    },
+    get pointing() { return pointing; },
     /** Shove the hero (boss hits): knocks them off walls and into the air. */
     knock(vx, vy, vz) {
       vel.x += vx; vel.y += vy; vel.z += vz;

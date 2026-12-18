@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 // Procedural PBR textures for Times Square & Midtown Manhattan.
-// Optimized for fast startup and minimal draw calls (shared billboard atlas + ticker).
+// Optimized for fast startup and minimal draw calls (billboard atlas lives in billboards.js).
 
 function rnd(seed) {
   let a = seed >>> 0;
@@ -310,188 +310,57 @@ export function createFacadeTextures() {
   };
 }
 
-// 4x4 high-contrast Times Square LED Billboard Atlas (16 ads -> 1 single draw call!).
-export function createBillboardAtlas() {
-  const W = 1024, H = 1024;
-  const COLS = 4, ROWS = 4;
-  const cw = W / COLS, ch = H / ROWS;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-
-  const ads = [
-    { bg: ['#d91438', '#420312'], accent: '#ffba26', title: 'INCENDIO', sub: 'BROADWAY LIVE · 8PM', style: 'burst' },
-    { bg: ['#0044cc', '#001548'], accent: '#00e5ff', title: 'NASDAQ', sub: 'MARKET SITE · NYC', style: 'chart' },
-    { bg: ['#ff5500', '#700c00'], accent: '#fff08a', title: 'IGNITE', sub: 'ZERO SUGAR · PURE FIRE', style: 'diag' },
-    { bg: ['#120826', '#3d0b5e'], accent: '#ff2ec4', title: 'MIDNIGHT', sub: 'THE NEW MUSICAL', style: 'circles' },
-    { bg: ['#008870', '#032928'], accent: '#80ffdb', title: 'AURA NYC', sub: 'FIFTH AVE FLAGSHIP', style: 'bars' },
-    { bg: ['#f5c400', '#c46a00'], accent: '#121216', title: '42ND ST', sub: 'BROADWAY REVUE', style: 'marquee', darkText: true },
-    { bg: ['#0b162c', '#1c3b70'], accent: '#52c4ff', title: 'HYPERION', sub: 'NEXT-GEN COMPUTE', style: 'grid' },
-    { bg: ['#b80028', '#22000a'], accent: '#ffffff', title: 'TIMES SQ', sub: 'CROSSROADS OF THE WORLD', style: 'burst' },
-    { bg: ['#1b1c22', '#090a0e'], accent: '#ff6a1a', title: 'SOLARIS', sub: 'AUTUMN COLLECTION', style: 'diag' },
-    { bg: ['#0066ff', '#00b8ff'], accent: '#ffffff', title: 'SKYLINE', sub: 'OBSERVATORY · 102F', style: 'bars' },
-    { bg: ['#6a00f4', '#d100d1'], accent: '#ffee32', title: 'PULSE 24/7', sub: 'LIVE FROM MANHATTAN', style: 'circles' },
-    { bg: ['#0d2e1a', '#03120a'], accent: '#44ff88', title: 'VERDANT', sub: 'CENTRAL PARK EXHIBITION', style: 'grid' },
-    { bg: ['#e63946', '#9b0c23'], accent: '#ffd166', title: 'TKTS LIVE', sub: '50% OFF SHOWS TONIGHT', style: 'marquee' },
-    { bg: ['#081c2e', '#004e89'], accent: '#ff9f1c', title: 'METRO', sub: 'EXPRESS TO MIDTOWN', style: 'chart' },
-    { bg: ['#ff006e', '#8338ec'], accent: '#ffbe0b', title: 'NEON ACT', sub: 'PALACE THEATRE', style: 'diag' },
-    { bg: ['#11151c', '#263859'], accent: '#ff4d6d', title: '2026 NYC', sub: 'ONE TIMES SQUARE', style: 'burst' },
-  ];
-
-  ads.forEach((ad, idx) => {
-    const col = idx % COLS;
-    const row = Math.floor(idx / COLS);
-    const x = col * cw;
-    const y = row * ch;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y, cw, ch);
-    ctx.clip();
-
-    // Background gradient
-    const gr = ctx.createLinearGradient(x, y, x + cw, y + ch);
-    gr.addColorStop(0, ad.bg[0]);
-    gr.addColorStop(1, ad.bg[1]);
-    ctx.fillStyle = gr;
-    ctx.fillRect(x, y, cw, ch);
-
-    // Decorative graphic motif per style
-    ctx.fillStyle = ad.accent;
-    ctx.strokeStyle = ad.accent;
-    if (ad.style === 'burst') {
-      ctx.globalAlpha = 0.22;
-      for (let k = 0; k < 10; k++) {
-        ctx.beginPath();
-        ctx.moveTo(x + cw * 0.5, y + ch * 0.5);
-        const a1 = (k / 10) * Math.PI * 2;
-        const a2 = a1 + 0.16;
-        ctx.lineTo(x + cw * 0.5 + Math.cos(a1) * cw, y + ch * 0.5 + Math.sin(a1) * ch);
-        ctx.lineTo(x + cw * 0.5 + Math.cos(a2) * cw, y + ch * 0.5 + Math.sin(a2) * ch);
-        ctx.closePath();
-        ctx.fill();
-      }
-    } else if (ad.style === 'chart') {
-      ctx.globalAlpha = 0.4;
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      for (let i = 0; i <= 10; i++) {
-        const px = x + 16 + (i / 10) * (cw - 32);
-        const py = y + ch * 0.78 - ((i * 37 + idx * 19) % 55) - i * 4;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    } else if (ad.style === 'diag') {
-      ctx.globalAlpha = 0.24;
-      for (let i = -2; i < 6; i++) {
-        ctx.beginPath();
-        ctx.moveTo(x + i * 56, y);
-        ctx.lineTo(x + i * 56 + 26, y);
-        ctx.lineTo(x + i * 56 - 48, y + ch);
-        ctx.lineTo(x + i * 56 - 74, y + ch);
-        ctx.closePath();
-        ctx.fill();
-      }
-    } else if (ad.style === 'circles') {
-      ctx.globalAlpha = 0.25;
-      ctx.lineWidth = 6;
-      for (let r0 = 32; r0 <= 128; r0 += 28) {
-        ctx.beginPath();
-        ctx.arc(x + cw * 0.78, y + ch * 0.35, r0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    } else if (ad.style === 'bars') {
-      ctx.globalAlpha = 0.25;
-      for (let i = 0; i < 8; i++) {
-        const bh = 30 + ((i * 29 + idx * 13) % 90);
-        ctx.fillRect(x + 18 + i * 28, y + ch - bh - 12, 18, bh);
-      }
-    } else if (ad.style === 'grid') {
-      ctx.globalAlpha = 0.2;
-      ctx.lineWidth = 2;
-      for (let i = 1; i < 8; i++) {
-        ctx.beginPath();
-        ctx.moveTo(x + i * 32, y); ctx.lineTo(x + i * 32, y + ch);
-        ctx.moveTo(x, y + i * 32); ctx.lineTo(x + cw, y + i * 32);
-        ctx.stroke();
-      }
-    } else if (ad.style === 'marquee') {
-      ctx.globalAlpha = 0.85;
-      for (let i = 0; i < 16; i++) {
-        const px = x + 12 + (i / 15) * (cw - 24);
-        ctx.beginPath(); ctx.arc(px, y + 12, 4, 0, Math.PI * 2); ctx.fill();
-        ctx.beginPath(); ctx.arc(px, y + ch - 12, 4, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-
-    // Crisp typography
-    ctx.globalAlpha = 1;
-    const fg = ad.darkText ? '#121216' : '#ffffff';
-    ctx.fillStyle = fg;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '900 38px system-ui, -apple-system, sans-serif';
-    ctx.fillText(ad.title, x + cw * 0.5, y + ch * 0.44, cw - 28);
-
-    // Accent pill / divider
-    ctx.fillStyle = ad.accent;
-    ctx.fillRect(x + cw * 0.2, y + ch * 0.59, cw * 0.6, 4);
-
-    ctx.fillStyle = ad.darkText ? '#1e1e26' : 'rgba(255,255,255,0.92)';
-    ctx.font = '700 15px system-ui, -apple-system, sans-serif';
-    ctx.fillText(ad.sub, x + cw * 0.5, y + ch * 0.72, cw - 24);
-
-    // Subtle dark bezel border per tile so atlas bleeding never shows
-    ctx.strokeStyle = '#090a0e';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(x + 3, y + 3, cw - 6, ch - 6);
-
-    ctx.restore();
-  });
-
-  // Subtle LED screen scanlines across entire atlas
-  ctx.fillStyle = 'rgba(0,0,0,0.12)';
-  for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1);
-
-  const t = new THREE.CanvasTexture(canvas);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
-  return { map: t, cols: COLS, rows: ROWS };
-}
-
-// Scrolling Times Square News Zipper / LED ribbon texture.
+// Scrolling Times Square news zipper: amber LED headlines, the way the real zipper reads at night.
+// One Incendio easter-egg headline is mixed in with the ordinary late-night news.
 export function createTickerTexture() {
-  const W = 1024, H = 64;
+  const H = 64;
+  const items = [
+    'NYC FORECAST: CLEAR AND COLD, LOW 29° • WARMER FRIDAY, HIGH 44°',
+    'STOCKS CLOSE HIGHER AS TECH RALLIES; NASDAQ UP 1.2%',
+    "NEW YEAR'S EVE: TIMES SQUARE VIEWING AREAS OPEN 3 PM DEC 31",
+    'MTA: OVERNIGHT 7 TRAIN SERVICE CHANGES THIS WEEKEND',
+    'WITNESSES REPORT FIERY FIGURE SWINGING BETWEEN MIDTOWN TOWERS — NYPD INVESTIGATING',
+    'BROADWAY GROSSES TOP $40 MILLION FOR HOLIDAY WEEK',
+  ];
+  const font = '800 30px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const gap = 28, sep = 58;
+  const measure = document.createElement('canvas').getContext('2d');
+  measure.font = font;
+  const loopW = items.reduce((w, it) => w + measure.measureText(it).width + gap + sep, 16);
+  const W = Math.min(8192, Math.ceil(loopW));
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#0b080a';
+  ctx.fillStyle = '#070606';
   ctx.fillRect(0, 0, W, H);
-  // Top & bottom neon rails
-  ctx.fillStyle = '#ff2d55';
-  ctx.fillRect(0, 0, W, 5);
-  ctx.fillRect(0, H - 5, W, 5);
-
-  ctx.font = '800 28px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.save();
+  ctx.scale(W / loopW, 1); // only shrinks if the loop exceeds the 8192px cap
+  ctx.font = font;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#ffbf3f';
-  const text = 'TIMES SQUARE LIVE  ★  INCENDIO MIDTOWN  ★  BROADWAY SHOWTIME 8PM  ★  7TH AVE & 42ND ST  ★  ';
-  ctx.fillText(text, 12, H * 0.52, W - 24);
+  let x = 16;
+  for (const it of items) {
+    ctx.fillStyle = '#ffb21e';
+    ctx.fillText(it, x, H * 0.53);
+    x += measure.measureText(it).width + gap;
+    ctx.fillStyle = '#ff3b30';
+    ctx.fillText('◆', x, H * 0.53);
+    x += sep;
+  }
+  ctx.restore();
 
-  // LED dot grid feel
-  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  // LED dot matrix
+  ctx.fillStyle = 'rgba(0,0,0,0.38)';
   for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 1);
-  for (let x = 0; x < W; x += 6) ctx.fillRect(x, 0, 1, H);
+  for (let i = 0; i < W; i += 4) ctx.fillRect(i, 0, 1, H);
 
   const t = new THREE.CanvasTexture(canvas);
   t.wrapS = THREE.RepeatWrapping;
   t.wrapT = THREE.ClampToEdgeWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 8;
+  // World length of one full headline loop, keeping LED characters ~0.7m tall on a 1.85m band.
+  t.userData.repeatMeters = W / 44;
   return t;
 }
 

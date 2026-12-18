@@ -225,10 +225,12 @@ export function animate(rig, dt, s) {
     sampleAttackPose(atkSpec, u, _atkPose);
     lArm = _atkPose.lArm; rArm = _atkPose.rArm;
     lArmZ = _atkPose.lArmZ; rArmZ = _atkPose.rArmZ;
+    lArmY = _atkPose.lArmY; rArmY = _atkPose.rArmY;
     lFore = _atkPose.lFore; rFore = _atkPose.rFore;
     lLeg = _atkPose.lLeg; rLeg = _atkPose.rLeg;
     lLegZ = _atkPose.lLegZ; rLegZ = _atkPose.rLegZ;
     lKnee = _atkPose.lKnee; rKnee = _atkPose.rKnee;
+    if (atkSpec.char === 'gwen') { lFoot = 0.55; rFoot = 0.55; }
     lean = _atkPose.lean; twist = _atkPose.twist; torsoZ = _atkPose.torsoZ;
     bob = _atkPose.bob;
     hipsY = _atkPose.hipsY;
@@ -394,6 +396,16 @@ export function animate(rig, dt, s) {
     lFoot -= land * 0.3; rFoot -= land * 0.3;
     lLegZ -= land * 0.12; rLegZ += land * 0.12;
     lFore -= land * 0.4; rFore -= land * 0.4;
+  }
+
+  // ---- easter egg: the point. One arm locked out at the target, the other hand on the hip.
+  if (s.point && !atkSpec) {
+    aimTarget = s.point;
+    aimL = true; // box armL = model right hand
+    lFore = 0; lHand = 0;
+    rArm = 0.25; rArmZ = 0.55; rFore = -1.5; rArmY = 0.4;
+    lean += 0.08;
+    headX -= 0.05;
   }
 
   // ---- whole-body orientation: pitch (tilt + flip + attack pitch) and roll about the body centre

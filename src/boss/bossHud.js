@@ -83,7 +83,7 @@ export function createBossHud() {
       <h1>Kingpin Defeated</h1>
       <div class="sub">Times Square is free. The city is yours.</div>
       <div class="stats"><div>Time<b class="w-time"></b></div><div>Shields broken<b class="w-shields"></b></div><div>Crew<b class="w-crew"></b></div></div>
-      <div class="again">Press R to fight again</div>
+      <div class="again">Press Enter to fight again</div>
     </div></div>`;
   document.body.appendChild(root);
 
