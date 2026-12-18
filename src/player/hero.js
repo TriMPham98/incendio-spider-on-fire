@@ -695,7 +695,7 @@ export function animate(rig, dt, s) {
     lArm = -Math.sin(ph) * aa + 0.05; rArm = -Math.sin(pr) * aa + 0.05;
     lFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(ph));
     rFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(pr));
-    lArmZ = 0.1 + 0.08 * amp; rArmZ = -lArmZ;
+    lArmZ = -0.04; rArmZ = -lArmZ; // elbows clear of the ribs
     lHand = rHand = 0.15;
     // trunk: pelvis turns with the leading leg, shoulders counter-rotate, hip drops
     // on the swing side, body is lowest mid-stance and highest at toe-off
@@ -768,7 +768,7 @@ export function animate(rig, dt, s) {
       lFore -= land * 0.18; rFore -= land * 0.42;
       lean += land * 0.95;
       twist += land * 0.24;
-      bob -= land * 0.52;
+      bob -= land * 0.68;
       lLegZ -= land * 0.24; rLegZ += land * 0.22;
       lFoot -= land * 0.28; rFoot -= land * 0.25;
     } else {
@@ -832,7 +832,7 @@ export function animate(rig, dt, s) {
   }
 
   // ---- trunk
-  hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed ? 26 : 18, 0.85);
+  hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || land > 0.3 ? 26 : 18, 0.85);
   hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed ? 26 : 14, 0.82, false);
   hips.rotation.z = spring(rig, 'hipsZ', hipsZ, dt, 14, 0.8);
   hips.position.x = spring(rig, 'hipsPX', hipsPX, dt, 12, 0.85);

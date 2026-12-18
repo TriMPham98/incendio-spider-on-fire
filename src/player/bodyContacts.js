@@ -215,7 +215,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       const target = leg.target ??= new THREE.Vector3();
       target.copy(_C);
       v.copy(leg.toe).applyMatrix4(leg.end.matrixWorld).sub(rootPos);
-      const gap = WALL * S - v.dot(into) - 0.12 * S * c.footLift[i];
+      const gap = (WALL - 0.02) * S - v.dot(into) - 0.12 * S * c.footLift[i];
       hold(leg, target, c.footLift[i] < 0.35, c.w * (1 - c.footLift[i]), 0.3 * S, into);
       target.addScaledVector(into, gap * c.w);
       // knees stay out to the sides, frog style
@@ -266,6 +266,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     else if (h.kind === 'side') into.copy(right).multiplyScalar(i === 0 ? -1 : 1);
     else into.copy(fwd);
     // fingers: up the wall and a little outward, or forward along the ground
+    // (the ground hand plants outside the leading knee)
     v.copy(h.kind === 'wall' ? up : fwd).addScaledVector(right, (i === 0 ? -1 : 1) * 0.35);
     palmToSurface(hand, into, v, q);
     keep.slerp(q, h.w);
@@ -274,7 +275,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       .addScaledVector(into, HAND_PAD * S).clone();
     wrist.copy(_C);
     if (h.kind === 'ground') {
-      v.copy(rootPos).addScaledVector(fwd, 0.42 * S).addScaledVector(right, (i === 0 ? -1 : 1) * 0.16 * S).sub(palm);
+      v.copy(rootPos).addScaledVector(fwd, 0.36 * S).addScaledVector(right, (i === 0 ? -1 : 1) * 0.42 * S).sub(palm);
       hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
       wrist.lerp(v, h.w);
     } else {
@@ -290,7 +291,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   function handOffBody(arm, S) {
     push.set(0, 0, 0);
     for (let pass = 0; pass < 2; pass++) {
-      if (arm.probes.length) for (const b of arm.probes) pushOut(pos(b, v), 0.018, S);
+      if (arm.probes.length) for (const b of arm.probes) pushOut(pos(b, v), 0.026, S);
       else {
         quat(arm.end, q);
         _B.copy(arm.hand.along).applyQuaternion(q);
