@@ -1,78 +1,123 @@
 import * as THREE from 'three';
 
 // ---------------------------------------------------------------------------
-// Ember tether swing ability. Registered into player.abilities.
-// Hold LMB or E in the air to fire; W pump, A/D steer, Space / release to let go.
+// Ember tether: pull-in swing + zip. Registered into player.abilities.
+//   LMB / E  : fire tether (hop first on the ground). Hold to swing.
+//   W        : reel in harder + pump.   A/D : steer.
+//   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
+//   Space / release : let go (slingshot boost + flip at speed).
+// The rope is a spring-damper with slack: zero force while slack, firm when taut,
+// plus an active reel that tightens the arc (angular momentum -> speed at the bottom).
 // ---------------------------------------------------------------------------
 
 export const SWING = {
-  MAX_RAY: 90,          // camera-center raycast range (m)
-  AUTO_RANGE: 70,       // auto-anchor search radius (m)
-  AUTO_MIN_RISE: 8,     // anchor must be this far above the player (m)
-  RAY_MIN_RISE: 4,      // camera-ray hits must be this far above the player (m)
-  ROPE_SHORTEN: 0.92,   // rope length = distance * this at attach
-  MIN_ROPE: 7,
-  REEL_SPEED: 2.5,      // m/s the rope keeps pulling in
+  // aiming / anchors
+  MAX_RAY: 95,            // camera-center raycast range (m)
+  AUTO_RANGE: 75,         // auto-anchor search radius (m)
+  AUTO_MIN_RISE: 9,       // auto anchor must be this far above the player (m)
+  RAY_MIN_RISE: 4,        // camera-ray anchors must be this far above the player (m)
+  PREVIEW_INTERVAL: 0.09, // reticle refresh period (s)
+  // rope
+  ROPE_SHORTEN: 0.94,     // rest length = distance * this at attach
+  MIN_ROPE: 8,
+  TENSION_TIME: 0.15,     // s for tension to build after attach
+  K: 70,                  // spring stiffness (1/s^2) when taut
+  C: 7,                   // damping on outward velocity (1/s) when taut
+  MAX_STRETCH: 5,         // m, beyond this the rope is clamped
+  REEL: 3,                // m/s rest-length shortening
+  REEL_W: 9,              // extra m/s while holding W
+  PULL: 15,               // m/s^2 active pull along the rope
+  PULL_W: 11,             // extra m/s^2 while holding W
+  PULL_FADE_D: 16,        // pull fades out inside this distance to the anchor (m)
+  PUMP: 10,               // m/s^2 forward tangent pump (W)
+  STEER: 14,              // m/s^2 sideways (A/D)
   GRAVITY: 24,
-  PUMP: 22,             // m/s^2 forward pump while holding W
-  STEER: 12,            // m/s^2 sideways with A/D
-  SPEED_CAP: 60,        // m/s
-  HOP_V: 7.5,           // hop speed when firing from the ground
-  RELEASE_UP: 5,        // m/s up boost on release
-  RELEASE_FWD: 4,       // m/s forward boost on release
-  BODY_HEIGHT: 1.3,     // rope pulls on the body at this height above the feet
-  FIRE_TIME: 0.1,       // seconds for the tether to shoot out
+  DRAG: 0.0004,           // quadratic air drag
+  SPEED_CAP: 60,          // m/s
+  GROUND_ASSIST: 18,      // m/s^2 upward nudge when swinging close to the street
+  GROUND_ASSIST_H: 6,
+  SUBSTEP: 1 / 120,
+  // zip
+  ZIP_ACCEL: 85,
+  ZIP_STEER: 5,
+  ZIP_ARRIVE: 3.5,
+  ZIP_VAULT_SPEED: 7,
+  // launch / release
+  HOP_V: 7.5,
+  RELEASE_UP: 5,
+  RELEASE_FWD: 5,
+  SLING: 0.12,            // extra speed multiplier at full tension & 40 m/s
+  FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
+  BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
+  FIRE_TIME: 0.08,        // s for the tether to shoot out
+  BODY_RADIUS: 0.4,
 };
 
-function rayBox(o, d, b, maxT) {
-  let tmin = 0, tmax = maxT;
-  for (const a of ['x', 'y', 'z']) {
-    if (Math.abs(d[a]) < 1e-8) {
-      if (o[a] < b.min[a] || o[a] > b.max[a]) return null;
-    } else {
-      let t1 = (b.min[a] - o[a]) / d[a];
-      let t2 = (b.max[a] - o[a]) / d[a];
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return null;
-    }
-  }
-  return tmin > 0 ? tmin : null; // ignore boxes containing the origin
-}
+const S = 18; // rope segments
+const R = 4;  // rope radial sides
 
-export function createSwing(scene, domElement, camera, gauntlet) {
-  let mouseDown = false;
-  let prevFire = false;
-  let prevSpace = false;
-  let attached = false;
-  let hopWait = 0;
-  let attemptCd = 0;
-  let ropeLen = 0;
-  let extend = 0;
-  let time = 0;
-  const anchor = new THREE.Vector3();
+export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
+  const P = SWING;
+  let mouseL = false, mouseR = false;
+  let prevFire = false, prevZip = false, prevSpace = false;
+  let attached = false, zipping = false, wrapped = false;
+  let hopWait = 0, attemptCd = 0, previewTimer = 0;
+  let L = 0, age = 0, extend = 0, time = 0, tension = 0;
+  let attachCount = 0, flipCount = 0, releaseCount = 0, lastReleaseSpeed = 0;
+  let previewOK = false;
 
-  // ---- input
-  const onDown = (e) => {
-    if (e.button === 0 && document.pointerLockElement === domElement) mouseDown = true;
-  };
-  const onUp = (e) => { if (e.button === 0) mouseDown = false; };
-  window.addEventListener('mousedown', onDown);
-  window.addEventListener('mouseup', onUp);
+  const anchor = new THREE.Vector3();       // active pivot (corner when wrapped)
+  const finalAnchor = new THREE.Vector3();  // where the tether is actually stuck
+  const preview = new THREE.Vector3();
+  let anchorBox = null, previewBox = null;
+  const ropeDir = new THREE.Vector3(0, 1, 0); // anchor -> hand, unit
+
+  // scratch
+  const hand = new THREE.Vector3(), rr = new THREE.Vector3(), nn = new THREE.Vector3();
+  const _d = new THREE.Vector3(), _f = new THREE.Vector3(), _p = new THREE.Vector3();
+  const _s = new THREE.Vector3(), _e = new THREE.Vector3(), _c = new THREE.Vector3(), _bc = new THREE.Vector3();
+  const near = [];
+  const candX = [0, 0, 0, 0], candY = [0, 0, 0, 0], candZ = [0, 0, 0, 0], candS = [0, 0, 0, 0], candB = [null, null, null, null];
+
+  // ---------------------------------------------------------------- input
+  window.addEventListener('mousedown', (e) => {
+    if (document.pointerLockElement !== domElement) return;
+    if (e.button === 0) mouseL = true;
+    if (e.button === 2) mouseR = true;
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0) mouseL = false;
+    if (e.button === 2) mouseR = false;
+  });
+  domElement.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement !== domElement) mouseDown = false;
+    if (document.pointerLockElement !== domElement) { mouseL = false; mouseR = false; }
   });
-  window.addEventListener('blur', () => { mouseDown = false; });
+  window.addEventListener('blur', () => { mouseL = false; mouseR = false; });
 
-  // ---- visuals
-  const ropeMat = new THREE.MeshBasicMaterial({ color: 0xffc060, transparent: true, opacity: 0.95, toneMapped: false });
+  // ---------------------------------------------------------------- visuals
+  const mkGeo = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((S + 1) * R * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    const idx = [];
+    for (let i = 0; i < S; i++) {
+      for (let k = 0; k < R; k++) {
+        const a = i * R + k, b = i * R + ((k + 1) % R), c = (i + 1) * R + k, d = (i + 1) * R + ((k + 1) % R);
+        idx.push(a, c, b, b, c, d);
+      }
+    }
+    g.setIndex(idx);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e5);
+    return g;
+  };
+  const coreGeo = mkGeo(), glowGeo = mkGeo();
+  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffd080, transparent: true, opacity: 0.95, toneMapped: false, side: THREE.DoubleSide });
   const glowMat = new THREE.MeshBasicMaterial({
-    color: 0xff5a00, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending,
-    depthWrite: false, toneMapped: false,
+    color: 0xff5a00, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending,
+    depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
   });
-  const core = new THREE.Mesh(new THREE.BufferGeometry(), ropeMat);
-  const glow = new THREE.Mesh(new THREE.BufferGeometry(), glowMat);
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  const glow = new THREE.Mesh(glowGeo, glowMat);
   core.frustumCulled = glow.frustumCulled = false;
   core.visible = glow.visible = false;
   scene.add(core, glow);
@@ -83,6 +128,19 @@ export function createSwing(scene, domElement, camera, gauntlet) {
   );
   anchorGlow.visible = false;
   scene.add(anchorGlow);
+
+  // reticle on the anchor that would be picked
+  const reticle = new THREE.Mesh(
+    new THREE.RingGeometry(0.55, 0.7, 24),
+    new THREE.MeshBasicMaterial({
+      color: 0xffa040, transparent: true, opacity: 0.7, depthTest: false, depthWrite: false,
+      blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+    }),
+  );
+  reticle.renderOrder = 998;
+  reticle.visible = false;
+  reticle.frustumCulled = false;
+  scene.add(reticle);
 
   // anchor burst particles
   const N = 48;
@@ -101,172 +159,316 @@ export function createSwing(scene, domElement, camera, gauntlet) {
     for (let k = 0; k < 24; k++) {
       const i = burstCursor++ % N;
       bp[i * 3] = p.x; bp[i * 3 + 1] = p.y; bp[i * 3 + 2] = p.z;
-      const v = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5).normalize()
-        .multiplyScalar(2 + Math.random() * 6);
-      bv[i * 3] = v.x; bv[i * 3 + 1] = v.y; bv[i * 3 + 2] = v.z;
+      let x = Math.random() - 0.5, y = Math.random() - 0.3, z = Math.random() - 0.5;
+      const l = Math.hypot(x, y, z) || 1;
+      const sp = (2 + Math.random() * 6) / l;
+      bv[i * 3] = x * sp; bv[i * 3 + 1] = y * sp; bv[i * 3 + 2] = z * sp;
       bl[i] = 0.5 + Math.random() * 0.4;
     }
   }
 
-  const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
-  const _start = new THREE.Vector3(), _end = new THREE.Vector3();
-  const _fwd = new THREE.Vector3(), _rgt = new THREE.Vector3(), _hand = new THREE.Vector3();
-
-  // ---- anchor selection
-  function pickAnchor(ctx) {
-    const { pos, vel, colliders } = ctx;
-    // 1) camera center ray
-    camera.getWorldDirection(_fwd);
-    let best = null, bestT = SWING.MAX_RAY;
-    for (const b of colliders) {
-      const t = rayBox(camera.position, _fwd, b, SWING.MAX_RAY + 12);
-      if (t !== null && t < bestT + 12) {
-        _a.copy(camera.position).addScaledVector(_fwd, t);
-        const d = _a.distanceTo(pos);
-        if (d <= SWING.MAX_RAY && d >= SWING.MIN_ROPE && _a.y > pos.y + SWING.RAY_MIN_RISE &&
-            (best === null || t < bestT)) {
-          best = _a.clone();
-          bestT = t;
-        }
-      }
-    }
-    if (best) return best;
-
-    // 2) auto: top edge/corner of a nearby building, ahead and above
-    const ahead = new THREE.Vector3(_fwd.x, 0, _fwd.z);
-    if (ahead.lengthSq() < 1e-4) ahead.set(0, 0, -1);
-    ahead.normalize();
-    if (Math.hypot(vel.x, vel.z) > 3) {
-      ahead.multiplyScalar(0.4).add(_a.set(vel.x, 0, vel.z).normalize().multiplyScalar(0.6)).normalize();
-    }
-    let bestScore = -Infinity;
-    const probe = _b.copy(pos).addScaledVector(ahead, 35);
-    for (const b of colliders) {
-      const y = b.max.y;
-      if (y - pos.y < SWING.AUTO_MIN_RISE) continue;
-      const cx = THREE.MathUtils.clamp(probe.x, b.min.x, b.max.x);
-      const cz = THREE.MathUtils.clamp(probe.z, b.min.z, b.max.z);
-      const dx = cx - pos.x, dz = cz - pos.z, dy = y - pos.y;
-      const hd = Math.hypot(dx, dz);
-      if (hd < 6 || Math.hypot(hd, dy) > SWING.AUTO_RANGE) continue;
-      const dot = (dx * ahead.x + dz * ahead.z) / hd;
-      if (dot < 0.3) continue;
-      const score = dot * 40 - Math.abs(hd - 35) * 0.5 - Math.max(0, dy - 45) * 0.3;
-      if (score > bestScore) { bestScore = score; best = _c.set(cx, y + 0.3, cz); }
-    }
-    return best ? best.clone() : null;
+  // ---------------------------------------------------------------- queries
+  // Returns the blocking box between two points, or null. Hits on `ignoreBox` near the end are ignored.
+  function blocked(from, to, ignoreBox) {
+    _d.subVectors(to, from);
+    const d = _d.length();
+    if (d < 0.6) return null;
+    _d.divideScalar(d);
+    const h = grid.raycast(from, _d, d - 0.3);
+    if (!h) return null;
+    if (h.box === ignoreBox && h.distance > d - 3.5) return null;
+    return h.box;
   }
 
-  function attach(ctx, p) {
-    anchor.copy(p);
-    _hand.copy(ctx.pos); _hand.y += SWING.BODY_HEIGHT;
-    ropeLen = Math.max(SWING.MIN_ROPE, _hand.distanceTo(anchor) * SWING.ROPE_SHORTEN);
-    attached = true;
-    extend = 0;
+  function pickAnchor(ctx, out) {
+    const pos = ctx.pos, vel = ctx.vel;
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    camera.getWorldDirection(_f);
+    // 1) camera-center ray
+    const hit = grid.raycast(camera.position, _f, P.MAX_RAY + 14);
+    if (hit) {
+      _p.copy(hit.point).addScaledVector(hit.normal, 0.2);
+      const hb = hit.box;
+      const dist = _p.distanceTo(hand);
+      if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE && !blocked(hand, _p, hb)) {
+        out.copy(_p); previewBox = hb; return true;
+      }
+    }
+    // 2) auto: top edge / corner of a building above and ahead
+    let ax = _f.x, az = _f.z;
+    let al = Math.hypot(ax, az);
+    if (al < 1e-4) { ax = 0; az = -1; al = 1; }
+    ax /= al; az /= al;
+    const vh = Math.hypot(vel.x, vel.z);
+    if (vh > 3) {
+      ax = ax * 0.4 + (vel.x / vh) * 0.6; az = az * 0.4 + (vel.z / vh) * 0.6;
+      const l2 = Math.hypot(ax, az) || 1; ax /= l2; az /= l2;
+    }
+    const px = pos.x + ax * 35, pz = pos.z + az * 35;
+    let nc = 0;
+    grid.nearby(pos.x, pos.z, P.AUTO_RANGE, near);
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      const y = b.max.y;
+      const dy = y - pos.y;
+      if (dy < P.AUTO_MIN_RISE) continue;
+      const cx = px < b.min.x ? b.min.x : px > b.max.x ? b.max.x : px;
+      const cz = pz < b.min.z ? b.min.z : pz > b.max.z ? b.max.z : pz;
+      const dx = cx - pos.x, dz = cz - pos.z;
+      const hd = Math.hypot(dx, dz);
+      if (hd < 6 || Math.hypot(hd, dy) > P.AUTO_RANGE) continue;
+      const dot = (dx * ax + dz * az) / hd;
+      if (dot < 0.3) continue;
+      const score = dot * 40 - Math.abs(hd - 35) * 0.5 - Math.max(0, dy - 45) * 0.3;
+      // insert into top-4 list
+      let j = nc < 4 ? nc : 3;
+      if (nc >= 4 && score <= candS[3]) continue;
+      if (nc < 4) nc++;
+      while (j > 0 && candS[j - 1] < score) {
+        candS[j] = candS[j - 1]; candX[j] = candX[j - 1]; candY[j] = candY[j - 1]; candZ[j] = candZ[j - 1]; candB[j] = candB[j - 1];
+        j--;
+      }
+      candS[j] = score; candX[j] = cx; candY[j] = y + 0.3; candZ[j] = cz; candB[j] = b;
+    }
+    for (let j = 0; j < nc; j++) {
+      _p.set(candX[j], candY[j], candZ[j]);
+      if (!blocked(hand, _p, candB[j])) { out.copy(_p); previewBox = candB[j]; return true; }
+    }
+    return false;
+  }
+
+  function attach(ctx, p, box, zip) {
+    anchor.copy(p); finalAnchor.copy(p);
+    anchorBox = box;
+    hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    L = Math.max(P.MIN_ROPE, hand.distanceTo(anchor) * P.ROPE_SHORTEN);
+    attached = true; zipping = zip; wrapped = false;
+    age = 0; extend = 0; tension = 0;
+    attachCount++;
     anchorGlow.position.copy(anchor);
     emitBurst(anchor);
+    audio?.fire();
     if (ctx.climbing) ctx.stopClimb();
+    if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, 3);
   }
 
   function release(ctx, boost) {
-    attached = false;
+    attached = false; zipping = false; wrapped = false;
+    tension = 0;
     core.visible = glow.visible = anchorGlow.visible = false;
+    releaseCount++;
+    const vel = ctx.vel;
     if (boost) {
-      const h = Math.hypot(ctx.vel.x, ctx.vel.z);
+      const speed = vel.length();
+      const sf = Math.min(1, speed / 40);
+      const h = Math.hypot(vel.x, vel.z);
       if (h > 0.5) {
-        ctx.vel.x += (ctx.vel.x / h) * SWING.RELEASE_FWD;
-        ctx.vel.z += (ctx.vel.z / h) * SWING.RELEASE_FWD;
+        const f = P.RELEASE_FWD * (0.4 + sf);
+        vel.x += (vel.x / h) * f; vel.z += (vel.z / h) * f;
       }
-      ctx.vel.y += SWING.RELEASE_UP;
-      const s = ctx.vel.length();
-      if (s > SWING.SPEED_CAP) ctx.vel.multiplyScalar(SWING.SPEED_CAP / s);
+      if (vel.y > -6) vel.y += P.RELEASE_UP * (0.5 + 0.5 * sf);
+      vel.multiplyScalar(1 + P.SLING * sf * lastTension);
+      const s = vel.length();
+      if (s > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / s);
+      lastReleaseSpeed = vel.length();
+      if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
     }
   }
+  let lastTension = 0;
 
-  // ---- physics (called by player.abilities.update). Returns true while swinging.
+  // vault over a roof edge at zip arrival
+  function vault(ctx) {
+    const b = anchorBox;
+    const pos = ctx.pos;
+    const cx = (b.min.x + b.max.x) * 0.5, cz = (b.min.z + b.max.z) * 0.5;
+    let dx = cx - finalAnchor.x, dz = cz - finalAnchor.z;
+    const l = Math.hypot(dx, dz) || 1;
+    dx /= l; dz /= l;
+    const r = P.BODY_RADIUS + 0.05;
+    pos.x = Math.min(b.max.x - r, Math.max(b.min.x + r, finalAnchor.x + dx * 1.4));
+    pos.z = Math.min(b.max.z - r, Math.max(b.min.z + r, finalAnchor.z + dz * 1.4));
+    pos.y = b.max.y;
+    ctx.vel.set(dx * P.ZIP_VAULT_SPEED, 0, dz * P.ZIP_VAULT_SPEED);
+    release(ctx, false);
+  }
+
+  // rope line-of-sight; wrap once around a roof corner or release. Returns false to release.
+  function checkRope() {
+    const hb = blocked(hand, anchor, wrapped ? null : anchorBox);
+    if (hb) {
+      if (wrapped) return false;
+      let bestCost = Infinity, bx = 0, by = 0, bz = 0;
+      for (let k = 0; k < 4; k++) {
+        _c.set(k & 1 ? hb.max.x + 0.6 : hb.min.x - 0.6, hb.max.y + 0.5, k & 2 ? hb.max.z + 0.6 : hb.min.z - 0.6);
+        const cost = hand.distanceTo(_c) + _c.distanceTo(finalAnchor);
+        if (cost >= bestCost) continue;
+        if (blocked(hand, _c, null) || blocked(_c, finalAnchor, anchorBox)) continue;
+        bestCost = cost; bx = _c.x; by = _c.y; bz = _c.z;
+      }
+      if (bestCost === Infinity) return false;
+      _c.set(bx, by, bz);
+      L = Math.max(P.MIN_ROPE * 0.6, L - _c.distanceTo(finalAnchor));
+      anchor.copy(_c);
+      wrapped = true;
+    } else if (wrapped && !blocked(hand, finalAnchor, anchorBox)) {
+      L += anchor.distanceTo(finalAnchor);
+      anchor.copy(finalAnchor);
+      wrapped = false;
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------- physics
+  function step(ctx, h, wDown, lat) {
+    const pos = ctx.pos, vel = ctx.vel;
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    rr.subVectors(hand, anchor);
+    const d = rr.length();
+    if (d < 1e-3) return;
+    nn.copy(rr).divideScalar(d); // anchor -> hand
+    ropeDir.copy(nn);
+    age += h;
+    let ramp = Math.min(1, age / P.TENSION_TIME);
+    ramp = ramp * ramp * (3 - 2 * ramp);
+    let tv = 0;
+
+    if (zipping) {
+      vel.addScaledVector(nn, -P.ZIP_ACCEL * ramp * h);
+      const vr = vel.dot(nn);
+      // damp sideways drift so you are yanked straight to the anchor
+      const k = Math.min(1, P.ZIP_STEER * h);
+      vel.x -= (vel.x - nn.x * vr) * k;
+      vel.y -= (vel.y - nn.y * vr) * k;
+      vel.z -= (vel.z - nn.z * vr) * k;
+      tv = ramp;
+    } else {
+      vel.y -= P.GRAVITY * h;
+      // reel: rest length shortens
+      L = Math.max(P.MIN_ROPE, L - (P.REEL + (wDown ? P.REEL_W : 0)) * h);
+      // spring-damper with slack
+      if (d > L) {
+        const stretch = Math.min(d - L, P.MAX_STRETCH);
+        const vr = vel.dot(nn);
+        const a = (P.K * stretch + P.C * Math.max(0, vr)) * ramp;
+        vel.addScaledVector(nn, -a * h);
+        tv = Math.min(1, stretch / 1.5) * ramp;
+      }
+      // active pull along the rope, only when close to taut, fading near the anchor
+      if (d > L - 2) {
+        const f = Math.min(1, Math.max(0, (d - 3) / P.PULL_FADE_D));
+        const pull = (P.PULL + (wDown ? P.PULL_W : 0)) * ramp * f * (f * (3 - 2 * f));
+        vel.addScaledVector(nn, -pull * h);
+        tv = Math.max(tv, 0.3 * ramp * f);
+      }
+      if (wDown) { // pump along the direction of travel (tangent to the arc)
+        const vr = vel.dot(nn);
+        _p.set(vel.x - nn.x * vr, vel.y - nn.y * vr, vel.z - nn.z * vr);
+        const l = _p.length();
+        if (l > 1) vel.addScaledVector(_p, (P.PUMP * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
+      }
+      if (lat !== 0) { // steer along camera right (horizontal)
+        camera.getWorldDirection(_f);
+        const fl = Math.hypot(_f.x, _f.z) || 1;
+        vel.x += (-_f.z / fl) * lat * P.STEER * h;
+        vel.z += (_f.x / fl) * lat * P.STEER * h;
+      }
+      // keep clear of the street
+      if (pos.y < P.GROUND_ASSIST_H && vel.y < 0) vel.y += P.GROUND_ASSIST * (1 - pos.y / P.GROUND_ASSIST_H) * h;
+    }
+    // drag + cap
+    const sp = vel.length();
+    if (sp > 0) vel.multiplyScalar(Math.max(0, 1 - P.DRAG * sp * h));
+    if (sp > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / sp);
+    tension += (tv - tension) * Math.min(1, h * 20);
+
+    ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
+  }
+
+  // Returns true while the tether drives movement.
   function update(ctx, dt) {
     const keys = ctx.keys;
-    const fire = !!(keys.KeyE || mouseDown);
-    const pressed = fire && !prevFire;
-    const released = !fire && prevFire;
-    prevFire = fire;
+    const fire = !!(keys.KeyE || mouseL);
+    const zip = !!(keys.KeyQ || mouseR);
+    const firePressed = fire && !prevFire;
+    const zipPressed = zip && !prevZip;
+    prevFire = fire; prevZip = zip;
     const spacePressed = !!keys.Space && !prevSpace;
     prevSpace = !!keys.Space;
+    time += dt;
 
     if (!attached) {
       hopWait = Math.max(0, hopWait - dt);
       attemptCd -= dt;
-      if (fire) {
-        if (ctx.grounded && !ctx.climbing) {
-          if (pressed) { ctx.vel.y = SWING.HOP_V; hopWait = 0.12; }
+      previewTimer -= dt;
+      if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
+      if (fire || zip) {
+        if (fire && !zip && ctx.grounded && !ctx.climbing) {
+          if (firePressed) { ctx.vel.y = P.HOP_V; hopWait = 0.12; }
         } else if (hopWait <= 0 && attemptCd <= 0) {
-          const p = pickAnchor(ctx);
-          if (p) attach(ctx, p);
+          if (pickAnchor(ctx, _e)) attach(ctx, _e, previewBox, zip);
           else attemptCd = 0.15;
         }
       }
       if (!attached) return false;
+      void firePressed; void zipPressed;
     }
 
-    // --- swinging
-    if (released || spacePressed) { release(ctx, true); return false; }
+    if (spacePressed || (!fire && !zip)) { release(ctx, true); return false; }
+    zipping = zip;
+    lastTension = tension;
 
-    const { pos, vel } = ctx;
-    vel.y -= SWING.GRAVITY * dt;
+    // rope integrity
+    hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    if (!checkRope()) { release(ctx, true); return false; }
 
-    camera.getWorldDirection(_fwd);
-    _fwd.y = 0;
-    if (_fwd.lengthSq() < 1e-4) _fwd.set(0, 0, -1);
-    _fwd.normalize();
-    _rgt.set(-_fwd.z, 0, _fwd.x);
-
-    const speed = vel.length();
-    const fz = (keys.KeyW ? 1 : 0);
+    const wDown = !!keys.KeyW;
     const lat = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
-    if (fz) { // pump along current travel direction (camera forward if nearly still)
-      _a.set(vel.x, 0, vel.z);
-      if (_a.lengthSq() < 4) _a.copy(_fwd); else _a.normalize();
-      const k = SWING.PUMP * Math.max(0, 1 - speed / SWING.SPEED_CAP) * dt;
-      vel.addScaledVector(_a, k);
+    const n = Math.min(6, Math.max(1, Math.ceil(dt / P.SUBSTEP)));
+    const h = dt / n;
+    if (dt > 0) for (let i = 0; i < n; i++) step(ctx, h, wDown, lat);
+
+    // end conditions
+    hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    const dFinal = hand.distanceTo(finalAnchor);
+    if (zipping && dFinal < P.ZIP_ARRIVE) {
+      if (anchorBox && finalAnchor.y > anchorBox.max.y - 3.5) vault(ctx); else release(ctx, true);
+      return false;
     }
-    if (lat) vel.addScaledVector(_rgt, lat * SWING.STEER * dt);
-
-    ropeLen = Math.max(SWING.MIN_ROPE, ropeLen - SWING.REEL_SPEED * dt);
-
-    // integrate with rope constraint
-    _hand.copy(pos); _hand.y += SWING.BODY_HEIGHT;
-    _a.copy(vel).multiplyScalar(dt); // desired delta
-    _b.copy(_hand).add(_a).sub(anchor);
-    if (_b.length() > ropeLen) {
-      _b.setLength(ropeLen);
-      _a.copy(anchor).add(_b).sub(_hand);
-    }
-    ctx.moveBody(_a.x, _a.y, _a.z); // collides with buildings, kills inward velocity
-
-    // remove outward radial velocity
-    _hand.copy(pos); _hand.y += SWING.BODY_HEIGHT;
-    _b.copy(_hand).sub(anchor);
-    const dist = _b.length();
-    if (dist > 1e-3) {
-      _b.divideScalar(dist);
-      const out = vel.dot(_b);
-      if (out > 0 && dist >= ropeLen - 0.1) vel.addScaledVector(_b, -out);
-    }
-    const s = vel.length();
-    if (s > SWING.SPEED_CAP) vel.multiplyScalar(SWING.SPEED_CAP / s);
-
-    // landed, or swung up past the anchor: let go
-    if (ctx.grounded && vel.y <= 0.5) { release(ctx, false); return false; }
-    if (_hand.y > anchor.y + 1.5 || dist < 2.5) { release(ctx, true); return false; }
+    if (!zipping && age > 0.25 && ctx.grounded && ctx.vel.y <= 0.5) { release(ctx, false); return false; }
+    if (!zipping && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { release(ctx, true); return false; }
     return true;
   }
 
-  // ---- visuals (call after the rig's world matrices are updated)
-  const _pts = [];
-  for (let i = 0; i <= 14; i++) _pts.push(new THREE.Vector3());
-  function render(dt, playerPos) {
-    time += dt;
-    // burst
+  // ---------------------------------------------------------------- render
+  const path = [];
+  for (let i = 0; i <= S; i++) path.push(new THREE.Vector3());
+
+  function writeTube(geo, radius, flick) {
+    const arr = geo.attributes.position.array;
+    for (let i = 0; i <= S; i++) {
+      const p = path[i];
+      const a = path[i > 0 ? i - 1 : 0], b = path[i < S ? i + 1 : S];
+      let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
+      const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+      // u = t x helper (up, or x when nearly vertical)
+      let ux, uy, uz;
+      if (Math.abs(ty) < 0.95) { ux = -tz; uy = 0; uz = tx; } else { ux = 0; uy = tz; uz = -ty; }
+      const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
+      const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux;
+      const taper = 0.6 + 0.4 * Math.sin(Math.PI * (i / S));
+      const rad = radius * flick * taper;
+      for (let k = 0; k < R; k++) {
+        const ang = (k / R) * Math.PI * 2 + Math.PI / 4;
+        const c = Math.cos(ang) * rad, s = Math.sin(ang) * rad;
+        const o = (i * R + k) * 3;
+        arr[o] = p.x + ux * c + vx * s; arr[o + 1] = p.y + uy * c + vy * s; arr[o + 2] = p.z + uz * c + vz * s;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+  }
+
+  function render(dt) {
+    // burst particles
     for (let i = 0; i < N; i++) {
       if (bl[i] <= 0) { bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0; continue; }
       bl[i] -= dt;
@@ -278,27 +480,43 @@ export function createSwing(scene, domElement, camera, gauntlet) {
     bg.attributes.position.needsUpdate = true;
     bg.attributes.color.needsUpdate = true;
 
+    // reticle
+    if (!attached && previewOK) {
+      reticle.visible = true;
+      reticle.position.copy(preview);
+      const dist = camera.position.distanceTo(preview);
+      const pulse = 1 + Math.sin(time * 8) * 0.08;
+      reticle.scale.setScalar(Math.max(0.5, dist * 0.035) * pulse);
+      reticle.lookAt(camera.position);
+    } else reticle.visible = false;
+
     if (!attached) return;
-    extend = Math.min(1, extend + dt / SWING.FIRE_TIME);
-    gauntlet.getWorldPosition(_start);
-    _end.copy(_start).lerp(anchor, extend);
-    const dist = _start.distanceTo(anchor);
-    const slack = Math.max(0, ropeLen - dist) / Math.max(ropeLen, 1);
-    const sag = Math.min(2.5, 0.2 + slack * ropeLen * 0.6);
-    for (let i = 0; i <= 14; i++) {
-      const t = i / 14;
-      _pts[i].lerpVectors(_start, _end, t);
-      _pts[i].y -= sag * 4 * t * (1 - t) * extend;
-      const w = Math.sin(Math.PI * t) * 0.05;
-      _pts[i].x += Math.sin(time * 31 + i * 1.7) * w;
-      _pts[i].z += Math.cos(time * 27 + i * 2.1) * w;
+    extend = Math.min(1, extend + dt / P.FIRE_TIME);
+    gauntlet.getWorldPosition(_s);
+    // polyline: hand -> (wrap) -> final anchor
+    const hasWrap = wrapped;
+    const l1 = _s.distanceTo(anchor);
+    const l2 = hasWrap ? anchor.distanceTo(finalAnchor) : 0;
+    const total = (l1 + l2) * extend;
+    const slack = Math.max(0, L - hand.distanceTo(anchor));
+    const sag = Math.min(2.5, 0.08 + slack * 0.5) * (1 - tension * 0.9) * extend;
+    for (let i = 0; i <= S; i++) {
+      const t = i / S;
+      const u = t * total;
+      if (u <= l1 || !hasWrap) _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
+      else _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
+      _p.y -= sag * 4 * t * (1 - t);
+      const w = Math.sin(Math.PI * t) * (0.05 + tension * 0.04);
+      _p.x += Math.sin(time * 31 + i * 1.7) * w;
+      _p.z += Math.cos(time * 27 + i * 2.1) * w;
+      path[i].copy(_p);
     }
-    const curve = new THREE.CatmullRomCurve3(_pts.map((p) => p.clone()));
     const flick = 0.85 + Math.sin(time * 40) * 0.15;
-    core.geometry.dispose(); glow.geometry.dispose();
-    core.geometry = new THREE.TubeGeometry(curve, 14, 0.035, 5, false);
-    glow.geometry = new THREE.TubeGeometry(curve, 14, 0.1 * flick, 6, false);
+    writeTube(coreGeo, 0.035 + tension * 0.015, 1);
+    writeTube(glowGeo, 0.1, flick * (0.8 + tension * 0.6));
+    coreMat.color.setRGB(1, 0.78 + tension * 0.2, 0.4 + tension * 0.4);
     core.visible = glow.visible = true;
+    anchorGlow.position.copy(finalAnchor);
     anchorGlow.visible = extend >= 1;
     anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
   }
@@ -308,6 +526,11 @@ export function createSwing(scene, domElement, camera, gauntlet) {
     update,
     render,
     get active() { return attached; },
-    get ropeLen() { return ropeLen; },
+    get zipping() { return attached && zipping; },
+    get tension() { return tension; },
+    get ropeDir() { return ropeDir; },
+    get attachCount() { return attachCount; },
+    get flipCount() { return flipCount; },
+    get releaseCount() { return releaseCount; },
   };
 }

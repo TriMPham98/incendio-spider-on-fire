@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Water } from 'three/examples/jsm/objects/Water.js';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD } from './config.js';
 
@@ -18,7 +19,83 @@ function rng(seed) {
   };
 }
 
+// Shared with src/render/pipeline.js (the pipeline binds the camera and calls preRender each frame).
+export const envRuntime = {
+  camera: null,
+  preRender() {},
+  onResize() {},
+};
+
 // ---------- procedural textures ----------
+function makeStoneTextures(N = 256) {
+  const r = rng(5);
+  const G = 16;
+  const grid = new Float32Array(G * G);
+  for (let i = 0; i < grid.length; i++) grid[i] = r();
+  const gv = (i, j) => grid[(((j % G) + G) % G) * G + (((i % G) + G) % G)];
+  const vn = (x, y) => {
+    const fx = x * G, fy = y * G, x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const tx = fx - x0, ty = fy - y0, sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    return (gv(x0, y0) * (1 - sx) + gv(x0 + 1, y0) * sx) * (1 - sy) + (gv(x0, y0 + 1) * (1 - sx) + gv(x0 + 1, y0 + 1) * sx) * sy;
+  };
+  const H = new Float32Array(N * N), A = new Float32Array(N * N), R = new Float32Array(N * N);
+  const ch = N / 8, bw = N / 4;
+  const tone = [];
+  for (let i = 0; i < 64; i++) tone.push(r());
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const row = Math.floor(y / ch);
+    const xs = (x + (row % 2) * bw / 2) % N;
+    const col = Math.floor(xs / bw);
+    const ey = Math.min(y % ch, ch - 1 - (y % ch)), ex = Math.min(xs % bw, bw - 1 - (xs % bw));
+    const edge = Math.min(ey, ex);
+    const n = vn(x / N, y / N) * 0.6 + vn((x * 3 % N) / N, (y * 3 % N) / N) * 0.3 + vn((x * 7 % N) / N, (y * 7 % N) / N) * 0.1;
+    const t = tone[(row * 4 + col) % 64];
+    const mortar = edge < 2.5;
+    const bevel = Math.min(edge / 6, 1);
+    const i = y * N + x;
+    H[i] = mortar ? -0.5 : bevel * 0.25 + n * 0.35 + t * 0.15;
+    A[i] = mortar ? 0.5 : (0.72 + t * 0.2) * (0.82 + n * 0.3);
+    R[i] = mortar ? 1.0 : 0.72 + n * 0.28;
+  }
+  const alb = new Uint8Array(N * N * 4), nrm = new Uint8Array(N * N * 4), rou = new Uint8Array(N * N * 4);
+  const hh = (x, y) => H[((y + N) % N) * N + ((x + N) % N)];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x, o = i * 4;
+    const dx = (hh(x + 1, y) - hh(x - 1, y)) * 2.2, dy = (hh(x, y + 1) - hh(x, y - 1)) * 2.2;
+    const l = Math.hypot(dx, dy, 1);
+    nrm[o] = (-dx / l * 0.5 + 0.5) * 255; nrm[o + 1] = (dy / l * 0.5 + 0.5) * 255; nrm[o + 2] = (1 / l * 0.5 + 0.5) * 255; nrm[o + 3] = 255;
+    const a = Math.min(A[i], 1) * 255;
+    alb[o] = a; alb[o + 1] = a * 0.97; alb[o + 2] = a * 0.93; alb[o + 3] = 255;
+    rou[o] = 0; rou[o + 1] = Math.min(R[i], 1) * 255; rou[o + 2] = 0; rou[o + 3] = 255;
+  }
+  const mk = (d, srgb) => {
+    const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true; t.anisotropy = 4;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    t.needsUpdate = true;
+    return t;
+  };
+  return { map: mk(alb, true), normalMap: mk(nrm, false), roughnessMap: mk(rou, false) };
+}
+
+// Box-projected world-space UVs (non-indexed geometry), `scale` meters per texture tile.
+function worldUV(g, scale) {
+  const pos = g.attributes.position, nor = g.attributes.normal;
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const nx = Math.abs(nor.getX(i)), ny = Math.abs(nor.getY(i)), nz = Math.abs(nor.getZ(i));
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    let u, v;
+    if (ny >= nx && ny >= nz) { u = x; v = z; } else if (nx >= nz) { u = z; v = y; } else { u = x; v = y; }
+    uv[i * 2] = u / scale; uv[i * 2 + 1] = v / scale;
+  }
+  g.deleteAttribute('uv');
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
+
 function makeWaterNormals(N = 256) {
   const waves = [];
   const r = rng(7);
@@ -202,9 +279,31 @@ function buildBridge(scene) {
     boxMM(xa, 0, z0 - DECK_HALF, xb, h, z0 + DECK_HALF, 0, [], colliders);
   }
 
-  const bodyGeo = mergeGeometries(parts.map((g) => { g.deleteAttribute('uv'); return g; }), false);
-  // ExtrudeGeometry may carry uv; ensure all stripped
-  const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.0 });
+  // deck lamp poles (merged) + glowing heads (instanced)
+  const lampXs = [];
+  for (let x = ANCHOR_W + 20; x <= ANCHOR_E - 20; x += 20) {
+    if (TOWER_X.some((tx) => Math.abs(x - tx) < T + 6)) continue;
+    lampXs.push(x);
+  }
+  const lampMats = [];
+  for (const x of lampXs) for (const s of [-1, 1]) {
+    const zz = z0 + s * (DECK_HALF - 0.6);
+    boxMM(x - 0.15, DECK_Y, zz - 0.15, x + 0.15, DECK_Y + 6.5, zz + 0.15, 0x2a2a2e, parts, colliders, false);
+    boxMM(x - 0.15, DECK_Y + 6.3, zz - 0.8 * s, x + 0.15, DECK_Y + 6.5, zz, 0x2a2a2e, parts, colliders, false);
+    lampMats.push(new THREE.Matrix4().makeTranslation(x, DECK_Y + 6.2, zz - 0.8 * s));
+  }
+  const lampHead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.45, 8, 6),
+    new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffc27a, emissiveIntensity: 6 }), lampMats.length);
+  lampMats.forEach((mm, i) => lampHead.setMatrixAt(i, mm));
+  lampHead.frustumCulled = false;
+  scene.add(lampHead);
+
+  const bodyGeo = mergeGeometries(parts.map((g) => worldUV(g, 24)), false);
+  const stone = makeStoneTextures();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, map: stone.map, normalMap: stone.normalMap, roughnessMap: stone.roughnessMap,
+    normalScale: new THREE.Vector2(1.2, 1.2), roughness: 1.0, metalness: 0.0,
+  });
   const body = new THREE.Mesh(bodyGeo, bodyMat);
   body.castShadow = true; body.receiveShadow = true;
   scene.add(body);
@@ -223,7 +322,7 @@ function buildBridge(scene) {
     }
   }
   const cables = new THREE.Mesh(mergeGeometries(tubes),
-    new THREE.MeshStandardMaterial({ color: 0x3a3a3e, roughness: 0.6, metalness: 0.6 }));
+    new THREE.MeshStandardMaterial({ color: 0x7a4527, roughness: 0.62, metalness: 0.65 }));
   cables.castShadow = true;
   scene.add(cables);
 
@@ -241,7 +340,7 @@ function buildBridge(scene) {
     }
   }
   const sg = new THREE.CylinderGeometry(0.14, 0.14, 1, 4);
-  const susp = new THREE.InstancedMesh(sg, new THREE.MeshStandardMaterial({ color: 0x2c2c30, roughness: 0.6, metalness: 0.6 }), mats.length);
+  const susp = new THREE.InstancedMesh(sg, new THREE.MeshStandardMaterial({ color: 0x6a3d24, roughness: 0.65, metalness: 0.6 }), mats.length);
   mats.forEach((mm, i) => susp.setMatrixAt(i, mm));
   susp.instanceMatrix.needsUpdate = true;
   susp.frustumCulled = false;
@@ -295,7 +394,7 @@ function buildSkyline(scene) {
   const tex = makeWindowTextures();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true, map: tex.map, emissiveMap: tex.emissiveMap,
-    emissive: 0xffffff, emissiveIntensity: 0.6, roughness: 0.9,
+    emissive: 0xffffff, emissiveIntensity: 2.4, roughness: 0.9,
   });
   const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
   mesh.receiveShadow = false;
@@ -303,24 +402,52 @@ function buildSkyline(scene) {
 }
 
 // ---------- main ----------
+function patchFogChunks(sunDir) {
+  // Aerial perspective: fog warms toward the sun, cools away from it, and pools near the ground.
+  const sd = `vec3(${sunDir.x.toFixed(4)}, ${sunDir.y.toFixed(4)}, ${sunDir.z.toFixed(4)})`;
+  THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
+	varying float vFogDepth;
+	varying vec3 vFogDir;
+#endif`;
+  THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
+	vFogDepth = - mvPosition.z;
+	vFogDir = transpose( mat3( viewMatrix ) ) * mvPosition.xyz;
+#endif`;
+  THREE.ShaderChunk.fog_pars_fragment = `#ifdef USE_FOG
+	uniform vec3 fogColor;
+	varying float vFogDepth;
+	varying vec3 vFogDir;
+	uniform float fogDensity;
+#endif`;
+  THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
+	float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+	float fogDist = length( vFogDir );
+	vec3 fogDirN = vFogDir / max( fogDist, 0.001 );
+	float fogSun = pow( max( dot( fogDirN, ${sd} ), 0.0 ), 5.0 );
+	float fogWy = cameraPosition.y + vFogDir.y;
+	float fogPool = exp( - max( fogWy, 0.0 ) / 70.0 ) * ( 1.0 - exp( - fogDist / 500.0 ) );
+	fogFactor = clamp( fogFactor + ( 1.0 - fogFactor ) * 0.3 * fogPool, 0.0, 1.0 );
+	vec3 fogCol = mix( fogColor, vec3( 1.0, 0.56, 0.27 ), fogSun * 0.8 );
+	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
+#endif`;
+}
+
 export function createEnvironment(scene, renderer) {
-  renderer.toneMappingExposure = 0.55;
+  renderer.toneMappingExposure = 0.5;
 
-  // Fog
-  const fogColor = new THREE.Color(0xd8b99a);
-  scene.fog = new THREE.FogExp2(fogColor, 0.0006);
-
-  // Sun direction: low, over Manhattan (west, -x)
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 13), THREE.MathUtils.degToRad(-80));
+  // Low golden-hour sun over Manhattan (west, -x), ~5 degrees above the horizon
+  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 5.5), THREE.MathUtils.degToRad(-78));
+  patchFogChunks(sunDir);
+  scene.fog = new THREE.FogExp2(new THREE.Color(0xb9a2ac), 0.00065);
 
   // Sky
   const sky = new Sky();
   sky.scale.setScalar(2500);
   const su = sky.material.uniforms;
-  su.turbidity.value = 7;
-  su.rayleigh.value = 1.6;
+  su.turbidity.value = 8;
+  su.rayleigh.value = 2.6;
   su.mieCoefficient.value = 0.006;
-  su.mieDirectionalG.value = 0.85;
+  su.mieDirectionalG.value = 0.9;
   su.sunPosition.value.copy(sunDir);
 
   // PMREM environment from sky (reflections / ambient)
@@ -329,69 +456,141 @@ export function createEnvironment(scene, renderer) {
   envScene.add(sky);
   const envRT = pmrem.fromScene(envScene, 0, 1, 3000);
   scene.environment = envRT.texture;
-  scene.environmentIntensity = 0.5;
+  scene.environmentIntensity = 0.65;
   pmrem.dispose();
   envScene.remove(sky);
   scene.add(sky);
 
-  // Lights
-  const sun = new THREE.DirectionalLight(0xffd0a0, 3.2);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  const sc = sun.shadow.camera;
-  sc.left = -120; sc.right = 120; sc.top = 120; sc.bottom = -120; sc.near = 10; sc.far = 700;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.4;
-  scene.add(sun, sun.target);
-  const hemi = new THREE.HemisphereLight(0xaec6ee, 0x8a6a50, 0.9);
+  const SUN_COLOR = 0xffa766;
+  const SUN_INT = 3.2;
+  const hemi = new THREE.HemisphereLight(0x8a9fd6, 0x7a523c, 0.5);
   scene.add(hemi);
 
-  // Water
+  // Cascaded shadows (fallback: single following sun light)
+  let csm = null;
+  let sun = null;
+  const mkSun = () => {
+    sun = new THREE.DirectionalLight(SUN_COLOR, SUN_INT);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    const sc = sun.shadow.camera;
+    sc.left = -120; sc.right = 120; sc.top = 120; sc.bottom = -120; sc.near = 10; sc.far = 700;
+    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.4;
+    scene.add(sun, sun.target);
+  };
+  let csmReady = false;
+  const initCSM = () => {
+    csmReady = true;
+    const cam = envRuntime.camera ?? window.__game?.camera;
+    if (!cam) { mkSun(); return; }
+    try {
+      csm = new CSM({
+        camera: cam, parent: scene, cascades: 3, maxFar: 650, mode: 'practical',
+        shadowMapSize: 2048, shadowBias: -0.0003, lightDirection: sunDir.clone().negate(),
+        lightIntensity: SUN_INT, lightNear: 1, lightFar: 1800, lightMargin: 250,
+      });
+      for (const l of csm.lights) { l.color.setHex(SUN_COLOR); l.shadow.normalBias = 0.35; }
+    } catch (e) {
+      console.warn('[env] CSM unavailable, using single shadow map', e);
+      csm = null; mkSun();
+    }
+  };
+
+  // Water: stylised-realistic, reduced-res mirror that skips tiny objects, glitter, dark near seawall
   const waterW = 2600;
   const water = new Water(new THREE.PlaneGeometry(waterW, 4000), {
-    textureWidth: 512, textureHeight: 512,
+    textureWidth: 384, textureHeight: 384,
     waterNormals: makeWaterNormals(),
     sunDirection: sunDir.clone(),
-    sunColor: 0xffd9a8,
-    waterColor: 0x16384a,
-    distortionScale: 3.0,
+    sunColor: 0xffb070,
+    waterColor: 0x0f2a3a,
+    distortionScale: 2.4,
     fog: true,
     alpha: 1.0,
   });
+  let fs = water.material.fragmentShader;
+  fs = fs.replace('sunLight( surfaceNormal, eyeDirection, 100.0, 2.0, 0.5,', 'sunLight( surfaceNormal, eyeDirection, 260.0, 7.0, 0.5,');
+  fs = fs.replace('gl_FragColor = vec4( outgoingLight, alpha );',
+    `float wallK = smoothstep( 0.0, 60.0, ${waterfrontX.toFixed(1)} - worldPosition.x );
+					outgoingLight *= mix( 0.35, 1.0, wallK );
+					gl_FragColor = vec4( outgoingLight, alpha );`);
+  water.material.fragmentShader = fs;
+  water.material.needsUpdate = true;
   water.rotation.x = -Math.PI / 2;
   water.position.set(waterfrontX - waterW / 2, waterLevel, 0);
+  {
+    const orig = water.onBeforeRender;
+    water.onBeforeRender = function (rend, sc, cam) {
+      const r = rend.render;
+      rend.render = function (s, c) { rend.render = r; c.layers.mask = 1; return r.call(rend, s, c); };
+      try { orig.call(this, rend, sc, cam); } finally { rend.render = r; }
+    };
+  }
   scene.add(water);
 
   // Seawall
-  const wallH = -waterLevel + 1.5;
-  const wall = new THREE.Mesh(
-    new THREE.BoxGeometry(1.5, wallH + 1, WORLD.land.maxZ - WORLD.land.minZ),
-    new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.95 }));
-  wall.position.set(waterfrontX - 0.75, waterLevel - 1 + (wallH + 1) / 2 - 0.0, (WORLD.land.maxZ + WORLD.land.minZ) / 2);
-  // top at y = waterLevel - 1 + wallH + 1 = 0.5 - ... keep top at 0
-  wall.scale.y = (-(waterLevel - 1)) / (wallH + 1);
-  wall.position.y = (waterLevel - 1) / 2;
+  const wallGeo = new THREE.BoxGeometry(1.5, -(waterLevel - 1), WORLD.land.maxZ - WORLD.land.minZ);
+  const stoneW = makeStoneTextures();
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x8a8279, map: stoneW.map, normalMap: stoneW.normalMap, roughnessMap: stoneW.roughnessMap, roughness: 1 });
+  [stoneW.map, stoneW.normalMap, stoneW.roughnessMap].forEach((t) => t.repeat.set(100, 0.25));
+  const wall = new THREE.Mesh(wallGeo, wallMat);
+  wall.position.set(waterfrontX - 0.75, (waterLevel - 1) / 2, (WORLD.land.maxZ + WORLD.land.minZ) / 2);
   wall.receiveShadow = true;
   scene.add(wall);
 
   const colliders = buildBridge(scene);
   buildSkyline(scene);
 
+  // Lazy material setup for CSM + reflection-layer assignment (city is created after us)
+  const seen = new WeakSet();
+  const bs = new THREE.Sphere();
+  const sweep = () => {
+    scene.traverse((o) => {
+      if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && o !== water && o !== sky && o.layers.mask === 1) {
+        o.geometry.boundingSphere ?? o.geometry.computeBoundingSphere();
+        bs.copy(o.geometry.boundingSphere);
+        const sc = o.matrixWorld.getMaxScaleOnAxis();
+        if (bs.radius * sc < 2.5) o.layers.set(1);
+      }
+      const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+      for (const m of mats) {
+        if (seen.has(m)) continue;
+        seen.add(m);
+        if (csm && (m.isMeshStandardMaterial || m.isMeshPhongMaterial || m.isMeshLambertMaterial)) {
+          csm.setupMaterial(m);
+          if (frame > 1) m.needsUpdate = true;
+        }
+      }
+    });
+  };
+
+  let frame = 0;
   let focus = null;
   const tgt = new THREE.Vector3();
   const snap = 240 / 2048;
+  envRuntime.preRender = () => {
+    if (csm) csm.update();
+  };
+  envRuntime.onResize = () => { if (csm) csm.updateFrustums(); };
+
   return {
     colliders,
+    setupMaterial(m) { if (csm) { seen.add(m); csm.setupMaterial(m); m.needsUpdate = true; } },
     update(dt) {
+      if (!csmReady) { initCSM(); }
+      if (frame === 0 || frame === 2 || frame % 60 === 0) { scene.updateMatrixWorld(); sweep(); }
+      frame++;
       water.material.uniforms.time.value += dt * 0.6;
       if (focus) {
         focus.getWorldPosition(tgt);
-        tgt.x = Math.round(tgt.x / snap) * snap;
-        tgt.z = Math.round(tgt.z / snap) * snap;
-        sun.target.position.copy(tgt);
-        sun.position.copy(tgt).addScaledVector(sunDir, 300);
-        sun.target.updateMatrixWorld();
         sky.position.set(tgt.x, 0, tgt.z);
+        if (sun) {
+          tgt.x = Math.round(tgt.x / snap) * snap;
+          tgt.z = Math.round(tgt.z / snap) * snap;
+          sun.target.position.copy(tgt);
+          sun.position.copy(tgt).addScaledVector(sunDir, 300);
+          sun.target.updateMatrixWorld();
+        }
       }
     },
     setFocus(obj) { focus = obj; },

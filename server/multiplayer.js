@@ -1,0 +1,233 @@
+import { createWebSocketServer, READY_STATE } from './ws.js';
+
+export const DEFAULT_MAX_PLAYERS = 3;
+
+const SPAWN_OFFSETS = [
+  { x: 0, y: 0, z: 0 },
+  { x: 0, y: 0, z: -2.8 },
+  { x: 0, y: 0, z: 2.8 },
+];
+
+function sanitizeName(raw, fallback) {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw.replace(/[\r\n\t<>]/g, '').trim().slice(0, 16);
+  return cleaned || fallback;
+}
+
+function finite(n, fallback = 0) {
+  return typeof n === 'number' && Number.isFinite(n) ? n : fallback;
+}
+
+function sanitizeState(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const swinging = Boolean(raw.sw);
+  const state = {
+    x: finite(raw.x, -220),
+    y: finite(raw.y, 2),
+    z: finite(raw.z, 30),
+    vx: finite(raw.vx, 0),
+    vy: finite(raw.vy, 0),
+    vz: finite(raw.vz, 0),
+    f: finite(raw.f, 0),       // facing yaw
+    ti: finite(raw.ti, 0),     // body tilt
+    fl: finite(raw.fl, 0),     // flip angle
+    g: Boolean(raw.g),         // grounded
+    cl: Boolean(raw.cl),       // climbing
+    cv: finite(raw.cv, 0),     // climbVel
+    sp: Boolean(raw.sp),       // sprint
+    sw: swinging,              // swinging
+    zp: Boolean(raw.zp),       // zipping
+    tn: finite(raw.tn, 0),     // rope tension
+    wr: Boolean(raw.wr),       // rope wrapped
+    ac: finite(raw.ac, 0),     // attachCount
+  };
+  if (swinging) {
+    state.ax = finite(raw.ax, state.x);
+    state.ay = finite(raw.ay, state.y + 10);
+    state.az = finite(raw.az, state.z);
+    state.fx = finite(raw.fx, state.ax);
+    state.fy = finite(raw.fy, state.ay);
+    state.fz = finite(raw.fz, state.az);
+  }
+  return state;
+}
+
+function getSpawnOffset(slot) {
+  if (slot < SPAWN_OFFSETS.length) return SPAWN_OFFSETS[slot];
+  const ring = Math.ceil((slot - 2) / 2);
+  const sign = slot % 2 === 0 ? 1 : -1;
+  return { x: 0, y: 0, z: sign * (2.8 + ring * 2.5) };
+}
+
+export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet = false } = {}) {
+  const wss = createWebSocketServer({ heartbeatMs: 15000 });
+  const players = new Map(); // id -> { id, slot, name, ws, state, joinedAt }
+  let nextId = 1;
+
+  const log = (...args) => {
+    if (!quiet) console.log('[incendio-mp]', ...args);
+  };
+
+  function allocateSlot() {
+    const used = new Set();
+    for (const p of players.values()) used.add(p.slot);
+    for (let s = 0; s < maxPlayers; s++) {
+      if (!used.has(s)) return s;
+    }
+    return -1;
+  }
+
+  function broadcast(payload, excludeId = null) {
+    const raw = JSON.stringify(payload);
+    for (const p of players.values()) {
+      if (p.id === excludeId) continue;
+      if (p.ws.readyState === READY_STATE.OPEN) {
+        p.ws.send(raw);
+      }
+    }
+  }
+
+  function snapshotPlayer(p) {
+    return {
+      id: p.id,
+      slot: p.slot,
+      name: p.name,
+      state: p.state,
+    };
+  }
+
+  function getStatus() {
+    return {
+      online: players.size,
+      maxPlayers,
+      players: [...players.values()]
+        .sort((a, b) => a.slot - b.slot)
+        .map((p) => ({ id: p.id, slot: p.slot, name: p.name })),
+    };
+  }
+
+  wss.on('connection', (ws, req) => {
+    const slot = allocateSlot();
+    if (slot === -1) {
+      ws.send(JSON.stringify({
+        type: 'full',
+        maxPlayers,
+        count: players.size,
+        message: `Server is full (${players.size}/${maxPlayers} players).`,
+      }));
+      ws.close(4000, 'Room full');
+      log(`Rejected connection: room full (${players.size}/${maxPlayers})`);
+      return;
+    }
+
+    const id = `p${nextId++}`;
+    let requestedName = '';
+    try {
+      const url = new URL(req.url || '/ws', 'http://localhost');
+      requestedName = url.searchParams.get('name') || '';
+    } catch {}
+
+    const name = sanitizeName(requestedName, `Player ${slot + 1}`);
+    const spawnOffset = getSpawnOffset(slot);
+    const player = {
+      id,
+      slot,
+      name,
+      ws,
+      state: null,
+      joinedAt: Date.now(),
+    };
+
+    const existingPlayers = [...players.values()].map(snapshotPlayer);
+    players.set(id, player);
+
+    ws.send(JSON.stringify({
+      type: 'welcome',
+      id,
+      slot,
+      name,
+      maxPlayers,
+      spawnOffset,
+      serverTime: Date.now(),
+      players: existingPlayers,
+    }));
+
+    broadcast({ type: 'join', player: snapshotPlayer(player) }, id);
+    log(`${name} (${id}, slot ${slot + 1}) joined — ${players.size}/${maxPlayers} online`);
+
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+      let msg;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+
+      switch (msg.type) {
+        case 'state': {
+          const clean = sanitizeState(msg.s);
+          if (!clean) return;
+          player.state = clean;
+          broadcast({ type: 'state', id, t: Date.now(), s: clean }, id);
+          break;
+        }
+        case 'name': {
+          const nextName = sanitizeName(msg.name, `Player ${player.slot + 1}`);
+          if (nextName !== player.name) {
+            player.name = nextName;
+            broadcast({ type: 'name', id, name: nextName });
+            log(`${id} renamed to ${nextName}`);
+          }
+          break;
+        }
+        case 'ping': {
+          ws.send(JSON.stringify({ type: 'pong', t: finite(msg.t, Date.now()) }));
+          break;
+        }
+        default:
+          break;
+      }
+    });
+
+    ws.on('close', () => {
+      if (!players.has(id)) return;
+      players.delete(id);
+      broadcast({ type: 'leave', id });
+      log(`${player.name} (${id}) left — ${players.size}/${maxPlayers} online`);
+    });
+  });
+
+  function attach(httpServer, { path = '/ws' } = {}) {
+    const onUpgrade = (req, socket, head) => {
+      let pathname = '';
+      try {
+        pathname = new URL(req.url || '/', 'http://localhost').pathname;
+      } catch {
+        return;
+      }
+      if (pathname !== path) return;
+      wss.handleUpgrade(req, socket, head);
+    };
+
+    httpServer.on('upgrade', onUpgrade);
+
+    return {
+      room: { players, getStatus, maxPlayers },
+      close() {
+        httpServer.off('upgrade', onUpgrade);
+        wss.closeAll();
+      },
+    };
+  }
+
+  return {
+    wss,
+    players,
+    maxPlayers,
+    getStatus,
+    attach,
+    close: () => wss.closeAll(),
+  };
+}
