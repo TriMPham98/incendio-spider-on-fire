@@ -54,12 +54,12 @@ function saveCharacter(id) {
   try { localStorage.setItem(CHARACTER_KEY, id); } catch {}
 }
 
-export function createMultiplayer({ scene, camera, player, onStatusChange, onBoss } = {}) {
+export function createMultiplayer({ scene, camera, player, onStatusChange, onBoss, onPointMeme } = {}) {
   const remotes = new Map(); // id -> RemotePlayer
   let ws = null;
   let status = 'connecting'; // connecting | connected | full | offline
   let statusMessage = 'Connecting to local server...';
-  let maxPlayers = 3;
+  let maxPlayers = 4;
   let self = null; // { id, slot, name, palette, character }
   let desiredName = getSavedCallsign();
   // the character this player wants; the server may hand out another (first come, first served)
@@ -69,6 +69,8 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
   let pingMs = null;
   let sendAcc = 0;
   let pingAcc = 0;
+  let lastSentPointing = false;
+  let lastSentPointId = null;
   let reconnectDelay = 1500;
   let reconnectTimer = 0;
   let destroyed = false;
@@ -204,7 +206,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
       switch (msg.type) {
         case 'welcome': {
           clearRemotes();
-          maxPlayers = msg.maxPlayers || 3;
+          maxPlayers = msg.maxPlayers || 4;
           const palette = getPlayerPalette(msg.slot ?? 0);
           self = {
             id: msg.id,
@@ -280,6 +282,10 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           );
           break;
         }
+        case 'point-meme': {
+          onPointMeme?.(msg);
+          break;
+        }
         case 'pong': {
           if (typeof msg.t === 'number') {
             pingMs = Math.max(0, Math.round(performance.now() - msg.t));
@@ -288,7 +294,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           break;
         }
         case 'full': {
-          maxPlayers = msg.maxPlayers || 3;
+          maxPlayers = msg.maxPlayers || 4;
           status = 'full';
           statusMessage = msg.message || `Room full (${maxPlayers}/${maxPlayers})`;
           self = null;
@@ -358,15 +364,33 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     emitStatus();
   }
 
+  function resolvePointTarget(targetId) {
+    if (!targetId) return null;
+    if (self && targetId === self.id) return player.object.position;
+    const r = remotes.get(targetId);
+    return r && r.hasState ? r.position : null;
+  }
+
+  function sendStateNow() {
+    if (status !== 'connected' || !ws || ws.readyState !== WebSocket.OPEN) return;
+    sendAcc = 0;
+    sendJson({ type: 'state', s: player.getNetworkState() });
+  }
+
   function update(dt) {
     for (const r of remotes.values()) {
-      r.update(dt, camera);
+      r.update(dt, camera, resolvePointTarget);
     }
     if (status !== 'connected' || !ws || ws.readyState !== WebSocket.OPEN) return;
 
+    const curPointing = Boolean(player.pointing);
+    const curPointId = player.pointTargetId ?? null;
+    const pointChanged = curPointing !== lastSentPointing || curPointId !== lastSentPointId;
     sendAcc += dt;
-    if (sendAcc >= SEND_INTERVAL) {
-      sendAcc %= SEND_INTERVAL;
+    if (pointChanged || sendAcc >= SEND_INTERVAL) {
+      sendAcc = pointChanged ? 0 : sendAcc % SEND_INTERVAL;
+      lastSentPointing = curPointing;
+      lastSentPointId = curPointId;
       sendJson({ type: 'state', s: player.getNetworkState() });
     }
 
@@ -396,7 +420,9 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     reconnect: connect,
     destroy,
     send: sendJson,
+    sendStateNow,
     setOnBoss(fn) { onBoss = fn; },
+    setOnPointMeme(fn) { onPointMeme = fn; },
     get online() { return status === 'connected' && !!self; },
     remotes,
     get status() { return status; },

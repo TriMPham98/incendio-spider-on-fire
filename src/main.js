@@ -253,13 +253,14 @@ player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged
 
 player.setCombatHudHandler((state) => combatHud.render(state));
 
-// Quick suit switching with 1 / 2 / 3 (Miles / Gwen / Noir) when playing
+// Quick suit switching with 1 / 2 / 3 / 4 (Miles / Gwen / Noir / Peter) when playing
 window.addEventListener('keydown', (e) => {
   if (!started || menuScreen?.isOpen) return;
   if (e.target?.matches?.('input, textarea')) return;
   if (e.code === 'Digit1') multiplayer?.pickCharacter('miles');
   else if (e.code === 'Digit2') multiplayer?.pickCharacter('gwen');
   else if (e.code === 'Digit3') multiplayer?.pickCharacter('noir');
+  else if (e.code === 'Digit4') multiplayer?.pickCharacter('peter');
 });
 
 const pointMeme = createPointMeme({
@@ -288,6 +289,7 @@ renderer.setAnimationLoop(() => {
   timer.update(); const dt = Math.min(timer.getDelta(), 0.05);
   environment.update(dt);
   city.update(dt);
+  pointMeme.update(dt);
   if (started) player.update(dt);
   _audioRight.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
   _audioState.grounded = player.grounded;
@@ -296,7 +298,6 @@ renderer.setAnimationLoop(() => {
   multiplayer.update(dt);
   playerTracker.update(dt);
   boss.update(dt, started);
-  pointMeme.update(dt);
   pipeline.render(dt);
 });
 

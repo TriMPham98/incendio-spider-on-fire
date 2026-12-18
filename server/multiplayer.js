@@ -2,15 +2,21 @@ import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 import { createBossAuthority } from '../src/boss/bossLogic.js';
 
-export const DEFAULT_MAX_PLAYERS = 3;
+export const DEFAULT_MAX_PLAYERS = 4;
 const BOSS_TICK_MS = 50;     // 20 Hz simulation
 const BOSS_SEND_EVERY = 2;   // 10 Hz snapshots
 const BOSS_HITS_PER_SEC = 8; // per player, generous for the 0.3 s blast cooldown
+const POINT_RANGE = 30;      // m: max distance between two heroes for the point meme
+const POINT_AT_RADIUS = 4.5; // m: generous chest radius so moving players still match
+const POINT_CHEST = 1.35;    // m above the feet
+const POINT_GRACE_MS = 450;  // ms: tolerate network transit when one player's pose just ended
+const POINT_MEME_LINES = 4;  // matches MEME_LINES.length in src/ui/pointMeme.js
 
 const SPAWN_OFFSETS = [
   { x: 0, y: 0, z: 0 },
   { x: -2.6, y: 0, z: 1.8 },
   { x: 2.6, y: 0, z: 1.8 },
+  { x: 0, y: 0, z: 3.4 },
 ];
 
 function sanitizeName(raw, fallback) {
@@ -46,11 +52,14 @@ function sanitizeState(raw) {
     wr: Boolean(raw.wr),       // rope wrapped
     ac: finite(raw.ac, 0),     // attachCount
   };
-  if (raw.pt) {                // pointing (easter egg) at px/py/pz
+  if (raw.pt) {                // pointing (easter egg) at px/py/pz (and optional target id pi)
     state.pt = true;
     state.px = finite(raw.px, state.x);
     state.py = finite(raw.py, state.y + 1.3);
     state.pz = finite(raw.pz, state.z);
+    if (typeof raw.pi === 'string' && raw.pi.length > 0 && raw.pi.length <= 16) {
+      state.pi = raw.pi;
+    }
   }
   if (swinging) {
     state.ax = finite(raw.ax, state.x);
@@ -88,7 +97,78 @@ function getSpawnOffset(slot) {
 export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet = false } = {}) {
   const wss = createWebSocketServer({ heartbeatMs: 15000 });
   const players = new Map(); // id -> { id, slot, name, ws, state, joinedAt }
+  const activeMemePairs = new Set(); // sorted "idA|idB" pairs currently mid-meme
   let nextId = 1;
+
+  const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+  function clearMemePairsFor(playerId) {
+    for (const key of activeMemePairs) {
+      const [a, b] = key.split('|');
+      if (a === playerId || b === playerId) activeMemePairs.delete(key);
+    }
+  }
+
+  function isPointingPose(s) {
+    return Boolean(s && s.pt && !s.sw && !s.cl && !s.at);
+  }
+
+  function activePointSnapshot(p, now) {
+    if (isPointingPose(p.state)) return p.state;
+    if (p.lastPoint && now - p.lastPoint.at <= POINT_GRACE_MS) return p.lastPoint.state;
+    return null;
+  }
+
+  function aimsAt(pointerState, targetId, targetState) {
+    if (pointerState.pi && pointerState.pi === targetId) return true;
+    const dx = pointerState.px - targetState.x;
+    const dy = pointerState.py - (targetState.y + POINT_CHEST);
+    const dz = pointerState.pz - targetState.z;
+    return Math.hypot(dx, dy, dz) <= POINT_AT_RADIUS;
+  }
+
+  function checkPointMeme(actor) {
+    const now = Date.now();
+    const s = actor.state;
+    if (isPointingPose(s)) {
+      actor.lastPoint = { at: now, state: s };
+    } else {
+      clearMemePairsFor(actor.id);
+      return;
+    }
+
+    for (const other of players.values()) {
+      if (other.id === actor.id || !other.state) continue;
+      const otherPt = activePointSnapshot(other, now);
+      if (!otherPt) {
+        activeMemePairs.delete(pairKey(actor.id, other.id));
+        continue;
+      }
+      const dist = Math.hypot(
+        other.state.x - s.x,
+        other.state.y - s.y,
+        other.state.z - s.z,
+      );
+      if (dist > POINT_RANGE) continue;
+      if (!aimsAt(s, other.id, other.state)) continue;
+      if (!aimsAt(otherPt, actor.id, s)) continue;
+
+      const key = pairKey(actor.id, other.id);
+      if (activeMemePairs.has(key)) continue;
+      activeMemePairs.add(key);
+
+      const lineIdx = Math.floor(Math.random() * POINT_MEME_LINES);
+      broadcast({
+        type: 'point-meme',
+        a: actor.id,
+        b: other.id,
+        aName: actor.name,
+        bName: other.name,
+        lineIdx,
+      });
+      log(`Point meme! ${actor.name} <-> ${other.name}`);
+    }
+  }
 
   // The Kingpin fight is simulated here so every player sees the same boss.
   const boss = createBossAuthority();
@@ -232,6 +312,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
           if (!clean) return;
           player.state = clean;
           broadcast({ type: 'state', id, t: Date.now(), s: clean }, id);
+          checkPointMeme(player);
           break;
         }
         case 'name': {
@@ -296,6 +377,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     ws.on('close', () => {
       if (!players.has(id)) return;
       players.delete(id);
+      clearMemePairsFor(id);
       if (players.size === 0) boss.reset(); // an empty room starts the next fight fresh
       broadcast({ type: 'leave', id });
       log(`${player.name} (${id}) left — ${players.size}/${maxPlayers} online`);

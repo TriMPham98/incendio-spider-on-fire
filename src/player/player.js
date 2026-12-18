@@ -100,12 +100,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const lead = new THREE.Vector3();
   let speedSmooth = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
+  let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
   let seenAttach = 0, seenFlip = 0, seenPerfect = 0;
   const baseFov = camera.fov;
 
   const keys = {};
   // easter-egg point pose: a world-space target to aim the arm at, or null
   const pointTarget = new THREE.Vector3();
+  let pointTargetId = null;
   let pointWanted = false;
   let pointing = false;
   let jumpQueued = false;
@@ -177,6 +179,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     get grounded() { return grounded; },
     get yaw() { return yaw; },
     get pitch() { return pitch; },
+    get facing() { return facing; },
     respawn,
     get climbing() { return climbing; },
     stopClimb() { climbing = false; },
@@ -191,7 +194,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     moveBody,
   };
 
-  const swing = createSwing(scene, domElement, camera, rig.gauntlets[1], grid, audio);
+  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted);
   abilities.register(swing);
 
   let combatHudCb = null;
@@ -293,6 +296,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       s.px = r2(pointTarget.x);
       s.py = r2(pointTarget.y);
       s.pz = r2(pointTarget.z);
+      if (pointTargetId) s.pi = pointTargetId;
     }
     if (swinging) {
       s.ax = r2(swing.anchor.x);
@@ -301,6 +305,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       s.fx = r2(swing.finalAnchor.x);
       s.fy = r2(swing.finalAnchor.y);
       s.fz = r2(swing.finalAnchor.z);
+      s.sh = swing.hand;
+      s.th = swing.twoHanded ? 1 : 0;
+      s.pm = swing.pumping ? 1 : 0;
+      s.sk = r2(swing.skimIntensity);
+      s.sv = swing.variant;
     }
     if (combat.active) {
       s.at = combat.activeId;
@@ -575,9 +584,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (impact > 7) { audio.thump(impact / 35); shake = Math.max(shake, Math.min(0.12, impact * 0.004)); }
 
     // events from the tether ability
-    if (swing.attachCount !== seenAttach) { seenAttach = swing.attachCount; fovKick = 7; shake = Math.max(shake, 0.12); }
+    if (swing.attachCount !== seenAttach) {
+      seenAttach = swing.attachCount;
+      shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.10);
+      fovKick = Math.max(fovKick, 6 + (swing.catchImpact || 0) * 3.5);
+    }
     if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; jumpCtrl.triggerSwingFlip(); }
-    if (swing.perfectCount !== seenPerfect) { seenPerfect = swing.perfectCount; fovKick = Math.max(fovKick, 9); shake = Math.max(shake, 0.08); }
+    if (swing.perfectCount !== seenPerfect) {
+      seenPerfect = swing.perfectCount;
+      fovKick = Math.max(fovKick, 9);
+      shake = Math.max(shake, 0.08);
+      attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
+    }
 
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
@@ -631,6 +649,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vy: vel.y, grounded, climbing,
       climbVel: climbing ? vel.y : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
+      swingHand: swing.hand,
+      twoHanded: swing.twoHanded,
+      swingAge: swing.age,
+      catchImpact: swing.catchImpact,
+      pumping: swing.pumping,
+      steer: swing.steerInput,
+      skim: swing.skimIntensity,
+      swingVariant: swing.variant,
       point: pointing ? pointTarget : null,
       attack: atkState,
       jump: jumpState,
@@ -751,18 +777,34 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const lz = THREE.MathUtils.clamp(vel.z * la, -5, 5);
     lead.x += (lx - lead.x) * kl; lead.y += (ly - lead.y) * kl; lead.z += (lz - lead.z) * kl;
 
+    const isArcSwing = swing.active && !swing.zipping;
+    let wantSwingPull = 0;
+    let wantSwingDrop = 0;
+    let wantSwingSide = 0;
+    if (isArcSwing) {
+      const nadir = Math.max(0, 1 - Math.abs(vel.y) / 18);
+      wantSwingPull = 1.35 * tens * sf * (0.4 + 0.6 * nadir);
+      wantSwingDrop = -0.38 * tens * sf * nadir;
+      wantSwingSide = swing.hand === 1 ? 0.22 : -0.22;
+    }
+    const kSwingCam = 1 - Math.exp(-dt * 6);
+    swingCamPull += (wantSwingPull - swingCamPull) * kSwingCam;
+    swingCamDrop += (wantSwingDrop - swingCamDrop) * kSwingCam;
+    swingCamSide += (wantSwingSide - swingCamSide) * kSwingCam;
+
     const cp = Math.cos(pitch);
     _dir.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); // target -> camera
 
     // shoulder offset, pulled in when a wall is beside the hero
     _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    let wantShoulder = CAM_SHOULDER;
-    const sideHit = grid.raycast(camTarget, _camRight, CAM_SHOULDER + 0.4);
+    let wantShoulder = CAM_SHOULDER + swingCamSide;
+    const sideHit = grid.raycast(camTarget, _camRight, Math.max(CAM_SHOULDER, wantShoulder) + 0.4);
     if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
     shoulder = wantShoulder < shoulder ? wantShoulder : shoulder + (wantShoulder - shoulder) * (1 - Math.exp(-dt * 4));
     camPivot.copy(camTarget).addScaledVector(_camRight, shoulder);
+    camPivot.y += swingCamDrop;
 
-    const camMax = CAM_DIST + sf * 4;
+    const camMax = CAM_DIST + sf * 4 + swingCamPull;
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
@@ -788,7 +830,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     dh = Math.atan2(Math.sin(dh), Math.cos(dh));
     prevHeading = heading;
     const turnRate = dt > 0 && Math.hypot(vel.x, vel.z) > 4 ? dh / dt : 0;
-    const rollT = THREE.MathUtils.clamp(-turnRate * 0.05, -0.1, 0.1) * Math.min(1, sf * 1.5);
+    const carveRoll = isArcSwing ? -(swing.steerInput || 0) * 0.045 * Math.min(1, sf * 1.4) : 0;
+    const rollT = THREE.MathUtils.clamp(-turnRate * 0.05, -0.1, 0.1) * Math.min(1, sf * 1.5) + carveRoll;
     roll += (rollT - roll) * (1 - Math.exp(-dt * 5));
     camera.rotateZ(roll);
 
@@ -827,11 +870,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     isMuted: () => audio.isMuted(),
     setCharacter: (id) => skin.set(id),
     /** Point at a world position (easter egg), or stop with null. */
-    setPoint(target) {
+    setPoint(target, targetId = null) {
       pointWanted = Boolean(target);
+      pointTargetId = target && targetId ? String(targetId) : null;
       if (target) pointTarget.copy(target);
     },
     get pointing() { return pointing; },
+    get pointTargetId() { return pointing ? pointTargetId : null; },
     /** Shove the hero (boss hits): knocks them off walls and into the air. */
     knock(vx, vy, vz) {
       vel.x += vx; vel.y += vy; vel.z += vz;

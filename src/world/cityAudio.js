@@ -1,38 +1,10 @@
-// Spatialized procedural + voice-sampled New York City / Times Square soundscape.
+// Spatialized procedural New York City / Times Square background soundscape.
 // Layers:
-//  - Continuous bustling city bed (traffic hum, Times Square crowd wallah, steam vents, passing cabs)
+//  - Continuous bustling city bed (traffic hum, Times Square crowd murmur, steam vents, passing cabs)
 //  - Procedural NYC street SFX (dual-tone taxi horns, brake screeches, two-finger taxi whistles,
 //    distant NYPD/FDNY sirens, subway rumbles, delivery bike bells, truck air-brakes, crosswalk chirps)
-//  - Iconic NYC street voice callouts ("Hey! I'm walkin' here!", "TAXI!", street vendors & drivers)
 //  - Altitude-reactive canyon acoustics (crisp & bustling at street level, atmospheric wash high up)
-//  - Interactive near-miss yellow cab honks & street reactions when landing or swinging low
-
-const BASE = import.meta.env?.BASE_URL ?? '/';
-
-const VOICE_CLIPS = {
-  walking: [
-    `${BASE}audio/nyc/walking1.mp3`,
-    `${BASE}audio/nyc/walking2.mp3`,
-    `${BASE}audio/nyc/walking3.mp3`,
-  ],
-  taxi: [
-    `${BASE}audio/nyc/taxi1.mp3`,
-    `${BASE}audio/nyc/taxi2.mp3`,
-    `${BASE}audio/nyc/taxi3.mp3`,
-  ],
-  traffic: [
-    `${BASE}audio/nyc/moveit.mp3`,
-    `${BASE}audio/nyc/cab_hurry.mp3`,
-    `${BASE}audio/nyc/watchit.mp3`,
-  ],
-  street: [
-    `${BASE}audio/nyc/hotdogs.mp3`,
-    `${BASE}audio/nyc/fuhgedda.mp3`,
-  ],
-  aerial: [
-    `${BASE}audio/nyc/lookup.mp3`,
-  ],
-};
+//  - Interactive near-miss yellow cab honks & street SFX reactions when landing low
 
 // Authentic American dual-tone car/taxi horn interval pairs (Hz)
 const HORN_PAIRS = [
@@ -72,21 +44,14 @@ export function createCityAudio({ city } = {}) {
   let startedOnce = false;
   let elapsed = 0;
 
-  // Decoded voice AudioBuffers keyed by URL
-  const voiceBuffers = new Map();
-  let voicesLoading = false;
-  const lastPickedIndex = new Map();
-
   // Timers & cooldowns (seconds)
   let hornTimer = 1.4;
-  let voiceTimer = 3.2;
+  let sceneTimer = 4.5;
   let sirenTimer = 11.0;
   let subwayTimer = 9.0;
   let textureTimer = 4.5;
-  let lastVoiceAt = -10;
   let lastReactiveHonkAt = -10;
   let lastLandingReactAt = -10;
-  let lastAerialReactAt = -20;
 
   // Per-car cooldown map so the same cab doesn't spam horns every frame
   const carHonkCooldown = new WeakMap();
@@ -141,21 +106,6 @@ export function createCityAudio({ city } = {}) {
     }
     // Fallback gain node if StereoPanner is unavailable
     return ctx.createGain();
-  }
-
-  function loadVoices() {
-    if (voicesLoading || !ctx) return;
-    voicesLoading = true;
-    const urls = Object.values(VOICE_CLIPS).flat();
-    for (const url of urls) {
-      fetch(url)
-        .then((res) => (res.ok ? res.arrayBuffer() : null))
-        .then((ab) => (ab && ctx ? ctx.decodeAudioData(ab) : null))
-        .then((decoded) => {
-          if (decoded) voiceBuffers.set(url, decoded);
-        })
-        .catch(() => {});
-    }
   }
 
   function init() {
@@ -303,8 +253,6 @@ export function createCityAudio({ city } = {}) {
     passbyPan = createPanner(0);
     passSrc.connect(passbyFilter).connect(passbyGain).connect(passbyPan).connect(canyonFilter);
     passSrc.start(0, 1.1);
-
-    loadVoices();
   }
 
   const gesture = () => init();
@@ -617,75 +565,37 @@ export function createCityAudio({ city } = {}) {
     }
   }
 
-  // --------------------------------------------------------------- Voices
-  function pickVoiceUrl(category) {
-    const list = VOICE_CLIPS[category];
-    if (!list || !list.length) return null;
-    if (list.length === 1) return list[0];
-    const prev = lastPickedIndex.get(category) ?? -1;
-    let idx = Math.floor(Math.random() * list.length);
-    if (idx === prev) idx = (idx + 1) % list.length;
-    lastPickedIndex.set(category, idx);
-    return list[idx];
-  }
-
-  function playVoice(category, pan = 0, atten = 0.8, delaySec = 0) {
-    if (!ctx || ctx.state !== 'running') return false;
-    const url = pickVoiceUrl(category);
-    const buf = url ? voiceBuffers.get(url) : null;
-    if (!buf) return false;
-
-    const t = ctx.currentTime + Math.max(0.01, delaySec);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    // Slight natural pitch/rate variation so repeat encounters feel organic
-    src.playbackRate.value = rand(0.96, 1.05);
-
-    const g = ctx.createGain();
-    g.gain.value = 0.34 * clamp(atten, 0.18, 1.05);
-
-    const p = createPanner(pan);
-    src.connect(g).connect(p);
-    p.connect(canyonFilter);
-    p.connect(slapInput);
-    src.start(t);
-    lastVoiceAt = elapsed;
-    return true;
-  }
-
-  // Signature NYC mini-scenes combining SFX + voice shoutouts!
-  function playWalkingHereCombo(pan = rand(-0.8, 0.8), atten = 0.85) {
+  // --------------------------------------------------------- Street Scenes
+  function playNearMissScene(pan = rand(-0.8, 0.8), atten = 0.85) {
     if (!ctx || ctx.state !== 'running') return;
     if (Math.random() < 0.55) {
       playBrakeScreech(pan, atten * 0.85);
     } else {
       playTaxiHorn(pan, atten * 0.8, 'tap');
     }
-    playVoice('walking', pan, atten, 0.24);
-    // Occasional grumpy cabbie beep right back
+    // Occasional cabbie beep right back
     if (Math.random() < 0.45) {
       setTimeout(() => {
         if (!muted && ctx && ctx.state === 'running') {
           playTaxiHorn(clamp(pan * 0.85, -0.9, 0.9), atten * 0.65, 'double');
         }
-      }, 1350);
+      }, 950);
     }
   }
 
-  function playTaxiHailCombo(pan = rand(-0.85, 0.85), atten = 0.8) {
+  function playTaxiHailScene(pan = rand(-0.85, 0.85), atten = 0.8) {
     if (!ctx || ctx.state !== 'running') return;
     playTaxiWhistle(pan, atten * 0.85);
-    playVoice('taxi', pan, atten, 0.38);
     if (Math.random() < 0.55) {
       setTimeout(() => {
         if (!muted && ctx && ctx.state === 'running') {
           playTaxiHorn(clamp(-pan * 0.35, -0.85, 0.85), atten * 0.6, 'tap');
         }
-      }, 1150);
+      }, 950);
     }
   }
 
-  function playGridlockCombo(pan = rand(-0.8, 0.8), atten = 0.75) {
+  function playGridlockScene(pan = rand(-0.8, 0.8), atten = 0.75) {
     if (!ctx || ctx.state !== 'running') return;
     playTaxiHorn(pan, atten * 0.85, 'double');
     const otherPan = clamp(-pan * 0.7, -0.85, 0.85);
@@ -694,7 +604,6 @@ export function createCityAudio({ city } = {}) {
         playTaxiHorn(otherPan, atten * 0.7, 'long');
       }
     }, 340);
-    playVoice('traffic', pan, atten * 0.9, 0.65);
   }
 
   // --------------------------------------------------------- Spatial Update
@@ -791,9 +700,6 @@ export function createCityAudio({ city } = {}) {
             lastReactiveHonkAt = elapsed;
             const pan = computePan(dx, dz, rx, rz);
             playTaxiHorn(pan, 0.95, Math.random() < 0.55 ? 'double' : 'doppler');
-            if (elapsed - lastVoiceAt > 4.5 && Math.random() < 0.65) {
-              playVoice(Math.random() < 0.72 ? 'walking' : 'traffic', pan, 0.95, 0.25);
-            }
           }
         }
       }
@@ -804,32 +710,23 @@ export function createCityAudio({ city } = {}) {
       if (passbyPan.pan) passbyPan.pan.setTargetAtTime(computePan(closestDx, closestDz, rx, rz), t, 0.08);
     }
 
-    // 5. Hard landing & low-altitude flyby street reactions
+    // 5. Hard landing street SFX reactions
     if (startedGame && vel) {
       if (!grounded) {
         wasAirborne = true;
         if (-vel.y > peakFallSpeed) peakFallSpeed = -vel.y;
       } else if (wasAirborne) {
-        if (alt < 4.5 && peakFallSpeed > 11 && elapsed - lastLandingReactAt > 7.5 && elapsed - lastVoiceAt > 4.2) {
+        if (alt < 4.5 && peakFallSpeed > 11 && elapsed - lastLandingReactAt > 7.5) {
           lastLandingReactAt = elapsed;
           const pan = rand(-0.65, 0.65);
           if (Math.random() < 0.6) {
-            playWalkingHereCombo(pan, 0.9);
+            playNearMissScene(pan, 0.9);
           } else {
             playTaxiHorn(pan, 0.8, 'tap');
-            playVoice('aerial', -pan * 0.5, 0.85, 0.22);
           }
         }
         wasAirborne = false;
         peakFallSpeed = 0;
-      }
-
-      const speed = Math.hypot(vel.x, vel.y, vel.z);
-      if (!grounded && alt > 6 && alt < 24 && speed > 22 && plazaDist < 65) {
-        if (elapsed - lastAerialReactAt > 18 && elapsed - lastVoiceAt > 6.5 && Math.random() < dt * 0.35) {
-          lastAerialReactAt = elapsed;
-          playVoice('aerial', rand(-0.7, 0.7), 0.78 * streetFactor, 0.05);
-        }
       }
     }
 
@@ -855,21 +752,19 @@ export function createCityAudio({ city } = {}) {
       playTaxiHorn(pan, atten);
     }
 
-    voiceTimer -= dt;
-    if (voiceTimer <= 0) {
-      voiceTimer = startedGame ? rand(6.2, 11.5) : rand(8.5, 14.0);
-      if (elapsed - lastVoiceAt > 4.2 && alt < 52) {
+    sceneTimer -= dt;
+    if (sceneTimer <= 0) {
+      sceneTimer = startedGame ? rand(8.0, 14.5) : rand(10.0, 16.5);
+      if (alt < 52) {
         const pan = rand(-0.85, 0.85);
         const atten = rand(0.62, 0.95) * clamp(1 - alt / 58, 0.25, 1.0);
         const r = Math.random();
-        if (r < 0.36) {
-          playWalkingHereCombo(pan, atten);
-        } else if (r < 0.66) {
-          playTaxiHailCombo(pan, atten);
-        } else if (r < 0.84) {
-          playGridlockCombo(pan, atten);
+        if (r < 0.38) {
+          playNearMissScene(pan, atten);
+        } else if (r < 0.72) {
+          playTaxiHailScene(pan, atten);
         } else {
-          playVoice('street', pan, atten * 0.9, 0.05);
+          playGridlockScene(pan, atten);
         }
       }
     }
@@ -924,7 +819,7 @@ export function createCityAudio({ city } = {}) {
       startedOnce = true;
       // Welcome the player to Times Square with an immediate bustling NYC vibe!
       hornTimer = 0.9;
-      voiceTimer = 2.4;
+      sceneTimer = 3.0;
     }
   }
 
@@ -942,8 +837,9 @@ export function createCityAudio({ city } = {}) {
     isMuted: () => muted,
     // Expose triggers for debug/testing
     playTaxiHorn,
-    playWalkingHereCombo,
-    playTaxiHailCombo,
+    playNearMissScene,
+    playTaxiHailScene,
+    playGridlockScene,
     playSiren,
     playSubwayRumble,
   };

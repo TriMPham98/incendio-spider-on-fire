@@ -1,4 +1,4 @@
-// Distinct fiery accent palettes for up to 3 players (all keep the soot-black Incendio suit).
+// Distinct fiery accent palettes for up to 4 players (all keep the soot-black Incendio suit).
 export const PLAYER_PALETTES = [
   {
     label: 'Ember',
@@ -35,6 +35,18 @@ export const PLAYER_PALETTES = [
     ropeGlow: 0x1098ff,
     anchorGlow: 0x55d4ff,
     emberRgb: [0.22, 0.72, 1.0],
+  },
+  {
+    label: 'Volt',
+    css: '#ffd230',
+    seam: 0xffc820,
+    seamEmissive: 0xffaa00,
+    visor: 0xfff08a,
+    visorEmissive: 0xffd840,
+    ropeCore: [1.0, 0.94, 0.58],
+    ropeGlow: 0xffb810,
+    anchorGlow: 0xffe060,
+    emberRgb: [1.0, 0.82, 0.16],
   },
 ];
 

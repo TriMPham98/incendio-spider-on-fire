@@ -80,6 +80,25 @@ export const CHARACTER_STYLES = {
     particleAltRgb: [0.55, 0.52, 0.48],
     audioProfile: 'noir',
   },
+  peter: {
+    id: 'peter',
+    name: 'Peter',
+    accent: '#2e8bff',
+    accentCss: '#2e8bff',
+    secondaryCss: '#ff3b4e',
+    primaryHex: 0xff3044,    // Classic Spider-Man crimson
+    secondaryHex: 0x3b9eff,  // Classic Spider-Man cobalt blue
+    accentHex: 0xffffff,     // Crisp white web flash
+    webCoreHex: 0xffffff,
+    webGlowHex: 0x5ab2ff,
+    webDual: true,           // Iconic twin classic web-shooters
+    webElectric: false,
+    webSpiral: false,
+    webThick: 1.05,
+    particleRgb: [1.0, 0.22, 0.3],
+    particleAltRgb: [0.24, 0.62, 1.0],
+    audioProfile: 'peter',
+  },
   incendio: {
     id: 'incendio',
     name: 'Incendio',
@@ -403,6 +422,100 @@ export const ATTACKS = {
   },
 
   // =========================================================================
+  // PETER B. PARKER — Classic veteran Spider-Man: agile web-fu & dropkicks
+  // =========================================================================
+  peter_m1: {
+    id: 'peter_m1', char: 'peter', kind: 'melee', comboIndex: 0,
+    label: 'Spider-Snap Jab',
+    duration: 0.35, hitTime: 0.31, cancelAt: 0.55,
+    lunge: 9.8, lift: 0, range: 3.5, knockback: 9.5, knockUp: 2.8,
+    shake: 0.06, fovKick: 3.5, w: 35, z: 0.76,
+    slash: { type: 'arc', radius: 1.45, height: 1.28, tiltX: 0.12, tiltZ: -0.26, sweep: 1.65 },
+    keys: [
+      { t: 0.0, lArm: 0.5, lArmZ: -0.25, lFore: -1.45, rArm: -1.05, rArmZ: -0.25, rFore: -1.6, lLeg: 0.4, rLeg: -0.55, lKnee: 0.45, rKnee: 0.55, lean: 0.18, twist: -0.58, bob: -0.1 },
+      { t: 0.30, lArm: -1.65, lArmZ: 0.14, lFore: -0.06, rArm: 0.5, rArmZ: 0.38, rFore: -1.4, lLeg: -0.68, rLeg: 0.55, lKnee: 0.48, rKnee: 0.32, lean: 0.34, twist: 0.85, bob: -0.13 },
+      { t: 0.60, lArm: -1.45, lArmZ: 0.16, lFore: -0.22, rArm: 0.35, rArmZ: 0.25, rFore: -1.25, lLeg: -0.48, rLeg: 0.42, lKnee: 0.36, rKnee: 0.26, lean: 0.22, twist: 0.58, bob: -0.07 },
+      { t: 1.0, lean: 0.04, twist: 0, bob: 0 },
+    ],
+  },
+  peter_m2: {
+    id: 'peter_m2', char: 'peter', kind: 'melee', comboIndex: 1,
+    label: 'Acrobatic Mule Kick',
+    duration: 0.46, hitTime: 0.44, cancelAt: 0.66,
+    lunge: 11.5, lift: 2.8, range: 3.9, knockback: 13.5, knockUp: 5.0,
+    shake: 0.09, fovKick: 5.2, w: 32, z: 0.72,
+    slash: { type: 'arc', radius: 1.9, height: 1.25, tiltX: -0.14, tiltZ: 0.32, sweep: 2.4 },
+    keys: [
+      { t: 0.0, hipsY: 0, lArm: -1.0, rArm: -1.0, lArmZ: -0.5, rArmZ: 0.5, lFore: -0.9, rFore: -0.9, lLeg: -0.45, rLeg: 0.45, lKnee: 0.65, rKnee: 0.55, lean: 0.25, bob: -0.18 },
+      { t: 0.30, hipsY: Math.PI * 0.9, lArm: -2.1, rArm: -0.5, lArmZ: -0.95, rArmZ: 0.95, lFore: -0.35, rFore: -0.9, lLeg: -1.65, rLeg: 0.2, lLegZ: -0.85, lKnee: 0.15, rKnee: 0.35, lean: -0.22, torsoZ: -0.42, bob: 0.14 },
+      { t: 0.48, hipsY: Math.PI * 1.48, lArm: -1.6, rArm: 0.3, lArmZ: -1.15, rArmZ: 1.15, lFore: -0.25, rFore: -0.6, lLeg: -1.9, rLeg: 0.35, lLegZ: -1.05, lKnee: 0.05, rKnee: 0.2, lean: -0.28, torsoZ: -0.48, bob: 0.18 },
+      { t: 0.78, hipsY: TAU, lArm: -0.6, rArm: -0.6, lArmZ: -0.5, rArmZ: 0.5, lFore: -0.7, rFore: -0.7, lLeg: -0.4, rLeg: 0.3, lKnee: 0.5, rKnee: 0.4, lean: 0.15, torsoZ: -0.08, bob: -0.1 },
+      { t: 1.0, hipsY: TAU, lean: 0, torsoZ: 0, bob: 0 },
+    ],
+  },
+  peter_m3: {
+    id: 'peter_m3', char: 'peter', kind: 'melee', comboIndex: 2,
+    label: 'Web-Sling Uppercut',
+    duration: 0.56, hitTime: 0.38, cancelAt: 0.76,
+    lunge: 12.8, lift: 6.4, range: 4.3, knockback: 15.5, knockUp: 12.2,
+    shake: 0.14, fovKick: 7.5, w: 33, z: 0.72,
+    slash: { type: 'arc', radius: 1.95, height: 1.42, tiltX: Math.PI * 0.44, tiltZ: -0.2, sweep: 2.3, dual: true },
+    keys: [
+      { t: 0.0, lArm: 0.92, lArmZ: -0.28, lFore: -1.25, rArm: -0.85, rArmZ: 0.35, rFore: -1.35, lLeg: -0.88, rLeg: -0.55, lKnee: 1.4, rKnee: 1.2, lean: 0.55, twist: -0.7, bob: -0.34 },
+      { t: 0.36, lArm: -2.95, lArmZ: -0.16, lFore: -0.14, rArm: 0.65, rArmZ: 0.6, rFore: -0.95, lLeg: -1.1, rLeg: 0.42, lKnee: 1.32, rKnee: 0.22, lean: -0.28, twist: 0.82, bob: 0.24 },
+      { t: 0.68, lArm: -2.7, lArmZ: -0.26, lFore: -0.35, rArm: 0.42, rArmZ: 0.42, rFore: -0.65, lLeg: -0.52, rLeg: 0.22, lKnee: 0.72, rKnee: 0.32, lean: -0.1, twist: 0.45, bob: 0.1 },
+      { t: 1.0, lean: 0, twist: 0, bob: 0 },
+    ],
+  },
+  peter_air: {
+    id: 'peter_air', char: 'peter', kind: 'air', comboIndex: 0,
+    label: 'Spider-Drop Kick',
+    duration: 0.56, hitTime: 0.42, cancelAt: 0.78,
+    lunge: 15.5, lift: -15.5, range: 4.8, knockback: 16.5, knockUp: 7.5,
+    shake: 0.16, fovKick: 8, w: 30, z: 0.72,
+    slash: { type: 'ring', radius: 3.5, height: 0.45, dual: true },
+    keys: [
+      // Classic tuck into twin-boot flying dropkick dive
+      { t: 0.0, lArm: -2.1, rArm: -2.1, lArmZ: -0.55, rArmZ: 0.55, lFore: -1.2, rFore: -1.2, lLeg: -1.35, rLeg: -1.25, lKnee: 1.9, rKnee: 1.8, lean: 0.35, bodyPitch: -0.25 },
+      { t: 0.38, lArm: 0.45, rArm: 0.45, lArmZ: -1.15, rArmZ: 1.15, lFore: -0.35, rFore: -0.35, lLeg: -1.72, rLeg: -1.65, lLegZ: -0.12, rLegZ: 0.12, lKnee: 0.08, rKnee: 0.08, lean: -0.45, bodyPitch: -0.55 },
+      { t: 0.74, lArm: -1.2, rArm: -0.6, lArmZ: -0.45, rArmZ: 0.75, lFore: -0.3, rFore: -0.7, lLeg: -0.95, rLeg: 0.5, lKnee: 1.45, rKnee: 0.85, lean: 0.65, bob: -0.34, bodyPitch: 0.08 },
+      { t: 1.0, lean: 0.05, bob: 0, bodyPitch: 0 },
+    ],
+  },
+  peter_pull: {
+    id: 'peter_pull', char: 'peter', kind: 'pull', comboIndex: 0,
+    label: 'Classic Web-Yank',
+    duration: 0.64, hitTime: 0.41, pullPeak: 0.41, cancelAt: 0.73,
+    lunge: -3.4, lift: 0.8, range: 40, knockback: -23.5, knockUp: 7.0,
+    shake: 0.11, fovKick: 6.2, w: 32, z: 0.76,
+    aimHands: 'both',
+    slash: { type: 'arc', radius: 1.8, height: 1.25, tiltX: 0.12, tiltZ: 0.0, sweep: 2.1, dual: true },
+    keys: [
+      { t: 0.0, lArm: -1.58, rArm: -1.58, lArmZ: -0.22, rArmZ: 0.22, lFore: -0.08, rFore: -0.08, lLeg: -0.55, rLeg: 0.48, lKnee: 0.58, rKnee: 0.42, lean: 0.24, bob: -0.12 },
+      { t: 0.30, lArm: -1.62, rArm: -1.62, lArmZ: -0.16, rArmZ: 0.16, lFore: -0.04, rFore: -0.04, lLeg: -0.68, rLeg: 0.58, lKnee: 0.68, rKnee: 0.45, lean: 0.3, bob: -0.16 },
+      { t: 0.52, lArm: 0.72, rArm: 0.72, lArmZ: -0.85, rArmZ: 0.85, lFore: -1.5, rFore: -1.5, lLeg: -0.82, rLeg: 0.68, lKnee: 0.92, rKnee: 0.55, lean: -0.38, bob: -0.22 },
+      { t: 0.80, lArm: 0.35, rArm: 0.35, lArmZ: -0.5, rArmZ: 0.5, lFore: -1.05, rFore: -1.05, lLeg: -0.38, rLeg: 0.32, lKnee: 0.48, rKnee: 0.32, lean: -0.1, bob: -0.1 },
+      { t: 1.0, lean: 0, bob: 0 },
+    ],
+  },
+  peter_special: {
+    id: 'peter_special', char: 'peter', kind: 'special', comboIndex: 0,
+    label: 'Web Blossom',
+    duration: 0.84, hitTime: 0.42, cancelAt: 0.82, cooldown: 2.3,
+    lunge: 6, lift: 5.5, range: 7.6, knockback: 21, knockUp: 10.5,
+    shake: 0.2, fovKick: 11.5, w: 32, z: 0.7,
+    slash: { type: 'sphere', radius: 5.0, height: 1.25, dual: true },
+    keys: [
+      // Iconic crouched coil -> leaping 720° twin-arm Web Blossom barrage!
+      { t: 0.0, hipsY: 0, lArm: -1.1, rArm: -1.1, lArmZ: 0.5, rArmZ: -0.5, lFore: -1.65, rFore: -1.65, lLeg: -0.95, rLeg: -0.85, lKnee: 1.48, rKnee: 1.4, lean: 0.52, bob: -0.32 },
+      { t: 0.28, hipsY: Math.PI * 1.4, lArm: -1.55, rArm: -1.55, lArmZ: -1.42, rArmZ: 1.42, lFore: -0.06, rFore: -0.06, lLeg: -1.05, rLeg: -0.65, lLegZ: -0.35, rLegZ: 0.35, lKnee: 1.55, rKnee: 1.25, lean: 0.12, bob: 0.3 },
+      { t: 0.56, hipsY: TAU * 1.5, lArm: -1.58, rArm: -1.58, lArmZ: -1.48, rArmZ: 1.48, lFore: -0.05, rFore: -0.05, lLeg: -0.75, rLeg: -1.1, lLegZ: -0.4, rLegZ: 0.4, lKnee: 1.35, rKnee: 1.6, lean: -0.1, bob: 0.34 },
+      { t: 0.84, hipsY: TAU * 2.0, lArm: -1.05, rArm: -1.05, lArmZ: -0.95, rArmZ: 0.95, lFore: -0.35, rFore: -0.35, lLeg: -0.45, rLeg: 0.3, lKnee: 0.6, rKnee: 0.4, lean: 0.12, bob: -0.08 },
+      { t: 1.0, hipsY: TAU * 2.0, lean: 0, bob: 0 },
+    ],
+  },
+
+  // =========================================================================
   // INCENDIO (Fallback procedural hero) — Blazing ember gauntlet strikes
   // =========================================================================
   incendio_m1: {
@@ -512,6 +625,12 @@ export const CHARACTER_KITS = {
     air: 'noir_air',
     pull: 'noir_pull',
     special: 'noir_special',
+  },
+  peter: {
+    melee: ['peter_m1', 'peter_m2', 'peter_m3'],
+    air: 'peter_air',
+    pull: 'peter_pull',
+    special: 'peter_special',
   },
   incendio: {
     melee: ['incendio_m1', 'incendio_m2', 'incendio_m3'],

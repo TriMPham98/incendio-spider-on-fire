@@ -238,7 +238,7 @@ export function createAttackVfx(scene) {
     pulseAge = 0;
     pulseDur = duration;
     pulseMaxR = maxRadius;
-    pulseDual = st.id === 'gwen' || st.id === 'miles';
+    pulseDual = st.id === 'gwen' || st.id === 'miles' || st.id === 'peter';
     ringMatA.color.setHex(st.primaryHex);
     ringMatB.color.setHex(st.secondaryHex);
     burst(origin, charId, 28, 9, 3.5);

@@ -3,7 +3,7 @@
 export function createAudio() {
   let ctx = null;
   let windGain, windFilter, creakGain, creakOsc, creakFilter, master, noiseBuf;
-  let pendingFire = 0, pendingThump = 0;
+  let pendingFire = null;
   let muted = false;
 
   function makeNoise() {
@@ -53,7 +53,7 @@ export function createAudio() {
     creakOsc.connect(creakFilter).connect(creakGain).connect(master);
     creakOsc.start(); lfo.start();
 
-    if (pendingFire) { fire(); pendingFire = 0; }
+    if (pendingFire) { fire(pendingFire.profile, pendingFire.heavyCatch); pendingFire = null; }
   }
 
   const gesture = () => init();
@@ -76,18 +76,125 @@ export function createAudio() {
     src.start(t, Math.random(), dur + 0.05);
   }
 
-  function fire() {
-    if (!ctx) { pendingFire = 1; return; }
-    noiseShot(0.28, 500, 3200, 0.55, 1.6); // whoosh
+  function fire(profile = 'incendio', heavyCatch = 0) {
+    if (!ctx) { pendingFire = { profile, heavyCatch }; return; }
+    const pitch = profile === 'gwen' ? 1.25 : profile === 'noir' ? 0.78 : profile === 'miles' ? 1.08 : profile === 'peter' ? 1.14 : 1.0;
+    noiseShot(0.28, 500 * pitch, 3200 * pitch, 0.55, 1.6); // whoosh
     const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
     o.type = 'triangle';
-    o.frequency.setValueAtTime(420, t);
-    o.frequency.exponentialRampToValueAtTime(1500, t + 0.09);
+    o.frequency.setValueAtTime(420 * pitch, t);
+    o.frequency.exponentialRampToValueAtTime(1500 * pitch, t + 0.09);
     g.gain.setValueAtTime(0.0001, t);
     g.gain.exponentialRampToValueAtTime(0.12, t + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
     o.connect(g).connect(master);
     o.start(t); o.stop(t + 0.16);
+
+    if (heavyCatch > 0.25) {
+      const thumpGain = Math.min(1, heavyCatch) * 0.35;
+      const th = ctx.createOscillator(), tg = ctx.createGain();
+      th.type = 'sine';
+      th.frequency.setValueAtTime(115, t);
+      th.frequency.exponentialRampToValueAtTime(48, t + 0.14);
+      tg.gain.setValueAtTime(0.0001, t);
+      tg.gain.exponentialRampToValueAtTime(thumpGain, t + 0.012);
+      tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+      th.connect(tg).connect(master);
+      th.start(t); th.stop(t + 0.2);
+    }
+  }
+
+  function release(profile = 'incendio', quality = 0, speed = 0) {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    // Crisp web-detach snap
+    noiseShot(0.09, 1800, 600, 0.22, 1.4);
+    const pl = ctx.createOscillator(), pg = ctx.createGain();
+    pl.type = 'triangle';
+    pl.frequency.setValueAtTime(620, t);
+    pl.frequency.exponentialRampToValueAtTime(260, t + 0.06);
+    pg.gain.setValueAtTime(0.0001, t);
+    pg.gain.exponentialRampToValueAtTime(0.14, t + 0.008);
+    pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.075);
+    pl.connect(pg).connect(master);
+    pl.start(t); pl.stop(t + 0.09);
+
+    // Perfect Release triumph flourish
+    if (quality >= 0.72 && speed > 15) {
+      if (profile === 'miles') {
+        const ch = ctx.createOscillator(), cg = ctx.createGain();
+        ch.type = 'triangle';
+        ch.frequency.setValueAtTime(540, t);
+        ch.frequency.exponentialRampToValueAtTime(1620, t + 0.12);
+        cg.gain.setValueAtTime(0.0001, t);
+        cg.gain.exponentialRampToValueAtTime(0.13, t + 0.012);
+        cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+        ch.connect(cg).connect(master);
+        ch.start(t); ch.stop(t + 0.17);
+
+        const z = ctx.createOscillator(), zg = ctx.createGain();
+        z.type = 'sawtooth';
+        z.frequency.setValueAtTime(1550, t);
+        z.frequency.exponentialRampToValueAtTime(340, t + 0.11);
+        zg.gain.setValueAtTime(0.0001, t);
+        zg.gain.exponentialRampToValueAtTime(0.075, t + 0.01);
+        zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+        z.connect(zg).connect(master);
+        z.start(t); z.stop(t + 0.13);
+      } else if (profile === 'gwen') {
+        noiseShot(0.22, 1100, 3800, 0.24, 2.0);
+        for (const f of [880, 1320]) {
+          const ch = ctx.createOscillator(), cg = ctx.createGain();
+          ch.type = 'sine';
+          ch.frequency.setValueAtTime(f, t);
+          ch.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.18);
+          cg.gain.setValueAtTime(0.0001, t);
+          cg.gain.exponentialRampToValueAtTime(0.06, t + 0.015);
+          cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+          ch.connect(cg).connect(master);
+          ch.start(t); ch.stop(t + 0.22);
+        }
+      } else if (profile === 'noir') {
+        noiseShot(0.18, 900, 220, 0.34, 1.0);
+        const br = ctx.createOscillator(), bg = ctx.createGain();
+        br.type = 'sawtooth';
+        br.frequency.setValueAtTime(145, t);
+        br.frequency.exponentialRampToValueAtTime(96, t + 0.18);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.value = 520;
+        bg.gain.setValueAtTime(0.0001, t);
+        bg.gain.exponentialRampToValueAtTime(0.16, t + 0.014);
+        bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        br.connect(lp).connect(bg).connect(master);
+        br.start(t); br.stop(t + 0.22);
+      } else if (profile === 'peter') {
+        noiseShot(0.2, 850, 3400, 0.28, 1.8);
+        for (const f of [587.33, 880]) {
+          const ch = ctx.createOscillator(), cg = ctx.createGain();
+          ch.type = 'triangle';
+          ch.frequency.setValueAtTime(f, t);
+          ch.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.17);
+          cg.gain.setValueAtTime(0.0001, t);
+          cg.gain.exponentialRampToValueAtTime(0.08, t + 0.014);
+          cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
+          ch.connect(cg).connect(master);
+          ch.start(t); ch.stop(t + 0.21);
+        }
+      } else {
+        noiseShot(0.22, 650, 2900, 0.28, 1.4);
+        for (const f of [523, 784]) {
+          const o5 = ctx.createOscillator(), g5 = ctx.createGain();
+          o5.type = 'triangle';
+          o5.frequency.setValueAtTime(f, t);
+          o5.frequency.exponentialRampToValueAtTime(f * 1.08, t + 0.18);
+          g5.gain.setValueAtTime(0.0001, t);
+          g5.gain.exponentialRampToValueAtTime(0.07, t + 0.016);
+          g5.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+          o5.connect(g5).connect(master);
+          o5.start(t); o5.stop(t + 0.22);
+        }
+      }
+    }
   }
 
   function thump(strength) {
@@ -108,7 +215,7 @@ export function createAudio() {
 
   function attackWhoosh(profile = 'incendio', combo = 0) {
     if (!ctx) return;
-    const pitch = profile === 'gwen' ? 1.38 : profile === 'noir' ? 0.68 : profile === 'miles' ? 1.08 : 0.95;
+    const pitch = profile === 'gwen' ? 1.38 : profile === 'noir' ? 0.68 : profile === 'miles' ? 1.08 : profile === 'peter' ? 1.18 : 0.95;
     const step = 1 + combo * 0.14;
     noiseShot(0.16, 480 * pitch * step, 1950 * pitch * step, 0.36, 1.8);
     if (profile === 'miles') {
@@ -163,6 +270,17 @@ export function createAudio() {
       cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
       c.connect(cg).connect(master);
       c.start(t); c.stop(t + 0.15);
+    } else if (profile === 'peter') {
+      // Crisp comic-book snap punch overtone
+      const p = ctx.createOscillator(), pg = ctx.createGain();
+      p.type = 'triangle';
+      p.frequency.setValueAtTime(540, t);
+      p.frequency.exponentialRampToValueAtTime(160, t + 0.085);
+      pg.gain.setValueAtTime(0.0001, t);
+      pg.gain.exponentialRampToValueAtTime(0.14 * s, t + 0.008);
+      pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+      p.connect(pg).connect(master);
+      p.start(t); p.stop(t + 0.11);
     }
   }
 
@@ -245,6 +363,21 @@ export function createAudio() {
       bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
       brass.connect(f).connect(bg).connect(master);
       brass.start(t); brass.stop(t + 0.42);
+    } else if (profile === 'peter') {
+      // Rapid-fire Web Blossom thwip burst
+      for (let i = 0; i < 3; i++) {
+        const dt = i * 0.065;
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(620 + i * 160, t + dt);
+        o.frequency.exponentialRampToValueAtTime(1900 + i * 220, t + dt + 0.075);
+        g.gain.setValueAtTime(0.0001, t + dt);
+        g.gain.exponentialRampToValueAtTime(0.12, t + dt + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.12);
+        o.connect(g).connect(master);
+        o.start(t + dt); o.stop(t + dt + 0.13);
+      }
+      noiseShot(0.38, 900, 3400, 0.5, 1.8);
     } else {
       noiseShot(0.4, 1600, 260, 0.58, 1.0);
     }
@@ -326,6 +459,18 @@ export function createAudio() {
         br.connect(lp).connect(bg).connect(master);
         br.start(t); br.stop(t + 0.22);
       }
+    } else if (profile === 'peter') {
+      // Crisp athletic leap + classic mechanical web-shooter "thwip" on air/wall jumps
+      noiseShot(isAir ? 0.24 : 0.14, 720, isAir ? 3600 : 2200, isAir ? 0.4 : 0.22, 1.9);
+      const th = ctx.createOscillator(), tg = ctx.createGain();
+      th.type = 'triangle';
+      th.frequency.setValueAtTime(isAir ? 460 : 210, t);
+      th.frequency.exponentialRampToValueAtTime(isAir ? 1680 : 480, t + (isAir ? 0.09 : 0.08));
+      tg.gain.setValueAtTime(0.0001, t);
+      tg.gain.exponentialRampToValueAtTime(isAir ? 0.18 : 0.12, t + 0.012);
+      tg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.14 : 0.11));
+      th.connect(tg).connect(master);
+      th.start(t); th.stop(t + 0.15);
     } else {
       // Incendio: fiery ember ignition whoosh
       noiseShot(isAir ? 0.26 : 0.15, 480, isAir ? 2600 : 1500, isAir ? 0.4 : 0.24, 1.3);
@@ -362,6 +507,7 @@ export function createAudio() {
 
   return {
     fire,
+    release,
     thump,
     attackWhoosh,
     attackHit,

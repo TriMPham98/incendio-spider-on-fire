@@ -153,13 +153,47 @@ function spring(rig, key, target, dt, w, z, wrap = false) {
   return x;
 }
 
-// swing poses, blended by where the hero is in the arc
-// [lLeg, rLeg, lKnee, rKnee, freeArm, freeArmZ, freeFore, lean, feet (toe point), legSpread]
-const POSE_DANGLE = [0.1, -0.15, 0.25, 0.45, 0.1, -0.15, -0.3, 0.05, 0.35, 0.06];
-const POSE_DOWN = [0.35, 0.55, 0.35, 0.9, 0.55, -0.35, -0.2, 0.2, 0.55, 0.02];      // legs trail, chest leads
-const POSE_BOTTOM = [-0.55, -0.15, 0.35, 0.75, -0.2, -0.25, -0.4, -0.05, 0.15, 0.1]; // legs whip through
-const POSE_UP = [-1.35, -0.85, 1.9, 1.5, -1.7, -0.3, -0.5, 0.3, -0.15, 0.22];          // tuck, reach for the next line
-const _pose = POSE_DANGLE.map(() => 0);
+// Swing poses, blended by where the hero is in the arc.
+// [leadLeg, trailLeg, leadKnee, trailKnee, freeArm, freeArmOut, freeFore, lean, leadFoot, trailFoot, legSpread]
+// Note: freeArmOut is ALWAYS positive = outward away from torso (negative = across chest).
+const SWING_POSES = {
+  incendio: {
+    dangle: [0.10, -0.15, 0.28, 0.45, 0.10, 0.18, -0.32, 0.06, 0.35, 0.30, 0.06],
+    down:   [0.35, 0.58, 0.38, 0.92, 0.55, 0.38, -0.24, 0.20, 0.55, 0.60, 0.03],  // legs trail, chest leads
+    bottom: [-0.60, -0.18, 0.38, 0.78, -0.24, 0.28, -0.42, -0.04, 0.20, 0.15, 0.10], // snappy knee whip
+    up:     [-1.38, -0.88, 1.92, 1.52, -1.72, 0.32, -0.52, 0.30, -0.15, -0.05, 0.22], // heroic tuck & reach
+    w: 8.8, z: 0.52,
+  },
+  miles: {
+    dangle: [-0.45, 0.15, 0.95, 0.22, 0.25, 0.25, -0.35, 0.08, 0.25, 0.35, 0.10],
+    down:   [0.12, 0.72, 0.85, 0.42, 0.82, 0.42, -0.20, 0.22, 0.45, 0.55, 0.08],  // loose trailing free arm
+    bottom: [-0.85, 0.18, 1.15, 0.35, 0.10, 0.65, -0.45, 0.02, 0.20, 0.30, 0.14], // asymmetric parkour whip
+    up:     [-1.45, -0.42, 2.05, 0.85, -1.85, 0.75, -0.58, 0.32, -0.10, 0.25, 0.24], // high knee tuck, wide whip
+    w: 8.5, z: 0.48,
+  },
+  gwen: {
+    dangle: [-0.25, 0.35, 0.55, 0.18, -0.35, 0.72, -0.32, -0.04, 0.78, 0.82, 0.08],
+    down:   [-0.35, 0.85, 0.65, 0.14, -0.45, 1.10, -0.38, -0.10, 0.82, 0.88, 0.06], // arabesque & port de bras
+    bottom: [-0.70, 0.65, 0.82, 0.16, -0.75, 1.22, -0.42, -0.12, 0.80, 0.86, 0.10], // arched chest aerial ribbon
+    up:     [-1.28, -0.35, 1.75, 0.55, -1.60, 0.96, -0.48, 0.14, 0.75, 0.78, 0.16], // sleek passé tuck
+    w: 9.8, z: 0.56,
+  },
+  noir: {
+    dangle: [-0.15, 0.08, 0.65, 0.55, 0.08, 0.16, -0.95, 0.25, 0.15, 0.15, 0.14],
+    down:   [0.18, 0.42, 0.95, 1.15, 0.25, 0.18, -1.15, 0.34, 0.20, 0.22, 0.14],  // tight arm near brim, hunch
+    bottom: [-0.55, -0.15, 1.05, 1.10, -0.15, 0.22, -0.90, 0.28, 0.05, 0.08, 0.18], // braced low pendulum
+    up:     [-1.25, -0.92, 1.85, 1.65, -1.35, 0.24, -0.82, 0.42, -0.15, -0.12, 0.26], // compact heavy tuck
+    w: 7.5, z: 0.66,
+  },
+  peter: {
+    dangle: [-0.28, 0.12, 0.72, 0.38, 0.15, 0.34, -0.42, 0.06, 0.35, 0.40, 0.12],
+    down:   [0.24, 0.66, 0.52, 0.98, 0.62, 0.55, -0.30, 0.16, 0.55, 0.62, 0.08],  // classic comic-book dive
+    bottom: [-0.82, -0.08, 0.95, 0.62, -0.35, 0.78, -0.38, -0.08, 0.28, 0.22, 0.16], // open-chest iconic whip
+    up:     [-1.52, -0.78, 2.15, 1.48, -1.78, 0.62, -0.45, 0.26, -0.12, 0.08, 0.26], // classic Spider-Man tuck & reach
+    w: 9.2, z: 0.50,
+  },
+};
+const _pose = new Array(11).fill(0);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const pos = (x) => (x > 0 ? x : 0);
 
@@ -175,6 +209,9 @@ function wrapAngle(a) {
  * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
  * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel, sprint,
  *      time, tension, anchor (world Vector3 of the rope pivot while swinging),
+ *      swingHand (0=armL/right, 1=armR/left), twoHanded, swingAge, catchImpact,
+ *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
+ *      jump: { id, u, seq } | null,
  *      attack: { id, u, seq, target (optional world Vector3 for web-pull aiming) } | null }
  */
 export function animate(rig, dt, s) {
@@ -276,38 +313,195 @@ export function animate(rig, dt, s) {
     headTrack = 1 - t1 + t2;
     w = 26; z = 0.85;
   } else if (s.swinging) {
-    aimR = !!s.anchor;
-    aimTarget = s.anchor;
+    const swingHand = s.swingHand === 0 ? 0 : 1; // 1 = armR (model left), 0 = armL (model right)
+    const twoHanded = !!s.twoHanded;
     const tension = s.tension ?? 1;
-    rFore = -0.05 - 0.4 * (1 - tension); // the rope arm locks out as the line goes taut
-    if (s.zipping) { // streamlined: both hands toward the anchor, legs trailing
-      lArm = -2.7; lArmZ = 0.15; lFore = -0.15;
-      lLeg = 0.25; rLeg = 0.45; lKnee = 0.25; rKnee = 0.65;
-      lFoot = 0.65; rFoot = 0.7; // pointed, streamlined
+    const st = clamp(s.steer ?? 0, -1, 1);
+    const sk = clamp(s.skim ?? 0, 0, 1);
+    const age = s.swingAge ?? 1;
+    const variant = s.swingVariant ?? 0;
+    aimTarget = s.anchor;
+
+    let webFore = -0.05 - 0.4 * (1 - tension); // the rope arm locks out as the line goes taut
+    let webHand = 0;
+
+    if (s.zipping) {
+      // Streamlined superhero torpedo pose: both hands aimed at the anchor
+      aimL = !!s.anchor;
+      aimR = !!s.anchor;
+      lArm = -2.7; rArm = -2.7; lArmZ = -0.12; rArmZ = 0.12;
+      lFore = -0.12; rFore = -0.12;
+      lHand = 0.1; rHand = 0.1;
+
+      let leadLeg = 0.3, trailLeg = 0.55, leadKnee = 0.22, trailKnee = 0.55;
+      let leadFoot = 0.7, trailFoot = 0.72;
       lean = 0.1;
+      if (charId === 'gwen') {
+        leadLeg = 0.28; trailLeg = 0.62; leadKnee = 0.12; trailKnee = 0.28;
+        leadFoot = 0.88; trailFoot = 0.9; lean = -0.06;
+      } else if (charId === 'noir') {
+        leadLeg = -0.15; trailLeg = 0.25; leadKnee = 0.75; trailKnee = 0.95;
+        leadFoot = 0.35; trailFoot = 0.4; lean = 0.26;
+      } else if (charId === 'miles') {
+        leadLeg = 0.15; trailLeg = 0.58; leadKnee = 0.55; trailKnee = 0.32;
+        lean = 0.14;
+      } else if (charId === 'peter') {
+        leadLeg = -0.05; trailLeg = 0.52; leadKnee = 0.65; trailKnee = 0.25;
+        lean = 0.06;
+      }
+      if (swingHand === 1) {
+        lLeg = leadLeg; rLeg = trailLeg; lKnee = leadKnee; rKnee = trailKnee; lFoot = leadFoot; rFoot = trailFoot;
+      } else {
+        rLeg = leadLeg; lLeg = trailLeg; rKnee = leadKnee; lKnee = trailKnee; rFoot = leadFoot; lFoot = trailFoot;
+      }
+      lLegZ = -0.05; rLegZ = 0.05;
+      torsoZ += st * 0.14;
+      twist -= st * 0.14;
       w = 12; z = 0.7;
     } else {
+      const profile = SWING_POSES[charId] || SWING_POSES.incendio;
       const speed = Math.hypot(s.hSpeed, vy);
       const sp = clamp((speed - 3) / 22, 0, 1);
       rig._arc = damp(rig._arc ?? 0, speed > 1 ? clamp(vy / speed, -1, 1) : 0, dt, 6);
       const a = rig._arc;
       const wd = Math.max(0, -a), wu = Math.max(0, a), wb = 1 - wd - wu;
+      const pDangle = profile.dangle, pDown = profile.down, pBot = profile.bottom, pUp = profile.up;
       for (let i = 0; i < _pose.length; i++) {
-        const arcPose = POSE_DOWN[i] * wd + POSE_BOTTOM[i] * wb + POSE_UP[i] * wu;
-        _pose[i] = POSE_DANGLE[i] + (arcPose - POSE_DANGLE[i]) * sp;
+        const arcPose = pDown[i] * wd + pBot[i] * wb + pUp[i] * wu;
+        _pose[i] = pDangle[i] + (arcPose - pDangle[i]) * sp;
       }
-      // a little life when hanging slowly
+
+      // Subtle life when hanging slowly
       const idle = (1 - sp) * Math.sin(s.time * 1.7);
-      lLeg = _pose[0] + idle * 0.12; rLeg = _pose[1] - idle * 0.12;
-      lKnee = _pose[2]; rKnee = _pose[3];
-      lArm = _pose[4]; lArmZ = _pose[5]; lFore = _pose[6];
+      let leadLeg = _pose[0] + idle * 0.12;
+      let trailLeg = _pose[1] - idle * 0.12;
+      let leadKnee = _pose[2];
+      let trailKnee = _pose[3];
+      let freeArm = _pose[4];
+      let freeArmOut = _pose[5];
+      let freeFore = _pose[6];
       lean = _pose[7];
-      lFoot = _pose[8] + idle * 0.1; rFoot = _pose[8] - idle * 0.1;
-      lLegZ = -_pose[9]; rLegZ = _pose[9] + 0.04;
-      lHand = 0.25; // free hand relaxed
+      let leadFoot = _pose[8] + idle * 0.1;
+      let trailFoot = _pose[9] - idle * 0.1;
+      let legSpread = _pose[10];
+      let freeHand = 0.25;
+
+      // Style variation across consecutive swings
+      if (variant === 1) {
+        if (charId === 'miles') {
+          leadLeg -= 0.22 * sp; leadKnee += 0.28 * sp;
+          freeArm += Math.sin(s.time * 4.5) * 0.16 * sp; freeArmOut += 0.18 * sp;
+        } else if (charId === 'gwen') {
+          freeArmOut += 0.18 * sp; trailLeg += 0.12 * sp;
+        } else if (charId === 'noir') {
+          lean += 0.08 * sp; freeFore -= 0.15 * sp;
+        } else if (charId === 'peter') {
+          leadLeg -= 0.18 * sp; leadKnee += 0.24 * sp; freeArmOut += 0.22 * sp;
+        } else {
+          leadLeg -= 0.12 * sp; freeArm -= 0.15 * sp;
+        }
+      } else if (variant === 2) {
+        if (charId === 'miles') {
+          lean -= 0.16 * sp; freeArm -= 0.28 * sp; freeArmOut += 0.24 * sp; trailLeg += 0.18 * sp;
+        } else if (charId === 'gwen') {
+          leadLeg -= 0.14 * sp; leadKnee += 0.18 * sp;
+        } else if (charId === 'noir') {
+          legSpread += 0.08 * sp; freeArmOut += 0.15 * sp;
+        } else if (charId === 'peter') {
+          lean -= 0.12 * sp; freeArm -= 0.22 * sp; freeArmOut += 0.26 * sp;
+        } else {
+          freeArmOut += 0.22 * sp; lean -= 0.08 * sp;
+        }
+      }
+
+      // 1. Thwip & Catch Recoil
+      if (age < 0.12) {
+        const shoot = 1 - smooth(0, 0.12, age);
+        webHand = -0.5 * shoot;
+        webFore -= 0.45 * shoot;
+      }
+      if (age < 0.28) {
+        const catchPulse = Math.sin(clamp(age / 0.26, 0, 1) * Math.PI) * (0.35 + (s.catchImpact ?? 0) * 0.65);
+        leadLeg += 0.32 * catchPulse;
+        trailLeg += 0.26 * catchPulse;
+        bob += 0.08 * catchPulse;
+        lean -= 0.16 * catchPulse;
+        headX -= 0.18 * catchPulse;
+      }
+
+      // 2. Active W-Pump Kick
+      rig._pump = damp(rig._pump ?? 0, s.pumping ? 1 : 0, dt, 10);
+      const pumpDrive = rig._pump * (0.45 + 0.55 * (1 - Math.abs(a)));
+      if (pumpDrive > 0.005) {
+        leadLeg -= 0.42 * pumpDrive;
+        leadKnee += 0.55 * pumpDrive;
+        trailKnee += 0.35 * pumpDrive;
+        lean += 0.14 * pumpDrive;
+        if (!twoHanded) {
+          freeArm -= 0.55 * pumpDrive;
+          freeFore -= 0.35 * pumpDrive;
+        }
+      }
+
+      // 3. Low-Altitude Street Skim
+      if (sk > 0.02 && !twoHanded) {
+        freeArm += (0.25 - freeArm) * sk;
+        freeArmOut += (0.75 - freeArmOut) * sk;
+        freeFore += (-0.12 - freeFore) * sk;
+        freeHand += (-0.55 - freeHand) * sk;
+        torsoZ += (swingHand === 1 ? 1 : -1) * 0.22 * sk;
+        leadLeg -= 0.25 * sk;
+        trailLeg -= 0.25 * sk;
+        leadKnee += 0.35 * sk;
+        trailKnee += 0.35 * sk;
+      }
+
+      // Two-handed athletic tuck
+      if (twoHanded) {
+        leadLeg -= 0.18 * sp;
+        trailLeg -= 0.12 * sp;
+        leadKnee += 0.22 * sp;
+        trailKnee += 0.18 * sp;
+      }
+
+      // Mirror limbs cleanly between swingHand = 1 (armR) and swingHand = 0 (armL)
+      let baseTwist = (charId === 'gwen' ? 0.22 : charId === 'miles' ? 0.20 : charId === 'noir' ? 0.12 : 0.16) * sp;
+      if (twoHanded) baseTwist *= 0.35;
+
+      lArm = -2.6; rArm = -2.6; lArmZ = -0.1; rArmZ = 0.1; // safe fallback if anchor missing
+      if (swingHand === 1) {
+        aimR = !!s.anchor;
+        rFore = webFore; rHand = webHand;
+        if (twoHanded) {
+          aimL = !!s.anchor;
+          lFore = -0.35; lHand = 0;
+        } else {
+          lArm = freeArm; lArmZ = -freeArmOut; lFore = freeFore; lHand = freeHand;
+        }
+        lLeg = leadLeg; rLeg = trailLeg; lKnee = leadKnee; rKnee = trailKnee; lFoot = leadFoot; rFoot = trailFoot;
+        lLegZ = -legSpread; rLegZ = legSpread + 0.04;
+        twist = baseTwist;
+      } else {
+        aimL = !!s.anchor;
+        lFore = webFore; lHand = webHand;
+        if (twoHanded) {
+          aimR = !!s.anchor;
+          rFore = -0.35; rHand = 0;
+        } else {
+          rArm = freeArm; rArmZ = freeArmOut; rFore = freeFore; rHand = freeHand;
+        }
+        rLeg = leadLeg; lLeg = trailLeg; rKnee = leadKnee; lKnee = trailKnee; rFoot = leadFoot; lFoot = trailFoot;
+        rLegZ = legSpread; lLegZ = -legSpread - 0.04;
+        twist = -baseTwist;
+      }
+
+      // 4. Carving Bank & Counter-Twist
+      torsoZ += st * 0.16;
+      twist -= st * 0.18;
+
       hipsY = (rLeg - lLeg) * 0.12; // pelvis follows the leading leg
-      twist = 0.15 * sp; // chest opens toward the rope arm
-      w = 8.5; z = 0.5; // loose: legs lag and swing through the arc
+      w = profile.w;
+      z = profile.z;
     }
   } else if (s.climbing) {
     // sprawled wall crawl: elbows and knees splayed wide and flat to the wall, hips low.
@@ -405,6 +599,19 @@ export function animate(rig, dt, s) {
       lean = 0.15 - 0.06 * fall;
       hipsY = (rLeg - lLeg) * 0.1;
       w = 11; z = 0.62;
+    } else if (charId === 'peter') {
+      // Classic comic-book Spider-Man mid-air crouch: high tucked knee, poised thwipping wrist
+      lArm = -1.6 - 0.4 * fall + fl * 0.7; rArm = -0.55 - 0.65 * fall - fl * 0.7;
+      lArmZ = -0.45 - 0.55 * fall; rArmZ = 0.72 + 0.45 * fall;
+      lFore = -0.35 - 0.2 * fall; rFore = -0.85 - 0.15 * fall;
+      lLeg = -1.25 + 0.45 * fall - fl * 0.6; rLeg = 0.42 - 0.2 * fall + fl * 0.6;
+      lKnee = 1.75 - 0.55 * fall; rKnee = 0.42 + 0.35 * fall;
+      lLegZ = -0.22 - 0.08 * fall; rLegZ = 0.2 + 0.1 * fall;
+      lFoot = 0.45 - 0.5 * fall; rFoot = 0.45 - 0.45 * fall;
+      lHand = 0.15 - 0.3 * fall; rHand = 0.25;
+      lean = 0.24 - 0.08 * fall;
+      hipsY = (rLeg - lLeg) * 0.1;
+      w = 11.5; z = 0.66;
     } else {
       // rising: gathered; falling: limbs open for balance, legs reach for the ground
       lArm = -1.9 + (-0.4) * fall + fl; rArm = -1.3 + (-0.8) * fall - fl;
@@ -497,6 +704,18 @@ export function animate(rig, dt, s) {
       bob -= land * 0.16;
       lFoot -= land * 0.25; rFoot -= land * 0.25;
       lLegZ -= land * 0.15; rLegZ += land * 0.15;
+    } else if (charId === 'peter') {
+      // Iconic classic Spider-Man three-point crouch landing: deep knee drop, hand grounded, opposite arm swept wide
+      lLeg -= land * 0.76; rLeg -= land * 0.34;
+      lKnee += land * 1.42; rKnee += land * 0.96;
+      lArm -= land * 0.58; rArm += land * 0.55;
+      lArmZ -= land * 0.22; rArmZ += land * 0.72;
+      lFore -= land * 0.18; rFore -= land * 0.42;
+      lean += land * 0.54;
+      twist += land * 0.24;
+      bob -= land * 0.22;
+      lLegZ -= land * 0.24; rLegZ += land * 0.22;
+      lFoot -= land * 0.28; rFoot -= land * 0.25;
     } else {
       lLeg -= land * 0.55; rLeg -= land * 0.55;
       lKnee += land * 1.1; rKnee += land * 1.1;
@@ -528,10 +747,12 @@ export function animate(rig, dt, s) {
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
     const yawRate = dYaw / dt;
     if (s.swinging && s.anchor && g.parent) {
-      // hang from the hands: tip sideways so the body lines up with the rope
+      // hang from the hands: tip sideways so the body lines up with the rope + carving bank
       const p = g.parent.position;
       _v.set(p.x - s.anchor.x, p.y + 1.3 - s.anchor.y, p.z - s.anchor.z).normalize(); // anchor -> hand
-      rollT = clamp(Math.asin(clamp(_v.x * Math.cos(yaw) - _v.z * Math.sin(yaw), -1, 1)) * 0.85, -0.9, 0.9);
+      const ropeRoll = clamp(Math.asin(clamp(_v.x * Math.cos(yaw) - _v.z * Math.sin(yaw), -1, 1)) * 0.85, -0.9, 0.9);
+      const steerRoll = clamp(s.steer ?? 0, -1, 1) * 0.26;
+      rollT = clamp(ropeRoll + steerRoll, -1.05, 1.05);
     } else if (s.grounded && moving && !s.climbing) {
       rollT = clamp(-Math.atan(s.hSpeed * yawRate / 26) * 0.7, -0.35, 0.35); // lean into turns
     } else if (!s.grounded && !s.climbing) {

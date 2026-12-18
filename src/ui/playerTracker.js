@@ -315,9 +315,10 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
       const m = ensureMarker(r);
       if (!m) continue;
 
-      if (m.lastName !== r.name) {
-        m.lastName = r.name;
-        m.labelEl.textContent = r.name;
+      const displayName = r.pointing ? `👉 ${r.name}` : r.name;
+      if (m.lastName !== displayName) {
+        m.lastName = displayName;
+        m.labelEl.textContent = displayName;
       }
 
       const dist = Math.round(myPos.distanceTo(r.position));

@@ -7,7 +7,8 @@ import * as THREE from 'three';
 const PROMPT_RANGE = 12;  // m: show the invite
 const POINT_RANGE = 30;   // m: auto-aim at the nearest player
 const POINT_TIME = 4;     // s: one press holds the pose this long
-const AT_ME_RADIUS = 3.5; // m: a remote's point target this close counts as "at me"
+const MEME_HOLD = 3.0;    // s: hold the pose together when the meme triggers
+const AT_ME_RADIUS = 4.5; // m: a remote's point target this close counts as "at me"
 const CHEST = 1.35;       // m above the feet
 
 const INVITES = [
@@ -112,6 +113,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
   let inviteLine = pick(INVITES);
   let inviteFor = null;       // remote id the invite line was rolled for
   const celebrated = new Set(); // remote ids we are mid-meme with (re-arms when either stops)
+  const fallbackWait = new Map(); // remote id -> seconds of local overlap before fallback triggers
   let toastTimer = 0;
 
   const target = new THREE.Vector3();
@@ -149,11 +151,18 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     prompt.classList.add('show');
   }
 
-  function celebrate(remote) {
-    const me = multiplayer.self?.name || 'You';
+  function resolveName(id, fallback) {
+    if (multiplayer.self && id === multiplayer.self.id) return multiplayer.self.name || 'You';
+    return multiplayer.remotes.get(id)?.name || fallback || 'Hero';
+  }
+
+  function celebratePair(nameA, nameB, lineIdx = null) {
+    const line = (typeof lineIdx === 'number' && lineIdx >= 0 && lineIdx < MEME_LINES.length)
+      ? MEME_LINES[lineIdx]
+      : pick(MEME_LINES);
     banner.innerHTML =
-      `<div class="pm-big"><span class="pm-hand">👉</span> ${pick(MEME_LINES)} <span class="pm-hand flip">👉</span></div>` +
-      `<div class="pm-names">${escapeHtml(me)} ⟷ ${escapeHtml(remote.name)}</div>`;
+      `<div class="pm-big"><span class="pm-hand">👉</span> ${line} <span class="pm-hand flip">👉</span></div>` +
+      `<div class="pm-names">${escapeHtml(nameA)} ⟷ ${escapeHtml(nameB)}</div>`;
     banner.classList.remove('show');
     flash.classList.remove('show');
     void banner.offsetWidth; // restart the animations
@@ -161,6 +170,24 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     flash.classList.add('show');
     playSting();
   }
+
+  function onServerPointMeme(msg) {
+    if (!msg || !isActive()) return;
+    const selfId = multiplayer.self?.id;
+    const isMeA = selfId && msg.a === selfId;
+    const isMeB = selfId && msg.b === selfId;
+    const nameA = resolveName(msg.a, msg.aName);
+    const nameB = resolveName(msg.b, msg.bName);
+    if (isMeA || isMeB) {
+      const partnerId = isMeA ? msg.b : msg.a;
+      celebrated.add(partnerId);
+      fallbackWait.delete(partnerId);
+      // Keep both heroes holding the pose through the celebration so everyone sees it clearly
+      pointLeft = Math.max(pointLeft, MEME_HOLD);
+    }
+    celebratePair(isMeB ? nameB : nameA, isMeB ? nameA : nameB, msg.lineIdx);
+  }
+  multiplayer.setOnPointMeme?.(onServerPointMeme);
 
   // a cheeky two-note "ba-dum!" so the moment lands even off-screen
   let actx = null;
@@ -186,6 +213,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
 
   function update(dt) {
     const online = multiplayer.online && isActive();
+    const selfId = multiplayer.self?.id ?? null;
     const me = player.object.position;
     myChest.set(me.x, me.y + CHEST, me.z);
 
@@ -198,45 +226,64 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
         if (!r.hasState) continue;
         const d = r.position.distanceTo(me);
         if (d < nearestD) { nearest = r; nearestD = d; }
-        if (r.pointing && d < POINT_RANGE && r.pointTarget.distanceTo(myChest) < AT_ME_RADIUS) pointer = r;
+        const aimedAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) < AT_ME_RADIUS;
+        if (r.pointing && d < POINT_RANGE && aimedAtMe) pointer = r;
       }
     }
 
     // pose: aim at the nearest player in range, else wherever the camera looks
     if (!online) pointLeft = 0;
+    let aimTargetId = null;
     if (pointLeft > 0) {
       pointLeft -= dt;
       const aim = pointer || (nearestD < POINT_RANGE ? nearest : null);
       if (aim) {
+        aimTargetId = aim.id;
         target.set(aim.position.x, aim.position.y + CHEST, aim.position.z);
       } else {
         camera.getWorldDirection(_dir);
         target.copy(myChest).addScaledVector(_dir, 20);
       }
-      player.setPoint(target);
+      player.setPoint(target, aimTargetId);
     } else {
-      player.setPoint(null);
+      player.setPoint(null, null);
     }
 
-    // the meme: both of us pointing at each other
+    // the meme: server broadcasts 'point-meme' to every player (including spectators);
+    // keep a brief local fallback only if connected to a legacy server without point-meme support
     const mePointing = player.pointing;
     for (const id of celebrated) {
       const r = multiplayer.remotes.get(id);
       if (!r || !r.pointing || !mePointing) celebrated.delete(id);
     }
+    for (const id of [...fallbackWait.keys()]) {
+      const r = multiplayer.remotes.get(id);
+      if (!r || !r.pointing || !mePointing || celebrated.has(id)) fallbackWait.delete(id);
+    }
     if (mePointing && online) {
       for (const r of multiplayer.remotes.values()) {
         if (celebrated.has(r.id) || !r.pointing) continue;
         if (r.position.distanceTo(me) > POINT_RANGE) continue;
-        if (r.pointTarget.distanceTo(myChest) > AT_ME_RADIUS) continue;
-        if (target.distanceTo(_dir.set(r.position.x, r.position.y + CHEST, r.position.z)) > AT_ME_RADIUS) continue;
-        celebrated.add(r.id);
-        celebrate(r);
+        const rAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) <= AT_ME_RADIUS;
+        const meAtR = aimTargetId === r.id || target.distanceTo(_dir.set(r.position.x, r.position.y + CHEST, r.position.z)) <= AT_ME_RADIUS;
+        if (!rAtMe || !meAtR) {
+          fallbackWait.delete(r.id);
+          continue;
+        }
+        const waited = (fallbackWait.get(r.id) ?? 0) + dt;
+        if (waited >= 0.35) {
+          fallbackWait.delete(r.id);
+          celebrated.add(r.id);
+          pointLeft = Math.max(pointLeft, MEME_HOLD);
+          celebratePair(multiplayer.self?.name || 'You', r.name);
+        } else {
+          fallbackWait.set(r.id, waited);
+        }
       }
     }
 
     // prompt
-    if (!online || mePointing) {
+    if (!online || pointLeft > 0 || mePointing) {
       setPrompt('', '', false);
     } else if (pointer) {
       const name = escapeHtml(pointer.name);
@@ -256,6 +303,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
 
   function destroy() {
     window.removeEventListener('keydown', onKeyDown);
+    multiplayer.setOnPointMeme?.(null);
     clearTimeout(toastTimer);
     style.remove(); prompt.remove(); banner.remove(); flash.remove(); toast.remove();
     actx?.close?.();

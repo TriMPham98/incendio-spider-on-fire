@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildHero, buildEmbers, animate, lerpAngle } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
-import { getAttack } from '../player/attackData.js';
+import { getAttack, getCharacterStyle } from '../player/attackData.js';
 import { getJumpTrick } from '../player/jumpData.js';
 import { WORLD } from '../world/config.js';
 import { getPlayerPalette } from './palettes.js';
@@ -94,6 +94,70 @@ function createNameTag(initialName, cssColor) {
   };
 }
 
+function createPointBadge(cssColor) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 160, 160);
+    // Comic speech bubble circle with accent border
+    ctx.fillStyle = 'rgba(12, 8, 12, 0.86)';
+    ctx.beginPath();
+    ctx.arc(80, 74, 54, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = cssColor;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    // Small comic tail pointing down toward the hero
+    ctx.fillStyle = 'rgba(12, 8, 12, 0.86)';
+    ctx.beginPath();
+    ctx.moveTo(64, 122);
+    ctx.lineTo(80, 148);
+    ctx.lineTo(96, 122);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = cssColor;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(65, 124);
+    ctx.lineTo(80, 148);
+    ctx.lineTo(95, 124);
+    ctx.stroke();
+
+    // Crisp pointing hand icon
+    ctx.font = '700 62px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('👉', 82, 77);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.position.set(0, 2.55, 0);
+  sprite.scale.set(0.9, 0.9, 1);
+  sprite.visible = false;
+  sprite.renderOrder = 52;
+  return {
+    sprite,
+    dispose() {
+      tex.dispose();
+      mat.dispose();
+    },
+  };
+}
+
 export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null }) {
   const palette = getPlayerPalette(slot);
   const rig = buildHero(palette);
@@ -137,14 +201,18 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const tag = createNameTag(name, palette.css);
   tag.sprite.visible = false; // replaced by crisp always-visible HUD screen-space tracker
   root.add(tag.sprite);
+  const pointBadge = createPointBadge(palette.css);
+  root.add(pointBadge.sprite);
   scene.add(root);
 
   const embers = buildEmbers(scene, palette);
   const attackVfx = createAttackVfx(scene);
 
-  // Remote tether visuals (core + glow + anchor + spark burst)
+  // Remote tether visuals (core + glow + secondary zip strand + anchor + spark burst)
   const coreGeo = createRopeGeometry();
   const glowGeo = createRopeGeometry();
+  const core2Geo = createRopeGeometry();
+  const glow2Geo = createRopeGeometry();
   const coreMat = new THREE.MeshBasicMaterial({
     color: 0xffd080,
     transparent: true,
@@ -163,9 +231,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   });
   const core = new THREE.Mesh(coreGeo, coreMat);
   const glow = new THREE.Mesh(glowGeo, glowMat);
-  core.frustumCulled = glow.frustumCulled = false;
-  core.visible = glow.visible = false;
-  scene.add(core, glow);
+  const core2 = new THREE.Mesh(core2Geo, coreMat);
+  const glow2 = new THREE.Mesh(glow2Geo, glowMat);
+  core.frustumCulled = glow.frustumCulled = core2.frustumCulled = glow2.frustumCulled = false;
+  core.visible = glow.visible = core2.visible = glow2.visible = false;
+  scene.add(core, glow, core2, glow2);
 
   const anchorGeo = new THREE.SphereGeometry(0.35, 10, 8);
   const anchorMat = new THREE.MeshBasicMaterial({
@@ -253,6 +323,35 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     geo.attributes.position.needsUpdate = true;
   }
 
+  function updateStrand(handObj, cGeo, gGeo, thick, flick, phaseOffset) {
+    handObj.getWorldPosition(_s);
+    const l1 = _s.distanceTo(anchor);
+    const l2 = wrapped ? anchor.distanceTo(finalAnchor) : 0;
+    const total = (l1 + l2) * extend;
+    const sag = 0.25 * (1 - tension * 0.85) * extend;
+    const shootFade = swingAge < 0.26 ? 1 - swingAge / 0.26 : 0;
+    const tautAmp = 0.045 * (1 - tension * 0.82) + 0.008;
+    for (let i = 0; i <= S; i++) {
+      const t = i / S;
+      const u = t * total;
+      if (u <= l1 || !wrapped) {
+        _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
+      } else {
+        _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
+      }
+      const env = Math.sin(Math.PI * t);
+      _p.y -= sag * 4 * t * (1 - t);
+      const w = env * tautAmp;
+      const sw = shootFade * shootFade * 0.18 * env;
+      _p.x += Math.sin(time * 31 + i * 1.7 + phaseOffset) * w + Math.sin(t * 15 - swingAge * 36 + phaseOffset) * sw;
+      _p.y += Math.sin(t * 12 - swingAge * 32 + phaseOffset) * sw * 0.45;
+      _p.z += Math.cos(time * 27 + i * 2.1 + phaseOffset) * w + Math.cos(t * 15 - swingAge * 36 + phaseOffset) * sw;
+      path[i].copy(_p);
+    }
+    writeTube(cGeo, (0.035 + tension * 0.015) * thick, 1);
+    writeTube(gGeo, 0.1 * thick, flick * (0.8 + tension * 0.6));
+  }
+
   // Interpolation / networked state
   const curPos = new THREE.Vector3(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
   const targetPos = new THREE.Vector3(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
@@ -274,7 +373,14 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let zipping = false;
   let tension = 0;
   let wrapped = false;
+  let swingHand = 1;
+  let twoHanded = false;
+  let pumping = false;
+  let skim = 0;
+  let swingVariant = 0;
+  let swingAge = 0;
   let pointing = false;
+  let pointTargetId = null;
   const pointTarget = new THREE.Vector3();
   let atkId = null;
   let atkU = 0;
@@ -315,6 +421,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     tension = s.tn || 0;
     wrapped = Boolean(s.wr);
     pointing = Boolean(s.pt);
+    pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
     if (pointing) pointTarget.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
     if (typeof s.at === 'string' && getAttack(s.at)) {
       atkId = s.at;
@@ -344,9 +451,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (swinging) {
       anchor.set(s.ax ?? s.x, s.ay ?? (s.y + 10), s.az ?? s.z);
       finalAnchor.set(s.fx ?? anchor.x, s.fy ?? anchor.y, s.fz ?? anchor.z);
+      swingHand = s.sh === 0 ? 0 : 1;
+      twoHanded = Boolean(s.th);
+      pumping = Boolean(s.pm);
+      skim = s.sk || 0;
+      swingVariant = s.sv || 0;
       if (typeof s.ac === 'number' && s.ac !== lastAttachCount) {
         if (lastAttachCount !== -1) {
           extend = 0;
+          swingAge = 0;
           emitBurst(finalAnchor);
         } else {
           extend = 1;
@@ -355,6 +468,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     } else {
       extend = 0;
+      twoHanded = false;
+      pumping = false;
+      skim = 0;
+      swingAge = 0;
       if (typeof s.ac === 'number') lastAttachCount = s.ac;
     }
   }
@@ -368,10 +485,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     tag.setName(nextName);
   }
 
-  function update(dt, camera) {
+  function update(dt, camera, resolvePointTarget = null) {
     time += dt;
     if (!hasState) return;
     root.visible = true;
+    if (swinging) swingAge += dt;
 
     sincePacket += dt;
     // Mild velocity extrapolation up to 120 ms between 30 Hz packets
@@ -386,11 +504,20 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     curPos.z += (predZ - curPos.z) * kPos;
     root.position.copy(curPos);
 
-    facing = lerpAngle(facing, targetFacing, 1 - Math.exp(-dt * 16));
-    tilt += (targetTilt - tilt) * (1 - Math.exp(-dt * 14));
-    rig.group.rotation.y = facing;
+    // If pointing at a tracked player, follow their live chest position smoothly
+    if (pointing && pointTargetId && resolvePointTarget) {
+      const livePos = resolvePointTarget(pointTargetId);
+      if (livePos) pointTarget.set(livePos.x, livePos.y + 1.35, livePos.z);
+    }
 
     const hSpeed = Math.hypot(vel.x, vel.z);
+    let desiredFacing = targetFacing;
+    if (pointing && !swinging && !climbing && hSpeed < 3) {
+      desiredFacing = Math.atan2(pointTarget.x - curPos.x, pointTarget.z - curPos.z);
+    }
+    facing = lerpAngle(facing, desiredFacing, 1 - Math.exp(-dt * 16));
+    tilt += (targetTilt - tilt) * (1 - Math.exp(-dt * 14));
+    rig.group.rotation.y = facing;
     let atkState = null;
     if (atkId) {
       const spec = getAttack(atkId);
@@ -423,9 +550,16 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     }
 
+    const activePoint = pointing && !swinging && !climbing && !atkState ? pointTarget : null;
     animate(rig, dt, {
       swinging,
       zipping,
+      swingHand,
+      twoHanded,
+      swingAge,
+      pumping,
+      skim,
+      swingVariant,
       anchor: swinging ? anchor : null,
       tension,
       vy: vel.y,
@@ -437,13 +571,23 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       climbVel,
       sprint,
       time,
-      point: pointing && !swinging && !climbing && !atkState ? pointTarget : null,
+      point: activePoint,
       attack: atkState,
       jump: jumpState,
       charId: skin.wanted,
     });
     skin.update();
     root.updateMatrixWorld(true);
+
+    // Show a floating comic 👉 callout above pointing remote heroes so it reads at any angle/distance
+    pointBadge.sprite.visible = Boolean(activePoint);
+    if (activePoint) {
+      const bob = Math.sin(time * 9) * 0.08;
+      const dist = camera ? camera.position.distanceTo(curPos) : 8;
+      const sc = THREE.MathUtils.clamp(0.75 + dist * 0.032, 0.78, 1.85);
+      pointBadge.sprite.position.set(0, 2.52 + bob, 0);
+      pointBadge.sprite.scale.set(sc, sc, 1);
+    }
     attackVfx.update(dt, {
       rootPos: curPos,
       facing,
@@ -499,45 +643,35 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     // Update remote ember tether
     if (swinging) {
       extend = Math.min(1, extend + dt / 0.08);
-      rig.gauntlets[1].getWorldPosition(_s);
-      const l1 = _s.distanceTo(anchor);
-      const l2 = wrapped ? anchor.distanceTo(finalAnchor) : 0;
-      const total = (l1 + l2) * extend;
-      const sag = 0.25 * (1 - tension * 0.85) * extend;
-      for (let i = 0; i <= S; i++) {
-        const t = i / S;
-        const u = t * total;
-        if (u <= l1 || !wrapped) {
-          _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
-        } else {
-          _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
-        }
-        _p.y -= sag * 4 * t * (1 - t);
-        const w = Math.sin(Math.PI * t) * (0.04 + tension * 0.035);
-        _p.x += Math.sin(time * 31 + i * 1.7) * w;
-        _p.z += Math.cos(time * 27 + i * 2.1) * w;
-        path[i].copy(_p);
-      }
       const flick = 0.85 + Math.sin(time * 40) * 0.15;
-      writeTube(coreGeo, 0.035 + tension * 0.015, 1);
-      writeTube(glowGeo, 0.1, flick * (0.8 + tension * 0.6));
+      const webThick = getCharacterStyle(skin.wanted).webThick ?? 1.0;
+      const thick = 1 + (webThick - 1) * 0.5;
+      const primaryHand = rig.gauntlets[swingHand] || rig.gauntlets[1];
+      updateStrand(primaryHand, coreGeo, glowGeo, thick, flick, 0);
       coreMat.color.setRGB(
         Math.min(1, palette.ropeCore[0] + tension * 0.15),
         Math.min(1, palette.ropeCore[1] + tension * 0.2),
         Math.min(1, palette.ropeCore[2] + tension * 0.35),
       );
       core.visible = glow.visible = true;
+      if (zipping) {
+        const offHand = rig.gauntlets[1 - swingHand] || rig.gauntlets[0];
+        updateStrand(offHand, core2Geo, glow2Geo, thick * 0.9, flick, 1.8);
+        core2.visible = glow2.visible = true;
+      } else {
+        core2.visible = glow2.visible = false;
+      }
       anchorGlow.position.copy(finalAnchor);
       anchorGlow.visible = extend >= 1;
       anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
     } else {
-      core.visible = glow.visible = anchorGlow.visible = false;
+      core.visible = glow.visible = core2.visible = glow2.visible = anchorGlow.visible = false;
     }
   }
 
   function dispose() {
     skin.dispose(); // the skinned model shares geometry/materials with the cached source
-    scene.remove(root, core, glow, anchorGlow, burstPts);
+    scene.remove(root, core, glow, core2, glow2, anchorGlow, burstPts);
     root.traverse((obj) => {
       if (obj.isMesh) {
         obj.geometry?.dispose?.();
@@ -547,6 +681,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     });
     coreGeo.dispose();
     glowGeo.dispose();
+    core2Geo.dispose();
+    glow2Geo.dispose();
     coreMat.dispose();
     glowMat.dispose();
     anchorGeo.dispose();
@@ -560,6 +696,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     embers.dispose();
     attackVfx.dispose();
     tag.dispose();
+    pointBadge.dispose();
   }
 
   return {
@@ -569,6 +706,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     get name() { return name; },
     get hasState() { return hasState; },
     get pointing() { return pointing; },
+    get pointTargetId() { return pointTargetId; },
     pointTarget,
     position: curPos,
     object: root,

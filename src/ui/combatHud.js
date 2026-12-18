@@ -167,7 +167,7 @@ export function createCombatHud() {
           <span class="ch-tag" data-tag="jump">Air Ready</span>
         </div>
       </div>
-      <div class="ch-suit-hint">1 Miles · 2 Gwen · 3 Noir</div>
+      <div class="ch-suit-hint">1 Miles · 2 Gwen · 3 Noir · 4 Peter</div>
     </div>
   `;
   document.body.appendChild(root);

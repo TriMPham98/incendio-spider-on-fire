@@ -102,6 +102,30 @@ export const JUMP_PROFILES = {
     wallTrick: 'noir_alley_ricochet',
     swingTrick: 'noir_gargoyle_flip',
   },
+  peter: {
+    id: 'peter',
+    groundVy: 10.6,         // crisp veteran Spider-Man spring
+    sprintFwdBoost: 2.6,    // strong forward acrobatic vault
+    chainVyStep: 0.98,      // smooth escalating combo bounce
+    chainFwdStep: 1.35,
+    airVy: 12.4,            // iconic Web-Zip Flip lift
+    airFwd: 9.0,            // nimble classic forward burst
+    airLabel: 'Web-Zip Flip',
+    wallKickVy: 11.8,
+    wallKickPush: 10.8,     // springy Queens rooftop wall rebound
+    holdGravity: 0.65,      // effortless veteran aerial hang
+    holdDuration: 0.30,
+    airFloatGravity: 0.66,  // clean comic-book pose apex
+    airFloatDuration: 0.34,
+    airControl: 21,         // razor-sharp classic mid-air control
+    fovKickGround: 2.3,
+    fovKickAir: 6.4,
+    shakeAir: 0.07,
+    groundTricks: ['peter_spider_hop', 'peter_backflip', 'peter_twist_flip'],
+    airTrick: 'peter_web_zip',
+    wallTrick: 'peter_wall_spring',
+    swingTrick: 'peter_twist_flip',
+  },
   incendio: {
     id: 'incendio',
     groundVy: 10.2,
@@ -350,6 +374,66 @@ export const JUMP_TRICKS = {
       { t: 0.0, hipsY: 0, bodyRoll: 0.5, lArm: -1.1, rArm: -1.8, lArmZ: -0.7, rArmZ: 0.8, lFore: -1.3, rFore: -0.4, lLeg: -1.35, rLeg: 0.55, lKnee: 1.65, rKnee: 0.25, lean: 0.3 },
       { t: 0.45, hipsY: Math.PI, bodyRoll: -0.32, lArm: -1.4, rArm: 0.35, lArmZ: -0.85, rArmZ: 0.95, lFore: -0.85, rFore: -1.1, lLeg: -1.25, rLeg: -0.65, lKnee: 1.85, rKnee: 1.25, lean: 0.38 },
       { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -0.95, rArm: -0.5, lArmZ: -0.5, rArmZ: 0.6, lFore: -0.85, rFore: -0.75, lLeg: -0.65, rLeg: 0.15, lKnee: 1.0, rKnee: 0.55, lean: 0.24 },
+    ],
+  },
+
+  // -------------------------------------------------------------------------
+  // PETER B. PARKER — Classic Veteran Spider-Man Acrobatics
+  // -------------------------------------------------------------------------
+  peter_spider_hop: {
+    id: 'peter_spider_hop', char: 'peter', kind: 'ground',
+    label: 'Spider-Hop', duration: 0.56, w: 24, z: 0.75,
+    vfx: 'pop', trail: false,
+    keys: [
+      { t: 0.0, lArm: 0.5, rArm: -1.5, lArmZ: -0.32, rArmZ: 0.32, lFore: -1.0, rFore: -0.75, lLeg: -0.95, rLeg: 0.45, lKnee: 1.5, rKnee: 0.25, lFoot: 0.25, rFoot: 0.55, lean: 0.25, bob: -0.14 },
+      // Iconic comic-cover Spider-Man crouch: one knee high, one leg back, thwipping hand poised
+      { t: 0.42, lArm: -1.75, rArm: 0.45, lArmZ: -0.45, rArmZ: 0.92, lFore: -0.35, rFore: -0.85, lLeg: -1.58, rLeg: 0.48, lLegZ: -0.26, rLegZ: 0.18, lKnee: 2.15, rKnee: 0.45, lFoot: 0.45, rFoot: 0.55, lean: 0.32, twist: 0.28, bob: 0.08, headX: -0.14 },
+      { t: 1.0, lArm: -1.35, rArm: -0.75, lArmZ: -0.42, rArmZ: 0.55, lFore: -0.45, rFore: -0.55, lLeg: -0.65, rLeg: 0.25, lKnee: 0.95, rKnee: 0.42, lFoot: 0.2, rFoot: 0.25, lean: 0.16, twist: 0, bob: 0 },
+    ],
+  },
+  peter_backflip: {
+    id: 'peter_backflip', char: 'peter', kind: 'chain',
+    label: 'Classic Backflip', duration: 0.66, w: 28, z: 0.74,
+    vfx: 'ring', trail: true,
+    keys: [
+      { t: 0.0, flipPitch: 0, lArm: -2.4, rArm: -2.4, lArmZ: -0.35, rArmZ: 0.35, lFore: -0.35, rFore: -0.35, lLeg: -0.55, rLeg: 0.35, lKnee: 0.85, rKnee: 0.4, lean: -0.18, bob: -0.12 },
+      // Crisp laid-out Spider-Man backflip arch
+      { t: 0.36, flipPitch: -Math.PI * 1.02, lArm: -1.5, rArm: -1.5, lArmZ: -1.15, rArmZ: 1.15, lFore: -0.45, rFore: -0.45, lLeg: -1.35, rLeg: -0.95, lKnee: 1.75, rKnee: 1.45, lFoot: 0.6, rFoot: 0.6, lean: -0.25, headX: -0.2 },
+      { t: 0.74, flipPitch: -Math.PI * 1.9, lArm: -1.65, rArm: -1.15, lArmZ: -0.85, rArmZ: 0.95, lFore: -0.35, rFore: -0.5, lLeg: -1.15, rLeg: 0.25, lKnee: 1.45, rKnee: 0.55, lFoot: 0.3, rFoot: 0.35, lean: 0.22 },
+      { t: 1.0, flipPitch: -TAU, lArm: -1.3, rArm: -0.8, lArmZ: -0.45, rArmZ: 0.55, lFore: -0.42, rFore: -0.5, lLeg: -0.6, rLeg: 0.22, lKnee: 0.9, rKnee: 0.4, lean: 0.14 },
+    ],
+  },
+  peter_twist_flip: {
+    id: 'peter_twist_flip', char: 'peter', kind: 'chain',
+    label: 'Queens Twist', duration: 0.72, w: 30, z: 0.74,
+    vfx: 'ring', trail: true,
+    keys: [
+      { t: 0.0, flipPitch: 0, hipsY: 0, lArm: -2.2, rArm: -2.0, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.4, rFore: -0.45, lLeg: -0.6, rLeg: 0.4, lKnee: 0.95, rKnee: 0.38, lean: 0.14, bob: -0.1 },
+      { t: 0.36, flipPitch: Math.PI * 0.98, hipsY: Math.PI, lArm: -0.85, rArm: -0.85, lArmZ: 0.2, rArmZ: -0.2, lFore: -1.7, rFore: -1.7, lLeg: -1.8, rLeg: -1.4, lKnee: 2.3, rKnee: 1.95, lFoot: 0.55, rFoot: 0.55, lean: 0.55, headX: 0.3 },
+      { t: 0.74, flipPitch: Math.PI * 1.88, hipsY: Math.PI * 1.9, lArm: -1.65, rArm: -1.25, lArmZ: -1.05, rArmZ: 1.05, lFore: -0.3, rFore: -0.45, lLeg: -1.15, rLeg: 0.15, lKnee: 1.45, rKnee: 0.5, lFoot: 0.3, rFoot: 0.35, lean: 0.2, headX: -0.15 },
+      { t: 1.0, flipPitch: TAU, hipsY: TAU, lArm: -1.3, rArm: -0.85, lArmZ: -0.48, rArmZ: 0.55, lFore: -0.4, rFore: -0.48, lLeg: -0.6, rLeg: 0.22, lKnee: 0.9, rKnee: 0.4, lean: 0.14 },
+    ],
+  },
+  peter_web_zip: {
+    id: 'peter_web_zip', char: 'peter', kind: 'air',
+    label: 'Web-Zip Flip', duration: 0.74, w: 30, z: 0.72,
+    vfx: 'ring', trail: true,
+    keys: [
+      // Twin-arm web-zip forward reach -> nimble front-tuck vault!
+      { t: 0.0, flipPitch: 0, lArm: -2.05, rArm: -2.05, lArmZ: -0.25, rArmZ: 0.25, lFore: -0.08, rFore: -0.08, lLeg: 0.35, rLeg: 0.55, lKnee: 0.45, rKnee: 0.65, lFoot: 0.6, rFoot: 0.6, lean: 0.35, bob: -0.08 },
+      { t: 0.36, flipPitch: Math.PI * 0.96, lArm: -0.75, rArm: -0.75, lArmZ: 0.22, rArmZ: -0.22, lFore: -1.75, rFore: -1.75, lLeg: -1.85, rLeg: -1.6, lKnee: 2.35, rKnee: 2.1, lFoot: 0.55, rFoot: 0.55, lean: 0.6, bob: 0.16 },
+      { t: 0.72, flipPitch: Math.PI * 1.9, lArm: -1.75, rArm: -0.55, lArmZ: -0.65, rArmZ: 0.95, lFore: -0.35, rFore: -0.75, lLeg: -1.45, rLeg: 0.4, lLegZ: -0.22, rLegZ: 0.18, lKnee: 1.95, rKnee: 0.45, lFoot: 0.4, rFoot: 0.45, lean: 0.28, bob: 0.08 },
+      { t: 1.0, flipPitch: TAU, lArm: -1.35, rArm: -0.8, lArmZ: -0.45, rArmZ: 0.55, lFore: -0.4, rFore: -0.5, lLeg: -0.65, rLeg: 0.25, lKnee: 0.95, rKnee: 0.4, lean: 0.16, bob: 0 },
+    ],
+  },
+  peter_wall_spring: {
+    id: 'peter_wall_spring', char: 'peter', kind: 'wall',
+    label: 'Wall-Spring', duration: 0.60, w: 28, z: 0.74,
+    vfx: 'ring', trail: true,
+    keys: [
+      { t: 0.0, hipsY: 0, bodyRoll: -0.42, lArm: -1.75, rArm: 0.45, lArmZ: -0.75, rArmZ: 0.8, lFore: -0.35, rFore: -1.0, lLeg: -1.3, rLeg: 0.6, lKnee: 1.8, rKnee: 0.25, lean: -0.15, twist: -0.45 },
+      { t: 0.46, hipsY: Math.PI, bodyRoll: 0.3, lArm: -1.45, rArm: -1.65, lArmZ: -1.1, rArmZ: 1.05, lFore: -0.45, rFore: -0.4, lLeg: -1.45, rLeg: -0.35, lKnee: 1.9, rKnee: 0.95, lFoot: 0.5, rFoot: 0.5, lean: 0.22, twist: 0.28 },
+      { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -1.3, rArm: -0.8, lArmZ: -0.45, rArmZ: 0.55, lFore: -0.4, rFore: -0.5, lLeg: -0.6, rLeg: 0.22, lKnee: 0.9, rKnee: 0.4, lean: 0.14, twist: 0 },
     ],
   },
 

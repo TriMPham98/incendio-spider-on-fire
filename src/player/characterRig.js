@@ -123,6 +123,38 @@ RIGS.noir = {
   armSplay: 0.3, // the coat is wider at the hips than Miles's suit
 };
 
+// Peter B. Parker (Into the Spider-Verse): Mixamo-style humanoid skeleton on a
+// cm-scale armature (bones run along +y; Sketchfab adds a numeric suffix).
+RIGS.peter = (() => {
+  const n = {
+    upperArmL: 'LeftArm', forearmL: 'LeftForeArm',
+    upperArmR: 'RightArm', forearmR: 'RightForeArm',
+    thighL: 'LeftUpLeg', shinL: 'LeftLeg',
+    thighR: 'RightUpLeg', shinR: 'RightLeg',
+    handL: 'LeftHand', handR: 'RightHand',
+    footL: 'LeftFoot', footR: 'RightFoot',
+  };
+  return {
+    url: `${BASE}models/peter.glb`,
+    height: 1.92,
+    armSplay: 0.22,
+    hips: 'RIG', head: 'Head', armL: n.upperArmL, armR: n.upperArmR,
+    limbs: limbs(n), ends: ends(n),
+    spine: [
+      ['RIG', 'hips', 1],
+      ['Spine', 'torso', 0.35],
+      ['Spine1', 'torso', 0.7],
+      ['Spine2', 'torso', 1],
+      ['Neck', 'head', 0.5],
+      ['Head', 'head', 1],
+    ],
+    follow: [],
+    hands: ['RightHand', 'LeftHand'],
+    palm: [0, 9.0, 0], // cm-scale hand bone (+y runs into the palm/fingers)
+    hide: null,
+  };
+})();
+
 // Kingpin (boss, not playable): Unreal mannequin-style skeleton, bones run along ±x.
 // The corrective "*_Fix_*" and clavicle helper joints are children of the driven bones
 // and ride along; the twist chains copy their limb. Coat flaps hang from the pelvis.

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getCharacterStyle } from './attackData.js';
 
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
@@ -64,8 +65,10 @@ export const SWING = {
 const S = 18; // rope segments
 const R = 4;  // rope radial sides
 
-export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
+export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter) {
   const P = SWING;
+  const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
+  const getCharId = () => getCharacter?.() || 'incendio';
   let mouseL = false, mouseR = false;
   let prevFire = false, prevZip = false, prevSpace = false;
   let attached = false, zipping = false, wrapped = false;
@@ -75,6 +78,11 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   let previewOK = false;
   let needRepress = false, wallT = 0;
   let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
+  let swingHand = 1;
+  let pumping = false, steerInput = 0, skimIntensity = 0, twoHanded = false, catchImpact = 0, skimSparkAcc = 0;
+  let fadeActive = false, fadeAge = 0;
+  const fadeDur = 0.26;
+  const fadeVel = new THREE.Vector3();
 
   const anchor = new THREE.Vector3();       // active pivot (corner when wrapped)
   const finalAnchor = new THREE.Vector3();  // where the tether is actually stuck
@@ -85,7 +93,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   // scratch
   const hand = new THREE.Vector3(), rr = new THREE.Vector3(), nn = new THREE.Vector3();
   const _d = new THREE.Vector3(), _f = new THREE.Vector3(), _p = new THREE.Vector3();
-  const _s = new THREE.Vector3(), _e = new THREE.Vector3(), _c = new THREE.Vector3(), _bc = new THREE.Vector3();
+  const _s = new THREE.Vector3(), _s2 = new THREE.Vector3(), _e = new THREE.Vector3(), _c = new THREE.Vector3(), _bc = new THREE.Vector3();
   const near = [];
   const candX = [0, 0, 0, 0], candY = [0, 0, 0, 0], candZ = [0, 0, 0, 0], candS = [0, 0, 0, 0], candB = [null, null, null, null];
 
@@ -121,18 +129,27 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     return g;
   };
   const coreGeo = mkGeo(), glowGeo = mkGeo();
+  const core2Geo = mkGeo(), glow2Geo = mkGeo();
+  const fadeGeo = mkGeo();
   const coreMat = new THREE.MeshBasicMaterial({ color: 0xffd080, transparent: true, opacity: 0.95, toneMapped: false, side: THREE.DoubleSide });
   const glowMat = new THREE.MeshBasicMaterial({
     color: 0xff5a00, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending,
+    depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
+  });
+  const fadeMat = new THREE.MeshBasicMaterial({
+    color: 0xffd080, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
     depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
   });
   let ropeCoreBase = [1, 0.78, 0.4];
   let burstRgb = [1, 0.6, 0];
   const core = new THREE.Mesh(coreGeo, coreMat);
   const glow = new THREE.Mesh(glowGeo, glowMat);
-  core.frustumCulled = glow.frustumCulled = false;
-  core.visible = glow.visible = false;
-  scene.add(core, glow);
+  const core2 = new THREE.Mesh(core2Geo, coreMat);
+  const glow2 = new THREE.Mesh(glow2Geo, glowMat);
+  const fadeMesh = new THREE.Mesh(fadeGeo, fadeMat);
+  core.frustumCulled = glow.frustumCulled = core2.frustumCulled = glow2.frustumCulled = fadeMesh.frustumCulled = false;
+  core.visible = glow.visible = core2.visible = glow2.visible = fadeMesh.visible = false;
+  scene.add(core, glow, core2, glow2, fadeMesh);
 
   const anchorGlow = new THREE.Mesh(
     new THREE.SphereGeometry(0.35, 10, 8),
@@ -264,6 +281,25 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   }
 
   function attach(ctx, p, box, zip) {
+    let f;
+    if (typeof ctx.facing === 'number') {
+      f = ctx.facing;
+    } else {
+      camera.getWorldDirection(_f);
+      f = Math.atan2(_f.x, _f.z);
+    }
+    const dx = p.x - ctx.pos.x, dz = p.z - ctx.pos.z, hd = Math.hypot(dx, dz) || 1;
+    const sideFrac = (dx * Math.cos(f) - dz * Math.sin(f)) / hd;
+    if (sideFrac > 0.18) swingHand = 1;
+    else if (sideFrac < -0.18) swingHand = 0;
+    else swingHand = 1 - swingHand;
+    catchImpact = Math.min(1, Math.max(0, (-ctx.vel.y - 8) / 24));
+    pumping = false;
+    steerInput = 0;
+    skimIntensity = 0;
+    twoHanded = zip;
+    skimSparkAcc = 0;
+
     anchor.copy(p); finalAnchor.copy(p);
     anchorBox = box;
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
@@ -273,7 +309,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     attachCount++;
     anchorGlow.position.copy(anchor);
     emitBurst(anchor);
-    audio?.fire();
+    audio?.fire?.(getCharId(), catchImpact);
     if (ctx.climbing) ctx.stopClimb();
     if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, 3);
   }
@@ -286,9 +322,17 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   }
 
   function release(ctx, boost) {
+    if (attached && extend > 0.2) {
+      for (let i = 0; i <= S; i++) fadeBase[i].copy(path[i]);
+      fadeVel.copy(ctx.vel).multiplyScalar(0.35);
+      fadeAge = 0;
+      fadeActive = true;
+      fadeMat.color.copy(coreMat.color);
+    }
     attached = false; zipping = false; wrapped = false;
     tension = 0; releaseHint = 0;
-    core.visible = glow.visible = anchorGlow.visible = false;
+    pumping = false; steerInput = 0; skimIntensity = 0; twoHanded = false; catchImpact = 0; skimSparkAcc = 0;
+    core.visible = glow.visible = core2.visible = glow2.visible = anchorGlow.visible = false;
     releaseCount++;
     const vel = ctx.vel;
     lastReleaseQuality = 0;
@@ -311,6 +355,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       lastReleaseSpeed = vel.length();
       if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
     }
+    audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0);
   }
   let lastTension = 0;
 
@@ -501,6 +546,35 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       return false;
     }
 
+    // kinetic swing state + street-skim sparks
+    pumping = !zipping && wDown;
+    steerInput += (lat - steerInput) * Math.min(1, dt * 10);
+    const hSpd = Math.hypot(ctx.vel.x, ctx.vel.z);
+    const skimT = (!zipping && ctx.pos.y < 5.2 && hSpd > 11)
+      ? Math.min(1, (5.2 - ctx.pos.y) / 3.2) * Math.min(1, (hSpd - 11) / 14)
+      : 0;
+    skimIntensity += (skimT - skimIntensity) * Math.min(1, dt * 10);
+    twoHanded = zipping
+      || (pumping && tension > 0.5 && ctx.vel.y < 8)
+      || (age < 0.24 && catchImpact > 0.45 && tension > 0.35);
+
+    if (skimIntensity > 0.25) {
+      skimSparkAcc += dt * (14 + skimIntensity * 26);
+      while (skimSparkAcc >= 1) {
+        skimSparkAcc -= 1;
+        const i = burstCursor++ % N;
+        bp[i * 3] = ctx.pos.x + (Math.random() - 0.5) * 0.45;
+        bp[i * 3 + 1] = Math.max(0.15, ctx.pos.y - 0.1);
+        bp[i * 3 + 2] = ctx.pos.z + (Math.random() - 0.5) * 0.45;
+        bv[i * 3] = -ctx.vel.x * 0.25 + (Math.random() - 0.5) * 3.5;
+        bv[i * 3 + 1] = 1.8 + Math.random() * 3.2;
+        bv[i * 3 + 2] = -ctx.vel.z * 0.25 + (Math.random() - 0.5) * 3.5;
+        bl[i] = 0.22 + Math.random() * 0.2;
+      }
+    } else {
+      skimSparkAcc = 0;
+    }
+
     // release cue: the rope brightens while letting go now would be a good release
     const qNow = zipping || ctx.vel.length() < 15 ? 0 : releaseQuality(ctx.vel);
     releaseHint += (qNow - releaseHint) * Math.min(1, dt * 14);
@@ -518,14 +592,19 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
   }
 
   // ---------------------------------------------------------------- render
-  const path = [];
-  for (let i = 0; i <= S; i++) path.push(new THREE.Vector3());
+  const path = [], path2 = [], fadeBase = [], fadePath = [];
+  for (let i = 0; i <= S; i++) {
+    path.push(new THREE.Vector3());
+    path2.push(new THREE.Vector3());
+    fadeBase.push(new THREE.Vector3());
+    fadePath.push(new THREE.Vector3());
+  }
 
-  function writeTube(geo, radius, flick) {
+  function writeTube(geo, radius, flick, pts = path) {
     const arr = geo.attributes.position.array;
     for (let i = 0; i <= S; i++) {
-      const p = path[i];
-      const a = path[i > 0 ? i - 1 : 0], b = path[i < S ? i + 1 : S];
+      const p = pts[i];
+      const a = pts[i > 0 ? i - 1 : 0], b = pts[i < S ? i + 1 : S];
       let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
       const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
       // u = t x helper (up, or x when nearly vertical)
@@ -578,9 +657,43 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       reticle.lookAt(camera.position);
     } else reticle.visible = false;
 
+    // detached whip-fade trail
+    if (fadeActive) {
+      fadeAge += dt;
+      if (fadeAge >= fadeDur) {
+        fadeActive = false;
+        fadeMesh.visible = false;
+      } else {
+        const u = fadeAge / fadeDur;
+        fadeVel.y -= 14 * dt;
+        _d.subVectors(fadeBase[S], fadeBase[0]);
+        let wx = -_d.z, wz = _d.x;
+        const wl = Math.hypot(wx, wz) || 1;
+        wx /= wl; wz /= wl;
+        for (let i = 0; i <= S; i++) {
+          const t = i / S;
+          const b = fadeBase[i];
+          const w = 1 - t;
+          b.x += fadeVel.x * dt * w;
+          b.y += fadeVel.y * dt * w - 2.2 * dt * Math.sin(Math.PI * t);
+          b.z += fadeVel.z * dt * w;
+          const whip = Math.sin(t * 10 - u * 18) * w * 0.45 * u;
+          fadePath[i].set(b.x + wx * whip, b.y + whip * 0.35, b.z + wz * whip);
+        }
+        writeTube(fadeGeo, 0.042 * (1 - u * 0.7), 1, fadePath);
+        fadeMat.opacity = (1 - u) * (1 - u) * 0.8;
+        fadeMesh.visible = true;
+      }
+    }
+
     if (!attached) return;
     extend = Math.min(1, extend + dt / P.FIRE_TIME);
-    gauntlet.getWorldPosition(_s);
+    const handObj = handObjs[swingHand] || handObjs[0];
+    handObj.getWorldPosition(_s);
+    const st = getCharacterStyle(getCharId());
+    const hint = releaseHint * releaseHint; // ramps in late, peaks at the perfect window
+    const thickMul = Math.min(1.25, Math.max(0.85, st.webThick ?? 1));
+
     // polyline: hand -> (wrap) -> final anchor
     const hasWrap = wrapped;
     const l1 = _s.distanceTo(anchor);
@@ -588,21 +701,34 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     const total = (l1 + l2) * extend;
     const slack = Math.max(0, L - hand.distanceTo(anchor));
     const sag = Math.min(2.5, 0.08 + slack * 0.5) * (1 - tension * 0.9) * extend;
+    let perpX = -(finalAnchor.z - _s.z), perpZ = finalAnchor.x - _s.x;
+    const perpL = Math.hypot(perpX, perpZ) || 1;
+    perpX /= perpL; perpZ /= perpL;
+
     for (let i = 0; i <= S; i++) {
       const t = i / S;
       const u = t * total;
       if (u <= l1 || !hasWrap) _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
       else _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
       _p.y -= sag * 4 * t * (1 - t);
-      const w = Math.sin(Math.PI * t) * (0.05 + tension * 0.04);
-      _p.x += Math.sin(time * 31 + i * 1.7) * w;
-      _p.z += Math.cos(time * 27 + i * 2.1) * w;
+      const env = Math.sin(Math.PI * t);
+      const shootWave = age < 0.26 ? Math.exp(-age * 11) * Math.sin(t * 14 - age * 46) * env * 0.26 : 0;
+      const idleW = env * (0.045 * (1 - tension * 0.82) + 0.008);
+      const spiralAmt = st.webSpiral ? env * ((1 - tension) * 0.055 + (hint > 0.2 ? hint * 0.04 : 0)) : 0;
+      const elecAmt = (st.webElectric && (pumping || hint > 0.35)) ? env * (0.04 + hint * 0.04) : 0;
+
+      _p.x += Math.sin(time * 31 + i * 1.7) * idleW + perpX * shootWave * 0.8
+        + (spiralAmt ? Math.cos(t * 18 - time * 14) * spiralAmt : 0)
+        + (elecAmt ? ((i & 1 ? 1 : -1) * Math.sin(time * 55 + i * 3.7)) * elecAmt : 0);
+      _p.y += shootWave * 0.45;
+      _p.z += Math.cos(time * 27 + i * 2.1) * idleW + perpZ * shootWave * 0.8
+        + (spiralAmt ? Math.sin(t * 18 - time * 14) * spiralAmt : 0)
+        + (elecAmt ? ((i & 1 ? -1 : 1) * Math.cos(time * 49 + i * 4.3)) * elecAmt : 0);
       path[i].copy(_p);
     }
     const flick = 0.85 + Math.sin(time * 40) * 0.15;
-    const hint = releaseHint * releaseHint; // ramps in late, peaks at the perfect window
-    writeTube(coreGeo, 0.035 + tension * 0.015 + hint * 0.02, 1);
-    writeTube(glowGeo, 0.1 + hint * 0.08, flick * (0.8 + tension * 0.6));
+    writeTube(coreGeo, (0.035 + tension * 0.015 + hint * 0.02) * thickMul, 1);
+    writeTube(glowGeo, (0.1 + hint * 0.08) * thickMul, flick * (0.8 + tension * 0.6));
     glowMat.opacity = 0.4 + hint * 0.35;
     coreMat.color.setRGB(
       Math.min(1, ropeCoreBase[0] + tension * 0.15 + hint * 0.3),
@@ -610,6 +736,33 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       Math.min(1, ropeCoreBase[2] + tension * 0.35 + hint * 0.6),
     );
     core.visible = glow.visible = true;
+
+    if (zipping) {
+      const otherHand = handObjs[1 - swingHand] || handObjs[0];
+      otherHand.getWorldPosition(_s2);
+      const l1b = _s2.distanceTo(anchor);
+      const total2 = (l1b + l2) * extend;
+      for (let i = 0; i <= S; i++) {
+        const t = i / S;
+        const u = t * total2;
+        if (u <= l1b || !hasWrap) _p.lerpVectors(_s2, anchor, l1b > 0 ? Math.min(1, u / l1b) : 1);
+        else _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1b) / (l2 || 1)));
+        _p.y -= sag * 4 * t * (1 - t);
+        const env = Math.sin(Math.PI * t);
+        const shootWave = age < 0.26 ? Math.exp(-age * 11) * Math.sin(t * 14 - age * 46) * env * 0.26 : 0;
+        const idleW = env * (0.045 * (1 - tension * 0.82) + 0.008);
+        _p.x += Math.sin(time * 33 + i * 1.9) * idleW - perpX * shootWave * 0.8;
+        _p.y += shootWave * 0.4;
+        _p.z += Math.cos(time * 29 + i * 2.3) * idleW - perpZ * shootWave * 0.8;
+        path2[i].copy(_p);
+      }
+      writeTube(core2Geo, (0.032 + tension * 0.012) * thickMul, 1, path2);
+      writeTube(glow2Geo, 0.09 * thickMul, flick * (0.8 + tension * 0.5), path2);
+      core2.visible = glow2.visible = true;
+    } else {
+      core2.visible = glow2.visible = false;
+    }
+
     anchorGlow.position.copy(finalAnchor);
     anchorGlow.visible = extend >= 1;
     anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
@@ -617,7 +770,10 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
 
   function setPalette(palette) {
     if (!palette) return;
-    if (palette.ropeCore) ropeCoreBase = palette.ropeCore;
+    if (palette.ropeCore) {
+      ropeCoreBase = palette.ropeCore;
+      fadeMat.color.setRGB(ropeCoreBase[0], ropeCoreBase[1], ropeCoreBase[2]);
+    }
     if (palette.ropeGlow != null) glowMat.color.setHex(palette.ropeGlow);
     if (palette.anchorGlow != null) {
       anchorGlow.material.color.setHex(palette.anchorGlow);
@@ -651,5 +807,13 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     get perfectCount() { return perfectCount; },
     get lastReleaseQuality() { return lastReleaseQuality; },
     get releaseHint() { return releaseHint; },
+    get hand() { return swingHand; },
+    get twoHanded() { return attached && twoHanded; },
+    get pumping() { return attached && pumping; },
+    get steerInput() { return attached ? steerInput : 0; },
+    get skimIntensity() { return attached ? skimIntensity : 0; },
+    get catchImpact() { return attached ? catchImpact : 0; },
+    get age() { return attached ? age : 0; },
+    get variant() { return attachCount % 3; },
   };
 }
