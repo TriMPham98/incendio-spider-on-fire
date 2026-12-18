@@ -6,6 +6,7 @@ import {
 } from './bossLogic.js';
 import { createBossHud } from './bossHud.js';
 import { getCharacterStyle } from '../player/attackData.js';
+import { onAudioReady } from '../audio/bus.js';
 
 // ===========================================================================
 // Kingpin boss: the skinned model (driven by a hidden box rig, like the heroes),
@@ -89,40 +90,48 @@ const glowMat = (color, opacity = 1) => new THREE.MeshBasicMaterial({
 
 // ---------------------------------------------------------------- audio
 function createBossAudio() {
-  let ctx = null, noise = null;
-  function ensure() {
-    if (ctx) return ctx.state === 'running';
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return false;
-    ctx = new AC();
+  // Rides the shared mixer: honours Mute, goes through the master limiter, and its
+  // slams ring off the same Times Square canyon as the city.
+  let ctx = null, noise = null, out = null, wet = null;
+  onAudioReady((bus) => {
+    ctx = bus.ctx;
     noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const d = noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    return ctx.state === 'running';
+    out = bus.buses.boss;
+    wet = ctx.createGain();
+    wet.gain.value = 0.16;
+    wet.connect(bus.canyonSend);
+  });
+  const ready = () => ctx && ctx.state === 'running';
+  // short linear attack so nothing starts at full gain (no clicks)
+  function env(g, t, peak, dur, attack = 0.006) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(peak, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
   }
-  window.addEventListener('pointerdown', () => { ensure(); ctx?.resume?.(); });
-  window.addEventListener('keydown', () => { ensure(); ctx?.resume?.(); });
   function boom(strength = 1, freq = 140) {
-    if (!ensure()) return;
+    if (!ready()) return;
     const t = ctx.currentTime;
     const src = ctx.createBufferSource(); src.buffer = noise;
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(freq * 6, t);
     lp.frequency.exponentialRampToValueAtTime(freq * 0.5, t + 0.9);
-    const g = ctx.createGain(); g.gain.setValueAtTime(0.55 * strength, t); g.gain.exponentialRampToValueAtTime(0.001, t + 1.1);
-    src.connect(lp).connect(g).connect(ctx.destination);
+    const g = ctx.createGain(); env(g, t, 0.55 * strength, 1.1, 0.008);
+    src.connect(lp).connect(g);
+    g.connect(out); g.connect(wet);
     src.start(t); src.stop(t + 1.2);
     const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(freq * 0.6, t);
     o.frequency.exponentialRampToValueAtTime(30, t + 0.6);
-    const og = ctx.createGain(); og.gain.setValueAtTime(0.5 * strength, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
-    o.connect(og).connect(ctx.destination); o.start(t); o.stop(t + 0.75);
+    const og = ctx.createGain(); env(og, t, 0.5 * strength, 0.7, 0.008);
+    o.connect(og).connect(out); o.start(t); o.stop(t + 0.75);
   }
   function tone(f0, f1, dur, vol = 0.15, type = 'sawtooth') {
-    if (!ensure()) return;
+    if (!ready()) return;
     const t = ctx.currentTime;
     const o = ctx.createOscillator(); o.type = type;
     o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
-    const g = ctx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + dur + 0.05);
+    const g = ctx.createGain(); env(g, t, vol, dur);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.05);
   }
   return {
     boom,
@@ -749,7 +758,10 @@ export function createBoss({ scene, camera, player, multiplayer }) {
     const rate = bossPose(poseT, s, tm, act, time);
     for (const k of POSE_KEYS) pose[k] = damp(pose[k], poseT[k], dt, rate);
     applyPose(rig, pose);
-    skin.update();
+    const down = st === 'stunned' || st === 'defeated'; // on his knees: feet trail free
+    rig.contact.feet.fill(down ? 0 : 1);
+    for (const h of rig.contact.hands) h.shape = act ? 'fist' : 'relax';
+    skin.update(dt);
 
     hurtGlow = Math.max(0, hurtGlow - dt * 5);
     for (const m of skinMats) {

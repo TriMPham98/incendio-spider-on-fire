@@ -3,6 +3,7 @@
 // (networked through the player state), and when two players point at each
 // other a banner celebrates the moment.
 import * as THREE from 'three';
+import { getAudioBus } from '../audio/bus.js';
 
 const PROMPT_RANGE = 12;  // m: show the invite
 const POINT_RANGE = 30;   // m: auto-aim at the nearest player
@@ -190,25 +191,23 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
   multiplayer.setOnPointMeme?.(onServerPointMeme);
 
   // a cheeky two-note "ba-dum!" so the moment lands even off-screen
-  let actx = null;
   function playSting() {
-    if (player.isMuted?.()) return;
-    try {
-      actx ??= new (window.AudioContext || window.webkitAudioContext)();
-      const t = actx.currentTime;
-      [[523.25, 0], [783.99, 0.14], [1046.5, 0.28]].forEach(([f, at]) => {
-        const o = actx.createOscillator();
-        const g = actx.createGain();
-        o.type = 'square';
-        o.frequency.value = f;
-        g.gain.setValueAtTime(0.0001, t + at);
-        g.gain.exponentialRampToValueAtTime(0.08, t + at + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.22);
-        o.connect(g).connect(actx.destination);
-        o.start(t + at);
-        o.stop(t + at + 0.25);
-      });
-    } catch {}
+    const bus = getAudioBus();
+    if (!bus || bus.ctx.state !== 'running') return;
+    const { ctx } = bus;
+    const t = ctx.currentTime;
+    [[523.25, 0], [783.99, 0.14], [1046.5, 0.28]].forEach(([f, at]) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'square';
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + at);
+      g.gain.exponentialRampToValueAtTime(0.08, t + at + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.22);
+      o.connect(g).connect(bus.buses.ui);
+      o.start(t + at);
+      o.stop(t + at + 0.25);
+    });
   }
 
   function update(dt) {

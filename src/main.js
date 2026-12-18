@@ -14,6 +14,7 @@ import { CHARACTERS } from './player/characterList.js';
 import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
+import { setMuted as setAudioMuted, setDuck } from './audio/bus.js';
 
 const titleScreen = document.getElementById('title-screen');
 const menuBtn = document.getElementById('menu-btn');
@@ -132,10 +133,7 @@ menuScreen = createMenuScreen({
   onOpenChange: (open) => player.setInputEnabled(!open),
   onRespawn: () => player.respawn(),
   onSensitivityChange: (val) => player.setSensitivity(val),
-  onMuteChange: (muted) => {
-    player.setMuted(muted);
-    cityAudio?.setMuted(muted);
-  },
+  onMuteChange: (muted) => setAudioMuted(muted),
 });
 let pipeline;
 try {
@@ -298,6 +296,8 @@ renderer.setAnimationLoop(() => {
   multiplayer.update(dt);
   playerTracker.update(dt);
   boss.update(dt, started);
+  const bossSt = boss.state;
+  setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
   pipeline.render(dt);
 });
 

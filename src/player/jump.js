@@ -191,7 +191,7 @@ export function createJump({
     return true;
   }
 
-  function doWallKick(vel, wallNormal, moveDir, hasInput, fromClimb = false) {
+  function doWallKick(vel, wallNormal, moveDir, hasInput, fromClimb = false, keep = 0.35) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
 
@@ -199,7 +199,8 @@ export function createJump({
     // Combine wall normal kick-off with player steering parallel/away from the wall
     let vx = wallNormal.x * push;
     let vz = wallNormal.z * push;
-    if (hasInput) {
+    const running = keep > 0.5; // off a wall-run: momentum already points along the wall
+    if (hasInput && !running) {
       const away = Math.max(0, moveDir.dot(wallNormal));
       const tx = moveDir.x - wallNormal.x * moveDir.dot(wallNormal);
       const tz = moveDir.z - wallNormal.z * moveDir.dot(wallNormal);
@@ -209,8 +210,8 @@ export function createJump({
     // Preserve some forward momentum along the wall if already flying fast
     const prevTangX = vel.x - wallNormal.x * (vel.x * wallNormal.x + vel.z * wallNormal.z);
     const prevTangZ = vel.z - wallNormal.z * (vel.x * wallNormal.x + vel.z * wallNormal.z);
-    vx += prevTangX * 0.35;
-    vz += prevTangZ * 0.35;
+    vx += prevTangX * keep;
+    vz += prevTangZ * keep;
 
     vel.x = vx;
     vel.z = vz;

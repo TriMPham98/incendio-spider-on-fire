@@ -117,7 +117,18 @@ export function buildHero(palette = null) {
     group, hips, torso, head, armL, armR, legL, legR,
     gauntlets: [armL.gauntlet, armR.gauntlet],
     glowMats: [ember, amber],
+    contact: restContact(),
   };
+}
+
+// What the skinned body should touch this frame, read by bodyContacts.js. Index 0 is the
+// box rig's left (the model's right), 1 its right.
+//   mode: 'ground' | 'wall' | null; w: how far the wall pose has blended in
+//   feet: 0..1 planted; flat: 0..1 sole levelled; footLift: 0..1 peeled off the wall; clear: metres a swinging foot must stay up
+//   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | null surface under the palm
+function restContact() {
+  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false });
+  return { mode: 'ground', w: 0, feet: [1, 1], flat: [1, 1], footLift: [0, 0], clear: [0, 0], hands: [hand(), hand()] };
 }
 
 export function applyHeroPalette(rig, palette) {
@@ -131,6 +142,10 @@ export function applyHeroPalette(rig, palette) {
 const damp = (cur, target, dt, rate = 14) => cur + (target - cur) * (1 - Math.exp(-dt * rate));
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const TAU = Math.PI * 2;
+
+// Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7 };
+export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
 // gives follow-through and overshoot (limbs trail, then settle); high stiffness tracks
@@ -205,6 +220,8 @@ function wrapAngle(a) {
   return ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
 }
 
+const strideAngle = (amp, sprint) => 0.45 + amp * 0.65 + sprint * 0.1; // leg swing either side of vertical
+
 /**
  * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
  * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel, sprint,
@@ -212,6 +229,7 @@ function wrapAngle(a) {
  *      swingHand (0=armL/right, 1=armR/left), twoHanded, swingAge, catchImpact,
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
  *      jump: { id, u, seq } | null,
+ *      move (MOVE id), moveU (0..1),
  *      attack: { id, u, seq, target (optional world Vector3 for web-pull aiming) } | null }
  */
 export function animate(rig, dt, s) {
@@ -223,8 +241,14 @@ export function animate(rig, dt, s) {
   const amp = Math.min(s.hSpeed / 12, 1);
   const sprint = s.sprint && moving ? 1 : 0;
   rig._phase = (rig._phase ?? 0) + dt * (s.climbing
-    ? (4 + Math.abs(s.climbVel) * 1.2) * (s.climbVel < 0 ? -1 : 1)
-    : 6 + s.hSpeed * 0.85);
+    ? (4 + Math.abs(s.climbVel) * 1.7) * (s.climbVel < 0 ? -1 : 1)
+    // legs sweep back as fast as the ground passes under them, so planted feet do not skate
+    : Math.max(4, Math.min(s.hSpeed, 18) / (0.9 * strideAngle(amp, sprint))));
+
+  const move = s.attack ? MOVE.NONE : (s.move ?? MOVE.NONE);
+  const mu = clamp(s.moveU ?? 0, 0, 1);
+  const wallRun = move === MOVE.RUN_LEFT || move === MOVE.RUN_RIGHT;
+  const flip = move === MOVE.ROLL ? mu * TAU + 0.001 : (s.flip || 0);
 
   // landing absorb: knees and hips soak up a hard touchdown
   const airborneBefore = rig._wasGrounded === false;
@@ -235,6 +259,8 @@ export function animate(rig, dt, s) {
   rig._wasGrounded = s.grounded;
   rig._prevVy = vy;
   rig._land = (rig._land ?? 0) * Math.exp(-dt * 5);
+  if (move === MOVE.ROLL) rig._land = 0; // the roll soaks it up
+  if (move === MOVE.RECOVER) rig._land = Math.max(rig._land, 1 - mu * mu);
   const land = rig._land;
 
   let lLeg = 0, rLeg = 0, lKnee = 0, rKnee = 0, lArm = 0, rArm = 0, lFore = 0, rFore = 0;
@@ -260,7 +286,7 @@ export function animate(rig, dt, s) {
     rig._lastAtkKey = atkKey;
   }
 
-  const jumpSpec = (!atkSpec && !s.swinging && !s.climbing && s.jump) ? getJumpTrick(s.jump.id) : null;
+  const jumpSpec = (!atkSpec && !s.swinging && !s.climbing && !wallRun && move !== MOVE.MANTLE && move !== MOVE.ROLL && s.jump) ? getJumpTrick(s.jump.id) : null;
   const jumpKey = jumpSpec ? `${s.jump.id}:${s.jump.seq ?? 0}` : null;
   if (jumpKey !== rig._lastJumpKey) {
     // Wrap spin & roll springs cleanly on trick start/end so 360/720 spins never unwind backwards
@@ -294,11 +320,11 @@ export function animate(rig, dt, s) {
       if (atkSpec.aimHands === 'both' || atkSpec.aimHands === 'left') aimR = true;  // box armR = model left hand
       if (atkSpec.aimHands === 'both' || atkSpec.aimHands === 'right') aimL = true; // box armL = model right hand
     }
-  } else if (s.flip > 0) {
+  } else if (flip > 0) {
     // release flip: arms sweep up, snap into a tight tuck (hands on shins), then open
     // out over the last third to spot the landing
-    const p = clamp(s.flip / TAU, 0, 1);
-    const t1 = smooth(0, 0.22, p), t2 = smooth(0.58, 0.95, p);
+    const p = clamp(flip / TAU, 0, 1);
+    const t1 = smooth(0, 0.22, p), t2 = move === MOVE.ROLL ? smooth(0.78, 1, p) : smooth(0.58, 0.95, p);
     const k = (a, b, c) => a + (b - a) * t1 + (c - b) * t2; // start -> tuck -> open
     lArm = k(-2.4, -0.8, -1.3); rArm = k(-2.4, -0.7, -1.2);
     lArmZ = k(-0.35, 0.18, -1.05); rArmZ = -k(-0.35, 0.18, -1.0);
@@ -312,6 +338,18 @@ export function animate(rig, dt, s) {
     headX = k(-0.2, 0.45, -0.25);
     headTrack = 1 - t1 + t2;
     w = 26; z = 0.85;
+  } else if (move === MOVE.MANTLE) {
+    // hands plant on the edge and press down past the hips while the knees drive up and over
+    const press = smooth(0.05, 0.65, mu), open = smooth(0.6, 1, mu);
+    lArm = -2.4 + 2.6 * press; rArm = -2.2 + 2.5 * press;
+    lArmZ = -0.2; rArmZ = 0.2;
+    lFore = -0.9 + 0.7 * press; rFore = -0.8 + 0.6 * press;
+    lHand = rHand = -0.7 * press * (1 - open);
+    lLeg = -0.3 - 1.4 * press + 1.0 * open; rLeg = 0.1 - 1.1 * press + 1.2 * open;
+    lKnee = 0.7 + 1.3 * press - 1.4 * open; rKnee = 0.5 + 1.2 * press - 1.2 * open;
+    lLegZ = -0.15; rLegZ = 0.15;
+    lean = 0.25 + 0.35 * press - 0.3 * open;
+    w = 24; z = 0.85;
   } else if (s.swinging) {
     const swingHand = s.swingHand === 0 ? 0 : 1; // 1 = armR (model left), 0 = armL (model right)
     const twoHanded = !!s.twoHanded;
@@ -526,7 +564,7 @@ export function animate(rig, dt, s) {
     lFoot = -0.35 + 0.3 * lB; rFoot = -0.35 + 0.3 * lA;
     // trunk: hips sink and hug the wall, weight rocks onto the planted diagonal
     bob = -0.13 + 0.03 * Math.sin(ph * 2) * m + 0.006 * still;
-    hipsPZ = 0.06;
+    hipsPZ = 0.16;
     hipsPX = -0.07 * rA;
     hipsZ = 0.08 * rA;
     torsoZ = -0.13 * rA; // reaching shoulder rises
@@ -534,6 +572,12 @@ export function animate(rig, dt, s) {
     hipsY = -0.06 * rA;
     lean = 0.12;
     headX = -0.45; headY = 0.12 * rA; // look up the wall, glance toward the reaching hand
+    if (move === MOVE.ABSORB) { // limbs compress against the wall, then push back out
+      const c = 1 - mu * mu;
+      bob -= 0.14 * c; hipsPZ += 0.1 * c; lean += 0.2 * c;
+      lKnee += 0.45 * c; rKnee += 0.45 * c;
+      lFore -= 0.5 * c; rFore -= 0.5 * c;
+    }
     w = 18; z = 0.78;
   } else if (jumpSpec) {
     const u = clamp(s.jump.u ?? 0, 0, 1);
@@ -557,7 +601,16 @@ export function animate(rig, dt, s) {
     headTrack = Math.abs(jumpFlip) > 0.35 ? 0.25 : 0.85;
     w = jumpSpec.w ?? 26;
     z = jumpSpec.z ?? 0.76;
-  } else if (!s.grounded) {
+  } else if (move === MOVE.SLIDE) {
+    // too fast to run: drop onto one hip, lead leg out, back hand skimming the ground
+    lLeg = -1.05; lKnee = 0.15; lFoot = -0.3; lLegZ = -0.08;
+    rLeg = -1.2; rKnee = 2.35; rFoot = 0.2; rLegZ = 0.35;
+    lArm = -0.7; lArmZ = -0.6; lFore = -0.7;
+    rArm = 0.85; rArmZ = 0.5; rFore = -0.15; rHand = -0.5;
+    bob = -0.62;
+    lean = 0.1; twist = -0.25;
+    w = 16; z = 0.8;
+  } else if (!s.grounded && !wallRun) {
     // Character-flavored airborne glide / fall pose once the launch trick finishes
     const fall = clamp(-vy / 22, 0, 1);
     const fl = Math.sin(s.time * 9) * 0.1 * fall;
@@ -629,7 +682,7 @@ export function animate(rig, dt, s) {
   } else if (moving) {
     // gait cycle: box legL is planted mid-stance at phase 0, legR at PI
     const ph = rig._phase, pr = ph + Math.PI;
-    const a = 0.45 + amp * 0.65 + sprint * 0.1;
+    const a = strideAngle(amp, sprint);
     const kneeFold = (p) => Math.pow(pos(-Math.cos(p + 0.25)), 1.4); // heel kicks up through the swing
     const kAmp = 0.7 + amp * 1.3;
     lLeg = Math.sin(ph) * a - 0.12 * amp; rLeg = Math.sin(pr) * a - 0.12 * amp;
@@ -653,12 +706,14 @@ export function animate(rig, dt, s) {
     torsoZ = -hipsZ * 0.7;
     hipsPX = -Math.cos(ph) * 0.025 * (1 - 0.5 * amp);
     lean = 0.1 + amp * 0.28 + sprint * 0.08 + 0.03 * Math.cos(ph * 2) * amp;
-    bob = -0.03 * amp - Math.cos(ph * 2) * 0.035 * (0.4 + amp);
+    bob = -0.1 * amp - Math.cos(ph * 2) * 0.035 * (0.4 + amp);
     w = 30; z = 0.95; // track the gait cycle closely
+    if (move === MOVE.RUN_LEFT) { rArm = -0.9 + 0.3 * rArm; rArmZ = 1.15; rFore = -0.35; rHand = -0.4; } // near hand on the wall
+    if (move === MOVE.RUN_RIGHT) { lArm = -0.9 + 0.3 * lArm; lArmZ = -1.15; lFore = -0.35; lHand = -0.4; }
   } else {
     const br = Math.sin(s.time * 2.2);
     const shift = Math.sin(s.time * 0.55); // slow weight shift between the feet
-    lArm = 0.04 * br; rArm = 0.04 * br; lArmZ = 0.08 + 0.02 * br; rArmZ = -lArmZ;
+    lArm = 0.04 * br; rArm = 0.04 * br; lArmZ = -0.05 - 0.02 * br; rArmZ = -lArmZ; // hands hang clear of the thighs
     lFore = -0.18; rFore = -0.15;
     lHand = rHand = 0.2;
     lKnee = 0.06 + 0.05 * pos(shift); rKnee = 0.06 + 0.05 * pos(-shift);
@@ -688,8 +743,8 @@ export function animate(rig, dt, s) {
       lArm -= land * 0.65; rArm += land * 0.65;
       lArmZ -= land * 0.25; rArmZ += land * 0.55;
       lFore -= land * 0.15; rFore -= land * 0.65;
-      lean += land * 0.58;
-      bob -= land * 0.2;
+      lean += land * 0.95;
+      bob -= land * 0.5;
       lLegZ -= land * 0.18; rLegZ += land * 0.18;
       lFoot -= land * 0.3; rFoot -= land * 0.3;
     } else if (charId === 'miles') {
@@ -711,9 +766,9 @@ export function animate(rig, dt, s) {
       lArm -= land * 0.58; rArm += land * 0.55;
       lArmZ -= land * 0.22; rArmZ += land * 0.72;
       lFore -= land * 0.18; rFore -= land * 0.42;
-      lean += land * 0.54;
+      lean += land * 0.95;
       twist += land * 0.24;
-      bob -= land * 0.22;
+      bob -= land * 0.52;
       lLegZ -= land * 0.24; rLegZ += land * 0.22;
       lFoot -= land * 0.28; rFoot -= land * 0.25;
     } else {
@@ -727,6 +782,8 @@ export function animate(rig, dt, s) {
       lFore -= land * 0.4; rFore -= land * 0.4;
     }
   }
+
+  if (move === MOVE.RECOVER) bob -= 0.22 * land; // sink all the way into the crouch
 
   // ---- easter egg: the point. One arm locked out at the target, the other hand on the hip.
   if (s.point && !atkSpec) {
@@ -746,7 +803,9 @@ export function animate(rig, dt, s) {
     let dYaw = yaw - (rig._prevYaw ?? yaw);
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
     const yawRate = dYaw / dt;
-    if (s.swinging && s.anchor && g.parent) {
+    if (wallRun) {
+      rollT = move === MOVE.RUN_LEFT ? 0.42 : -0.42; // feet to the wall, head out
+    } else if (s.swinging && s.anchor && g.parent) {
       // hang from the hands: tip sideways so the body lines up with the rope + carving bank
       const p = g.parent.position;
       _v.set(p.x - s.anchor.x, p.y + 1.3 - s.anchor.y, p.z - s.anchor.z).normalize(); // anchor -> hand
@@ -760,13 +819,17 @@ export function animate(rig, dt, s) {
     }
   }
   rig._prevYaw = yaw;
-  const totalFlip = (s.flip || 0) + jumpFlip;
+  const totalFlip = flip + jumpFlip;
   const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt);
   g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed ? 18 : 10) + totalFlip;
   rig._flipPrev = totalFlip;
   g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : 9, 0.8);
   _v.set(0, 1, 0).applyEuler(g.rotation);
   g.position.set(-_v.x, 1 - _v.y, -_v.z);
+  if (move === MOVE.ROLL) { // stay low: over the hands, across the back, up onto the feet
+    const over = Math.sin(Math.PI * mu);
+    g.position.y -= (0.55 - 0.2 * over * over) * smooth(0, 0.25, mu) * (1 - smooth(0.82, 1, mu));
+  }
 
   // ---- trunk
   hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed ? 26 : 18, 0.85);
@@ -827,8 +890,66 @@ export function animate(rig, dt, s) {
   armL.hand.rotation.x = spring(rig, 'lHand', lHand, dt, Math.min(w, 20), 0.8);
   armR.hand.rotation.x = spring(rig, 'rHand', rHand, dt, Math.min(w, 20), 0.8);
 
+  updateContact(rig, dt, s, { atkSpec, jumpSpec, move, moving, amp, sprint, flip, land, aimL, aimR, charId });
+
   const atkGlow = atkSpec ? 0.9 : 0;
   const flick = 1.8 + atkGlow + Math.sin(s.time * 17) * 0.25 + Math.sin(s.time * 41) * 0.2;
   rig.glowMats[0].emissiveIntensity = flick;
   rig.glowMats[1].emissiveIntensity = 2.4 + atkGlow * 0.6 + Math.sin(s.time * 3) * 0.2;
 }
+
+function updateContact(rig, dt, s, p) {
+  const c = rig.contact;
+  const [hl, hr] = c.hands;
+  const tumbling = p.flip > 0 || p.move === MOVE.ROLL || p.move === MOVE.MANTLE;
+  const onGround = s.grounded && !s.swinging && !s.climbing && !tumbling;
+  c.mode = s.climbing ? 'wall' : onGround ? 'ground' : null;
+  c.w = damp(c.w, s.climbing ? 1 : 0, dt, 14);
+
+  // feet: both down at rest, alternating through the gait, free during attacks, tricks and slides
+  const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
+  rig._stand = onGround ? damp(rig._stand ?? 0, !p.moving && !free ? 1 : 0, dt, 18) : 0;
+  const cos = Math.cos(rig._phase);
+  for (let i = 0; i < 2; i++) {
+    const k = i === 0 ? cos : -cos; // 1 = mid-stance
+    const gait = p.moving && !free ? smooth(0.05 + 0.3 * p.amp, 0.3 + 0.3 * p.amp, k) : 0;
+    c.feet[i] = Math.max(rig._stand, gait);
+    c.clear[i] = p.moving && !free ? 0.09 * smooth(0, 0.6, -k) : 0;
+    c.flat[i] = Math.max(rig._stand, smooth(0.75, 0.95, k));
+  }
+
+  // hands
+  for (const h of c.hands) { h.kind = null; h.w = 0; h.lift = 0; h.aim = false; }
+  hl.aim = p.aimL; hr.aim = p.aimR;
+  let shape = 'relax';
+  if (p.atkSpec) shape = p.atkSpec.char === 'gwen' ? 'loose' : 'fist';
+  else if (tumbling) shape = 'loose';
+  else if (onGround && p.moving) shape = 'loose';
+  hl.shape = hr.shape = shape;
+  if (s.climbing) {
+    const m = rig._crawl ?? 0;
+    const lA = pos(cos) * m, lB = pos(-cos) * m; // same diagonals as the crawl pose
+    c.footLift[0] = lB; c.footLift[1] = lA;
+    hl.lift = lA; hr.lift = lB;
+    for (const h of c.hands) { h.kind = 'wall'; h.w = c.w; h.shape = 'splay'; }
+  } else if (p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT) {
+    const h = p.move === MOVE.RUN_LEFT ? hr : hl;
+    h.kind = 'side'; h.shape = 'splay';
+    rig._side = damp(rig._side ?? 0, 1, dt, 12);
+    h.w = rig._side;
+  } else if (p.move === MOVE.SLIDE) hr.shape = 'splay';
+  if (p.move !== MOVE.RUN_LEFT && p.move !== MOVE.RUN_RIGHT) rig._side = 0;
+  if (p.aimL || p.aimR) {
+    // thwip as the web leaves, then close on the line
+    const cast = p.atkSpec ? (s.attack.u ?? 0) < (p.atkSpec.pullPeak ?? 0.42) : (s.swingAge ?? 1) < 0.16;
+    const grip = s.point && !p.atkSpec ? 'point' : cast ? 'thwip' : 'grip';
+    if (p.aimL) hl.shape = grip;
+    if (p.aimR) hr.shape = grip;
+  }
+  // three-point landing: the model's right palm meets the ground
+  if (onGround && !p.atkSpec && !s.point && THREE_POINT.has(p.charId)) {
+    const w = smooth(0.35, 0.75, p.land);
+    if (w > 0) { hl.kind = 'ground'; hl.w = w; hl.shape = 'splay'; }
+  }
+}
+const THREE_POINT = new Set(['peter', 'noir']);

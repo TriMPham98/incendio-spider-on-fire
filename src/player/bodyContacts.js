@@ -1,0 +1,343 @@
+import * as THREE from 'three';
+import { palmToSurface } from './handPoses.js';
+
+// ===========================================================================
+// Contact pass for the skinned characters. characterRig.js copies joint rotations from
+// the box rig, whose limbs are a different length, so soles and palms miss the surfaces
+// they should touch. After that copy this pass:
+//   - plants the stance feet (locked in the world), keeps every sole above the ground and
+//     lowers the hips when a planted foot would be out of reach
+//   - puts palms and toes on the wall or ground the pose asks for
+//   - keeps free hands out of the character's own hips, thighs and coat
+// hero.js says what should touch what through rig.contact.
+// Arrays are indexed like the box rig: 0 = armL/legL (model right), 1 = armR/legR (model left).
+// ===========================================================================
+
+const WALL = 0.4; // player.js RADIUS: body centre to the wall while climbing
+const HAND_PAD = 0.03; // half-thickness of a hand
+const BINS = 7;
+
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+const pos = (b, out) => out.setFromMatrixPosition(b.matrixWorld);
+const _m1 = new THREE.Vector3();
+const _m2 = new THREE.Vector3();
+const quat = (b, out) => { b.matrixWorld.decompose(_m1, out, _m2); return out; };
+
+const _pq = new THREE.Quaternion();
+const _wq = new THREE.Quaternion();
+const _dq = new THREE.Quaternion();
+function setWorldQuat(b, q) {
+  b.quaternion.copy(quat(b.parent, _pq).invert().multiply(q));
+  b.updateMatrixWorld(true);
+}
+function rotateWorld(b, delta) {
+  quat(b, _wq).premultiply(delta);
+  setWorldQuat(b, _wq);
+}
+
+const _A = new THREE.Vector3(), _B = new THREE.Vector3(), _C = new THREE.Vector3();
+const _dir = new THREE.Vector3(), _old = new THREE.Vector3(), _pole = new THREE.Vector3(), _nb = new THREE.Vector3();
+
+/** Two-bone IK in world space. Keeps the current bend plane; `hint` settles it for a straight limb. */
+function solveLimb(limb, target, hint) {
+  const A = pos(limb.upper, _A), B = pos(limb.lower, _B), C = pos(limb.end, _C);
+  const la = A.distanceTo(B), lb = B.distanceTo(C);
+  _dir.copy(target).sub(A);
+  const d = clamp(_dir.length(), Math.abs(la - lb) + 1e-3, (la + lb) * 0.998);
+  _dir.normalize();
+  _old.copy(C).sub(A).normalize();
+  _pole.copy(B).sub(A);
+  _pole.addScaledVector(_old, -_pole.dot(_old)).addScaledVector(hint, la * 0.12);
+  _pole.applyQuaternion(_dq.setFromUnitVectors(_old, _dir));
+  _pole.addScaledVector(_dir, -_pole.dot(_dir)).normalize();
+  const x = (la * la - lb * lb + d * d) / (2 * d);
+  const y = Math.sqrt(Math.max(0, la * la - x * x));
+  _nb.copy(A).addScaledVector(_dir, x).addScaledVector(_pole, y);
+  _old.copy(B).sub(A).normalize();
+  rotateWorld(limb.upper, _dq.setFromUnitVectors(_old, _pole.copy(_nb).sub(A).normalize()));
+  pos(limb.lower, _B); pos(limb.end, _C);
+  _old.copy(_C).sub(_B).normalize();
+  _pole.copy(A).addScaledVector(_dir, d).sub(_B).normalize();
+  rotateWorld(limb.lower, _dq.setFromUnitVectors(_old, _pole));
+}
+
+/**
+ * Call with the rig at the origin. `legs`/`arms`: [{ upper, lower, end }] for box sides 0, 1.
+ * `volumes`: [{ bone, to, match(bone) }] parts of the trunk the hands must stay out of.
+ */
+export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hipRoot }) {
+  const g = rig.group;
+  const v = new THREE.Vector3(), t = new THREE.Vector3();
+
+  // ---- dominant bone of every (sampled) vertex, with its bind position
+  const samples = [];
+  for (const m of meshes) {
+    const J = m.geometry.attributes.skinIndex, W = m.geometry.attributes.skinWeight;
+    const stride = J.count > 6000 ? 2 : 1;
+    for (let i = 0; i < J.count; i += stride) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (W.getComponent(i, k) > W.getComponent(i, best)) best = k;
+      samples.push({ bone: m.skeleton.bones[J.getComponent(i, best)], p: m.localToWorld(m.getVertexPosition(i, new THREE.Vector3())) });
+    }
+  }
+  const under = (b, top) => { for (; b; b = b.parent) if (b === top) return true; return false; };
+
+  // ---- soles: heel, ball, toe tip and both edges, in foot-bone space
+  for (const leg of legs) {
+    const mine = samples.filter((s) => under(s.bone, leg.end)).map((s) => s.p);
+    const floor = Math.min(...mine.map((p) => p.y));
+    const low = mine.filter((p) => p.y < floor + 0.025);
+    const pick = (f) => low.reduce((a, b) => (f(b) > f(a) ? b : a));
+    leg.sole = [pick((p) => -p.z), pick((p) => p.z), pick((p) => p.x), pick((p) => -p.x)]
+      .map((p) => leg.end.worldToLocal(p.clone()));
+    leg.toe = leg.sole[1];
+    leg.flat = leg.end.getWorldQuaternion(new THREE.Quaternion()); // bind pose stands flat
+    leg.len = leg.upper.getWorldPosition(new THREE.Vector3()).distanceTo(leg.lower.getWorldPosition(v))
+      + leg.lower.getWorldPosition(v).distanceTo(leg.end.getWorldPosition(t));
+    leg.lock = new THREE.Vector3();
+    leg.planted = false;
+  }
+
+  // ---- trunk volumes: elliptical slices along a bone, measured from the mesh
+  const vols = [];
+  for (const { bone, to, match } of volumes) {
+    const a = bone.getWorldPosition(new THREE.Vector3()), b = to.getWorldPosition(new THREE.Vector3());
+    const axis = b.sub(a);
+    const len = axis.length();
+    axis.normalize();
+    const xA = new THREE.Vector3(1, 0, 0).addScaledVector(axis, -axis.x).normalize();
+    const zA = new THREE.Vector3().crossVectors(xA, axis).normalize();
+    const bins = Array.from({ length: BINS }, () => ({ x: [], z: [] }));
+    for (const s of samples) {
+      if (!match(s.bone)) continue;
+      v.copy(s.p).sub(a);
+      const i = Math.floor((v.dot(axis) / len) * BINS);
+      if (i < 0 || i >= BINS) continue;
+      bins[i].x.push(v.dot(xA)); bins[i].z.push(v.dot(zA));
+    }
+    const span = (list) => {
+      if (list.length < 6) return null;
+      list.sort((p, q) => p - q);
+      const lo = list[Math.floor(list.length * 0.03)], hi = list[Math.ceil(list.length * 0.97) - 1];
+      return [(lo + hi) / 2, (hi - lo) / 2];
+    };
+    const slices = bins.map((q) => { const x = span(q.x), z = span(q.z); return x && z ? { cx: x[0], rx: x[1], cz: z[0], rz: z[1] } : null; });
+    const inv = bone.getWorldQuaternion(new THREE.Quaternion()).invert();
+    for (const d of [axis, xA, zA]) d.applyQuaternion(inv);
+    vols.push({ bone, len, axis, xA, zA, slices, p: new THREE.Vector3(), a: new THREE.Vector3(), x: new THREE.Vector3(), z: new THREE.Vector3() });
+  }
+
+  // ---- arms
+  arms.forEach((arm, i) => {
+    const hand = hands[i];
+    arm.hand = hand;
+    const reach = arm.lower.getWorldPosition(new THREE.Vector3()).distanceTo(arm.end.getWorldPosition(v));
+    arm.palmLen = reach * 0.32; // wrist to the middle of the palm
+    arm.tipLen = reach * 0.62;
+    arm.probes = hand.joints.filter((j) => j.finger >= 0).map((j) => j.bone);
+    arm.lock = new THREE.Vector3();
+    arm.planted = false;
+    arm.push = new THREE.Vector3();
+  });
+
+  let drop = 0; // metres the hips are lowered
+  const rootPos = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const fwd = new THREE.Vector3(), right = new THREE.Vector3(), back = new THREE.Vector3();
+  const yawQ = new THREE.Quaternion(), q = new THREE.Quaternion(), keep = new THREE.Quaternion();
+  const hint = new THREE.Vector3(), into = new THREE.Vector3(), push = new THREE.Vector3();
+
+  const soleLow = (leg) => {
+    let y = Infinity;
+    for (const p of leg.sole) y = Math.min(y, v.copy(p).applyMatrix4(leg.end.matrixWorld).y);
+    return y;
+  };
+
+  // Hold `target` at the spot where the limb was planted, as far as `limit` allows.
+  // Only the components across `normal` are held.
+  function hold(limb, target, on, w, limit, normal) {
+    if (!on) { limb.planted = false; return; }
+    if (!limb.planted) { limb.planted = true; limb.lock.copy(target); }
+    t.copy(limb.lock).sub(target);
+    t.addScaledVector(normal, -t.dot(normal));
+    const l = t.length();
+    if (l > limit) {
+      t.multiplyScalar(limit / l);
+      limb.lock.copy(target).add(t);
+    }
+    target.addScaledVector(t, w);
+  }
+
+  function feetOnGround(c, dt, S) {
+    const floor = rootPos.y;
+    let need = 0;
+    for (let i = 0; i < 2; i++) {
+      const leg = legs[i];
+      let w = c.feet[i];
+      // flatten the sole toward the ground, then find where the ankle has to be
+      quat(leg.end, q);
+      if (w > 0) { q.slerp(_wq.multiplyQuaternions(yawQ, leg.flat), w * (c.flat[i] ?? 1)); setWorldQuat(leg.end, q); }
+      const low = soleLow(leg) - floor;
+      const target = leg.target ??= new THREE.Vector3();
+      pos(leg.end, target);
+      const hip = pos(leg.upper, _A);
+      const L = leg.len * S * 0.995;
+      // a planted foot that would need a very long leg is not on the ground yet
+      t.copy(target); t.y -= low;
+      w *= 1 - smooth(0.05 * S, 0.14 * S, t.distanceTo(hip) - L);
+      if (w > 0) target.y -= low > 0 ? low * w : 0;
+      const clear = c.clear[i] * S * (1 - w);
+      if (low < clear) target.y += clear - low;
+      hold(leg, target, w > 0.05, w, 0.3 * S, up);
+      leg.w = w;
+      if (w > 0.3) {
+        const flat = Math.hypot(target.x - hip.x, target.z - hip.z);
+        const top = Math.sqrt(Math.max(0, L * L - flat * flat));
+        need = Math.max(need, (hip.y - target.y - top) * w);
+      }
+      leg.q = (leg.q ??= new THREE.Quaternion()).copy(q);
+    }
+    need = Math.min(need, 0.14 * S);
+    drop += (need - drop) * (1 - Math.exp(-dt * 25));
+    if (drop > 1e-4) hipRoot.lower(drop / S);
+    for (const leg of legs) {
+      hint.copy(fwd);
+      solveLimb(leg, leg.target, hint);
+      setWorldQuat(leg.end, leg.q);
+    }
+  }
+
+  function feetOnWall(c, S) {
+    for (let i = 0; i < 2; i++) {
+      const leg = legs[i];
+      pos(leg.end, _C); quat(leg.end, keep);
+      const target = leg.target ??= new THREE.Vector3();
+      target.copy(_C);
+      v.copy(leg.toe).applyMatrix4(leg.end.matrixWorld).sub(rootPos);
+      const gap = WALL * S - v.dot(into) - 0.12 * S * c.footLift[i];
+      hold(leg, target, c.footLift[i] < 0.35, c.w * (1 - c.footLift[i]), 0.3 * S, into);
+      target.addScaledVector(into, gap * c.w);
+      // knees stay out to the sides, frog style
+      hint.copy(right).multiplyScalar(i === 0 ? -1 : 1);
+      solveLimb(leg, target, hint);
+      setWorldQuat(leg.end, keep);
+    }
+  }
+
+  function refreshVolumes() {
+    for (const o of vols) {
+      quat(o.bone, q);
+      pos(o.bone, o.p);
+      o.a.copy(o.axis).applyQuaternion(q);
+      o.x.copy(o.xA).applyQuaternion(q);
+      o.z.copy(o.zA).applyQuaternion(q);
+    }
+  }
+
+  // add to `push` whatever it takes to bring point p (already offset by push) out of the body
+  function pushOut(p, pad, S) {
+    for (const o of vols) {
+      _C.copy(p).add(push).sub(o.p);
+      const s = (_C.dot(o.a) / (o.len * S)) * BINS - 0.5;
+      const i = clamp(Math.round(s), 0, BINS - 1);
+      const sl = o.slices[i];
+      if (!sl) continue;
+      const over = s < -0.5 ? -0.5 - s : s > BINS - 0.5 ? s - BINS + 0.5 : 0;
+      if (over >= 1) continue;
+      // interpolate neighbouring slices so the surface has no steps
+      const n = o.slices[clamp(s > i ? i + 1 : i - 1, 0, BINS - 1)] ?? sl;
+      const f = clamp(Math.abs(s - i), 0, 1);
+      const cap = Math.sqrt(1 - over * over);
+      const rx = ((sl.rx + (n.rx - sl.rx) * f) + pad) * S * cap, rz = ((sl.rz + (n.rz - sl.rz) * f) + pad) * S * cap;
+      const dx = _C.dot(o.x) - (sl.cx + (n.cx - sl.cx) * f) * S, dz = _C.dot(o.z) - (sl.cz + (n.cz - sl.cz) * f) * S;
+      const d = Math.hypot(dx / rx, dz / rz);
+      if (d >= 1 || d < 1e-4) continue;
+      const k = 1 / d - 1;
+      push.addScaledVector(o.x, dx * k).addScaledVector(o.z, dz * k);
+    }
+  }
+
+  function handOnSurface(arm, i, h, S) {
+    const hand = arm.hand;
+    pos(arm.end, _C); quat(arm.end, keep);
+    const wrist = arm.target ??= new THREE.Vector3();
+    if (h.kind === 'ground') into.copy(up).negate();
+    else if (h.kind === 'side') into.copy(right).multiplyScalar(i === 0 ? -1 : 1);
+    else into.copy(fwd);
+    // fingers: up the wall and a little outward, or forward along the ground
+    v.copy(h.kind === 'wall' ? up : fwd).addScaledVector(right, (i === 0 ? -1 : 1) * 0.35);
+    palmToSurface(hand, into, v, q);
+    keep.slerp(q, h.w);
+    // palm point of the final orientation
+    const palm = t.copy(hand.along).applyQuaternion(keep).multiplyScalar(arm.palmLen * S)
+      .addScaledVector(into, HAND_PAD * S).clone();
+    wrist.copy(_C);
+    if (h.kind === 'ground') {
+      v.copy(rootPos).addScaledVector(fwd, 0.42 * S).addScaledVector(right, (i === 0 ? -1 : 1) * 0.16 * S).sub(palm);
+      hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
+      wrist.lerp(v, h.w);
+    } else {
+      hold(arm, wrist, h.lift < 0.35, h.w * (1 - h.lift), 0.3 * S, into);
+      const gap = WALL * S - v.copy(wrist).add(palm).sub(rootPos).dot(into) - 0.12 * S * h.lift;
+      wrist.addScaledVector(into, gap * h.w);
+    }
+    hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 1.2);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
+  function handOffBody(arm, S) {
+    push.set(0, 0, 0);
+    for (let pass = 0; pass < 2; pass++) {
+      if (arm.probes.length) for (const b of arm.probes) pushOut(pos(b, v), 0.018, S);
+      else {
+        quat(arm.end, q);
+        _B.copy(arm.hand.along).applyQuaternion(q);
+        pushOut(pos(arm.end, v).addScaledVector(_B, arm.tipLen * S), 0.035, S);
+        pushOut(pos(arm.end, v).addScaledVector(_B, arm.palmLen * S), 0.045, S);
+      }
+      pushOut(pos(arm.end, v), 0.035, S);
+      pushOut(v.lerpVectors(pos(arm.lower, _B), pos(arm.end, _A), 0.55), 0.04, S);
+    }
+    const l = push.length();
+    if (l < 1e-4) return;
+    if (l > 0.3 * S) push.multiplyScalar(0.3 * S / l);
+    quat(arm.end, keep);
+    v.copy(pos(arm.end, _C)).add(push);
+    hint.copy(back);
+    solveLimb(arm, v.clone(), hint);
+    setWorldQuat(arm.end, keep);
+  }
+
+  return {
+    update(dt) {
+      const c = rig.contact;
+      g.parent?.updateWorldMatrix(true, false);
+      g.updateMatrixWorld(true);
+      const root = g.parent ?? g;
+      rootPos.setFromMatrixPosition(root.matrixWorld);
+      const S = root.matrixWorld.getMaxScaleOnAxis();
+      quat(root, yawQ).multiply(q.setFromAxisAngle(up, g.rotation.y));
+      fwd.set(0, 0, 1).applyQuaternion(yawQ);
+      right.set(1, 0, 0).applyQuaternion(yawQ); // toward box side 1
+      back.copy(fwd).negate();
+
+      const upright = Math.cos(g.rotation.x) * Math.cos(g.rotation.z) > 0.75;
+      if (c.mode === 'ground' && upright) feetOnGround(c, dt, S);
+      else {
+        drop = 0;
+        if (c.mode === 'wall') { into.copy(fwd); feetOnWall(c, S); } else legs[0].planted = legs[1].planted = false;
+      }
+      refreshVolumes();
+      for (let i = 0; i < 2; i++) {
+        const h = c.hands[i];
+        if (h.kind && h.w > 0.01) handOnSurface(arms[i], i, h, S);
+        else {
+          arms[i].planted = false;
+          if (!h.aim) handOffBody(arms[i], S);
+        }
+      }
+    },
+  };
+}

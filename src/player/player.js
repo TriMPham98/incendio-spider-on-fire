@@ -3,7 +3,7 @@ import { WORLD } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
-import { buildHero, animate, lerpAngle, applyHeroPalette } from './hero.js';
+import { buildHero, animate, lerpAngle, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
@@ -31,6 +31,21 @@ const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
 const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb steps out around
 const CLEAR_SPEED = 6; // m/s sideways shimmy while stepping out around a protrusion
 const REACH = 1.2; // how far past a protrusion the climb reaches back for the wall behind it
+
+// contact response: momentum is redirected or scrubbed off, never deleted
+const HARD_HIT = 14; // m/s into a wall that forces a braced cling
+const LIP = 1; // m below a roof edge from which the hero mantles instead of climbing
+const RUN_MIN = 9; // m/s along the wall needed to start a wall-run
+const RUN_END = 5; // m/s below which it ends
+const RUN_TIME = 2.2; // s before the feet lose grip
+const RUN_FRICTION = 0.22; // 1/s
+const RUN_STEP = 1; // deepest protrusion (billboard, pilaster) a wall-run steps over without letting go
+const SIDE_STEP = 0.7; // m a fast-moving body is deflected around an edge it clips
+const RUN_HOP = 2; // deepest protrusion a wall-run kicks out around
+const ACCEL_WALK = 36, ACCEL_SPRINT = 45, BRAKE = 60; // m/s^2 on foot
+const OVERSPEED = 13.2; // m/s above which the feet skid instead of braking normally
+const ROLL_IMPACT = 14, ROLL_SPEED = 9; // m/s down / forward that turn a landing into a roll
+const HARD_LAND = 22; // m/s down that costs a recovery when there is no forward speed
 
 const CAM_DIST = 4.5; // third-person, over the right shoulder
 const CAM_MIN_DIST = 0.9;
@@ -66,6 +81,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const skin = createCharacterSkin(rig);
 
   const audio = createAudio();
+  const audioState = { speed: 0, vel: null, grounded: true, swinging: false, zipping: false, tension: 0, skim: 0, steer: 0, yawRate: 0, profile: 'incendio' };
+  let audioYaw = 0;
 
   // ------------------------------------------------------------------ state
   const pos = root.position;
@@ -80,6 +97,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const climbN = new THREE.Vector3(); // wall normal at the start of this climb step
   let clearLeft = 0; // metres still to shimmy outward along wallN around a protrusion
   let noClimbTimer = 0;
+  let contactSpeed = 0; // hardest horizontal hit this frame, along the wall normal
+  let wallRun = false, wallRunT = 0;
+  let absorbT = 0; // s left bracing against a wall after a hard hit
+  let absorbDur = 1;
+  const absorbVel = new THREE.Vector3();
+  let mantleT = -1, mantleDur = 1, mantleEase = 0;
+  const mantleA = new THREE.Vector3(), mantleB = new THREE.Vector3(), mantleC = new THREE.Vector3();
+  const mantleExit = new THREE.Vector3();
+  let tumbleT = -1;
+  let recoverT = 0, recoverDur = 1;
+  let sliding = false;
+  let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
   let facing = 0;
   let time = 0;
   let impact = 0;
@@ -181,15 +210,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     get facing() { return facing; },
     respawn,
     get climbing() { return climbing; },
-    stopClimb() { climbing = false; },
-    // cling to the wall just touched (used when a swing slams into a facade)
-    startClimb() {
-      if (!wallBox || wallBox.max.y - pos.y <= STEP_UP + 1) return false;
-      climbing = true;
-      clearLeft = 0;
-      vel.set(0, 0, 0);
-      return true;
-    },
+    stopClimb() { climbing = false; absorbT = 0; },
+    meetWall,
+    vaultOnto,
     moveBody,
   };
 
@@ -231,7 +254,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   abilities.register(combat);
 
   // --------------------------------------------------------------- helpers
+  function cancelMoves() {
+    wallRun = false;
+    absorbT = 0;
+    mantleT = -1;
+    tumbleT = -1;
+    recoverT = 0;
+    sliding = false;
+  }
+
   function respawn() {
+    cancelMoves();
     swing.cancel(ctx);
     combat.cancel();
     jumpCtrl.reset();
@@ -309,6 +342,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       s.sk = r2(swing.skimIntensity);
       s.sv = swing.variant;
     }
+    if (moveId) {
+      s.mv = moveId;
+      s.mu = r3(moveU);
+    }
     if (combat.active) {
       s.at = combat.activeId;
       s.au = r3(combat.progress);
@@ -336,6 +373,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     );
   }
 
+  // Facades are covered in shallow billboards. Clipping the edge of one at speed should
+  // deflect the body around it, not stop it dead (the sideways version of STEP_UP).
+  function sideStep(axis, b) {
+    if (grounded || climbing || Math.abs(vel[axis]) < RUN_MIN) return false;
+    const o = axis === 'x' ? 'z' : 'x';
+    const plus = b.max[o] + RADIUS + EPS - pos[o], minus = pos[o] - (b.min[o] - RADIUS - EPS);
+    const shift = plus < minus ? plus : -minus;
+    if (Math.abs(shift) > SIDE_STEP) return false;
+    const was = pos[o];
+    pos[o] += shift;
+    for (let i = 0; i < near.length; i++) {
+      if (overlaps(near[i])) { pos[o] = was; return false; }
+    }
+    if (vel[o] * shift < 0) vel[o] = 0;
+    return true;
+  }
+
   function moveAxis(axis, d) {
     if (d === 0) return;
     pos[axis] += d;
@@ -346,6 +400,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         pos.y = b.max.y;
         continue;
       }
+      if (sideStep(axis, b)) continue;
       if (d > 0) {
         pos[axis] = b.min[axis] - RADIUS - EPS;
         wallN.set(axis === 'x' ? -1 : 0, 0, axis === 'z' ? -1 : 0);
@@ -354,9 +409,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         wallN.set(axis === 'x' ? 1 : 0, 0, axis === 'z' ? 1 : 0);
       }
       // climbing, but blocked along the wall rather than into it: the side of a sign
-      if (climbing && Math.abs(axis === 'x' ? climbN.x : climbN.z) < 0.5) sideBox = b;
+      if ((climbing || wallRun) && Math.abs(axis === 'x' ? climbN.x : climbN.z) < 0.5) sideBox = b;
       wallBox = b;
       wallContact = true;
+      contactSpeed = Math.max(contactSpeed, Math.abs(vel[axis]));
       vel[axis] = 0;
     }
   }
@@ -445,6 +501,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return false;
   }
 
+  function blockedAt(x, y, z) {
+    const sx = pos.x, sy = pos.y, sz = pos.z;
+    pos.set(x, y, z);
+    const hit = blockedHere();
+    pos.set(sx, sy, sz);
+    return hit;
+  }
+
   // how far to move out along n so the body clears box b's outer face
   function clearance(b, n) {
     if (n.x > 0.5) return b.max.x + RADIUS + EPS - pos.x;
@@ -454,6 +518,255 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return 0;
   }
 
+  // ------------------------------------------------------------- wall contact
+  // Grab the wall just touched. A hard hit is braced: leftover speed along the wall
+  // bleeds off over a few tenths of a second instead of vanishing.
+  function startCling(inward) {
+    if (!wallBox || wallBox.max.y - pos.y <= STEP_UP) return false;
+    const hit = Math.hypot(inward, vel.y);
+    cancelMoves();
+    climbing = true;
+    clearLeft = 0;
+    if (hit > 8) {
+      absorbDur = absorbT = 0.12 + Math.min(0.25, hit / 160);
+      absorbVel.copy(vel);
+    }
+    if (inward > 7) {
+      audio.thump(inward / 35);
+      shake = Math.max(shake, Math.min(0.2, inward * 0.005));
+    }
+    vel.set(0, 0, 0);
+    return true;
+  }
+
+  // Follow a curve from the current position over an edge (apex) to the standing spot.
+  function startMantle(apexX, apexY, apexZ, endX, endY, endZ, exitX, exitZ, dur, ease) {
+    cancelMoves();
+    climbing = false;
+    grounded = false;
+    mantleT = 0;
+    mantleDur = dur;
+    mantleEase = ease; // 0 = carry the entry speed through, 1 = start from a hang
+    mantleA.copy(pos);
+    mantleB.set(apexX, apexY, apexZ);
+    mantleC.set(endX, endY, endZ);
+    mantleExit.set(exitX, 0, exitZ);
+  }
+
+  // Mantle the lip of the wall just touched, carrying speed over it. False if there is no room.
+  function mantleLip(inward, dur) {
+    if (!wallBox) return false;
+    const top = wallBox.max.y;
+    const keepX = vel.x - wallN.x * (vel.x * wallN.x + vel.z * wallN.z);
+    const keepZ = vel.z - wallN.z * (vel.x * wallN.x + vel.z * wallN.z);
+    const ex = pos.x - wallN.x * (RADIUS + 0.45) + keepX * dur;
+    const ez = pos.z - wallN.z * (RADIUS + 0.45) + keepZ * dur;
+    if (blockedAt(ex, top, ez)) return false; // narrow ledge (sign top) or rooftop clutter
+    const carry = THREE.MathUtils.clamp(inward * 0.6, 3, 14);
+    startMantle(pos.x + keepX * dur * 0.5, top + 0.5, pos.z + keepZ * dur * 0.5, ex, top, ez,
+      keepX - wallN.x * carry, keepZ - wallN.z * carry, dur, inward > 6 ? 0 : 1);
+    return true;
+  }
+
+  // Zip arrival: sling over the edge of box b at `edge`, keeping part of the zip speed.
+  function vaultOnto(b, edge) {
+    const speed = vel.length();
+    const cx = (b.min.x + b.max.x) * 0.5 - edge.x, cz = (b.min.z + b.max.z) * 0.5 - edge.z;
+    let dx = vel.x, dz = vel.z;
+    let l = Math.hypot(dx, dz);
+    if (l < 2 || dx * cx + dz * cz <= 0) { dx = cx; dz = cz; l = Math.hypot(dx, dz) || 1; }
+    dx /= l; dz /= l;
+    const r = RADIUS + 0.05;
+    for (let reach = 1.4; reach > 0.4; reach -= 0.45) {
+      const ex = Math.min(b.max.x - r, Math.max(b.min.x + r, edge.x + dx * reach));
+      const ez = Math.min(b.max.z - r, Math.max(b.min.z + r, edge.z + dz * reach));
+      if (blockedAt(ex, b.max.y, ez)) continue;
+      const carry = THREE.MathUtils.clamp(speed * 0.4, 7, 20);
+      // the curve leaves at 2 * |apex - start| / dur: match that to the zip speed
+      const lift = Math.hypot(edge.x - pos.x, b.max.y + 0.6 - pos.y, edge.z - pos.z);
+      const dur = THREE.MathUtils.clamp(2 * lift / Math.max(speed, 1), 0.15, 0.3);
+      startMantle(edge.x, b.max.y + 0.6, edge.z, ex, b.max.y, ez, dx * carry, dz * carry, dur, 0);
+      return true;
+    }
+    return false;
+  }
+
+  function updateMantle(dt) {
+    const sx = pos.x, sy = pos.y, sz = pos.z;
+    mantleT += dt;
+    const p = Math.min(1, mantleT / mantleDur);
+    const t = p + (p * p * (3 - 2 * p) - p) * mantleEase;
+    const a = (1 - t) * (1 - t), b = 2 * t * (1 - t), c = t * t;
+    pos.x = mantleA.x * a + mantleB.x * b + mantleC.x * c;
+    pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
+    pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
+    if (p >= 1) {
+      mantleT = -1;
+      vel.copy(mantleExit);
+      grounded = true;
+      noClimbTimer = 0.3;
+    } else if (dt > 0) {
+      vel.set((pos.x - sx) / dt, (pos.y - sy) / dt, (pos.z - sz) / dt);
+    }
+  }
+
+  // Mostly sideways along the wall just touched, rather than into it or straight down it.
+  function isGlancing(inward) {
+    const tang = Math.hypot(vel.x, vel.z);
+    return tang >= RUN_MIN && inward <= tang * 1.2 && Math.abs(vel.y) < tang * 1.6 + 6;
+  }
+
+  function startWallRun(inward) {
+    if (!wallBox || wallBox.max.y - pos.y <= LIP) return false;
+    const tang = Math.hypot(vel.x, vel.z);
+    cancelMoves();
+    wallRun = true;
+    wallRunT = 0;
+    const keep = 1 - 0.2 * Math.min(1, inward / tang);
+    vel.x *= keep; vel.z *= keep;
+    audio.thump(0.12 + Math.min(0.4, inward / 40));
+    shake = Math.max(shake, 0.04);
+    return true;
+  }
+
+  // A swing touched a wall. `sustained`: still pressed against it after a moment.
+  // Returns true when the hero let go of the rope to deal with the wall.
+  function meetWall(sustained) {
+    if (!wallBox) return false;
+    if (isGlancing(contactSpeed)) return sustained && !grounded && startWallRun(contactSpeed);
+    if (!sustained && contactSpeed <= HARD_HIT) return false;
+    if (wallBox.max.y - pos.y <= LIP && mantleLip(contactSpeed, 0.2)) return true;
+    return wallBox.max.y - pos.y > STEP_UP + 1 && startCling(contactSpeed);
+  }
+
+  function endWallRun() {
+    wallRun = false;
+    noClimbTimer = 0.25;
+  }
+
+  function updateWallRun(dt, jump, hasInput) {
+    if (jump) {
+      endWallRun();
+      noClimbTimer = 0.35;
+      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true, 0.95);
+      return;
+    }
+    climbN.copy(wallN);
+    wallRunT += dt;
+    const speed = Math.hypot(vel.x, vel.z);
+    if (speed < RUN_END || wallRunT > RUN_TIME) {
+      if (hasInput && _move.dot(climbN) < -0.35 && startCling(0)) return;
+      endWallRun();
+      return;
+    }
+    if (hasInput && _move.dot(climbN) > 0.6) { // steer off the wall
+      vel.addScaledVector(climbN, 3);
+      endWallRun();
+      return;
+    }
+    const tx = vel.x / speed, tz = vel.z / speed;
+
+    let stepOut = 0;
+    // step out over a shallow sign, kick off around a deeper one or pilaster coming up
+    for (let k = 0; k < 2; k++) {
+      _probe.set(pos.x, pos.y + (k ? 1.5 : 0.3), pos.z);
+      _dir.set(tx, 0, tz);
+      const hit = grid.raycast(_probe, _dir, RADIUS + speed * 0.22);
+      if (!hit || hit.normal.dot(_dir) > -0.5) continue;
+      const need = clearance(hit.box, climbN);
+      if (need > RUN_HOP) continue;
+      const eta = Math.max(0.05, (hit.distance - RADIUS) / speed);
+      if (need <= RUN_STEP) {
+        stepOut = Math.max(stepOut, Math.min(need, (need / eta) * dt));
+        continue;
+      }
+      vel.addScaledVector(climbN, Math.min(12, (need + 0.15) / eta));
+      endWallRun();
+      return;
+    }
+
+    // feet carry most of the weight at first, then grip fades; friction also slows a slide down
+    const braking = hasInput && _move.x * tx + _move.z * tz < -0.3;
+    const keep = Math.exp(-(braking ? 2.5 : RUN_FRICTION) * dt);
+    vel.x *= keep; vel.z *= keep;
+    vel.y -= GRAVITY * Math.min(0.9, 0.15 + 0.5 * wallRunT) * dt;
+    if (vel.y < 0) vel.y *= Math.exp(-3 * dt);
+
+    const press = stepOut > 0 ? stepOut : -2 * dt;
+    const contact = moveBody(vel.x * dt + climbN.x * press, vel.y * dt, vel.z * dt + climbN.z * press);
+    if (sideBox) { // ran into an inside corner: brace on the new wall
+      if (!startCling(speed)) endWallRun();
+      return;
+    }
+    if (grounded) { wallRun = false; return; } // ran down onto the street
+    if (contact) {
+      if (vel.y > 0 && wallBox.max.y - pos.y <= LIP && mantleLip(4, 0.2)) return;
+      wallN.copy(climbN);
+      return;
+    }
+    if (stepOut > 0) return;
+    // past a shallow recess or the top edge: reach for the wall before letting go
+    _probe.set(pos.x, pos.y + 0.3, pos.z);
+    _dir.copy(climbN).negate();
+    const back = grid.raycast(_probe, _dir, RADIUS + RUN_STEP);
+    if (back && back.normal.dot(climbN) > 0.9) {
+      const step = Math.min(CLEAR_SPEED * dt, Math.max(0, back.distance - RADIUS - EPS));
+      moveBody(_dir.x * step, 0, _dir.z * step);
+      wallN.copy(climbN);
+      return;
+    }
+    endWallRun();
+  }
+
+  // ------------------------------------------------------------- ground
+  function onLanding() {
+    const h = Math.hypot(vel.x, vel.z);
+    if (impact > ROLL_IMPACT && h > ROLL_SPEED) {
+      tumbleT = 0;
+      const keep = 1 - 0.25 * Math.min(1, (impact - ROLL_IMPACT) / 40);
+      vel.x *= keep; vel.z *= keep;
+    } else if (impact > HARD_LAND) {
+      recoverDur = recoverT = 0.15 + 0.3 * Math.min(1, (impact - HARD_LAND) / 38);
+      vel.x *= 0.4; vel.z *= 0.4;
+      shake = Math.max(shake, Math.min(0.25, impact * 0.005));
+    }
+  }
+
+  function updateGroundVelocity(dt, hasInput, sprint) {
+    const v = Math.hypot(vel.x, vel.z);
+    if (v < 1) tumbleT = -1; // rolled into something
+    const rolling = tumbleT >= 0;
+    sliding = !rolling && v > OVERSPEED && !hasInput;
+    if (rolling || v > OVERSPEED) {
+      // too fast to plant the feet: shed speed gradually and carve, do not snap
+      let dx = vel.x / v, dz = vel.z / v;
+      const along = hasInput ? dx * _move.x + dz * _move.z : 0;
+      let decel = hasInput ? 10 + 0.35 * v : 18 + 0.5 * v;
+      if (hasInput && along < -0.3) decel += 14;
+      if (rolling) decel = 6;
+      if (hasInput && along > -0.9) {
+        const cross = Math.atan2(_move.x * dz - _move.z * dx, along); // +: turn toward +yaw
+        const lim = (rolling ? 1 : 2.2) * dt;
+        const r = THREE.MathUtils.clamp(cross, -lim, lim);
+        const c = Math.cos(r), s = Math.sin(r);
+        const nx = dx * c + dz * s;
+        dz = dz * c - dx * s;
+        dx = nx;
+      }
+      const nv = Math.max(0, v - decel * dt);
+      vel.x = dx * nv; vel.z = dz * nv;
+      return;
+    }
+    const speed = (sprint ? SPRINT : WALK) * (recoverT > 0 ? 0.25 : 1);
+    const ex = _move.x * speed - vel.x, ez = _move.z * speed - vel.z;
+    const e = Math.hypot(ex, ez);
+    if (e < 1e-6) return;
+    const speedingUp = hasInput && vel.x * _move.x + vel.z * _move.z >= v * 0.7 && v < speed;
+    const step = Math.min(e, (speedingUp ? (sprint ? ACCEL_SPRINT : ACCEL_WALK) : BRAKE) * dt);
+    vel.x += (ex / e) * step; vel.z += (ez / e) * step;
+  }
+
+  const _probe = new THREE.Vector3();
   const _fwd = new THREE.Vector3();
   const _right = new THREE.Vector3();
   const _move = new THREE.Vector3();
@@ -517,6 +830,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     time += dt;
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     impact = 0;
+    contactSpeed = 0;
+    const wasGrounded = grounded;
+    recoverT = Math.max(0, recoverT - dt);
 
     _fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
     _right.set(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -527,16 +843,28 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (hasInput) _move.normalize();
     const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
 
-    let jump = jumpQueued;
-    jumpQueued = false;
+    // a jump pressed while recovering or mantling fires as soon as the hero is ready
+    let jump = jumpQueued && recoverT <= 0 && mantleT < 0;
+    if (jump) jumpQueued = false;
 
     const wasSwinging = swing.active;
-    const abilityActive = abilities.update(ctx, dt);
+    const mantling = mantleT >= 0;
+    if (mantling) swing.idle(ctx);
+    const abilityActive = !mantling && abilities.update(ctx, dt);
+    if (abilityActive) cancelMoves();
     // Do not fire an air-jump on the exact same Space press that just detached a swing
     if (wasSwinging && !swing.active && jump) jump = false;
 
-    if (!abilityActive) {
-      if (climbing) {
+    // the swing already moved the body this frame before handing over to the wall
+    const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing);
+    if (!abilityActive && !handedOver) {
+      if (mantleT >= 0) {
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        updateMantle(dt);
+      } else if (wallRun) {
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        updateWallRun(dt, jump, hasInput);
+      } else if (climbing) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
         updateClimb(dt, fz, rx, jump, hasInput);
       } else {
@@ -553,12 +881,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         if (jr.wallKicked) noClimbTimer = Math.max(noClimbTimer, 0.3);
 
         const speed = sprint ? SPRINT : WALK;
-        const tx = _move.x * speed, tz = _move.z * speed;
         if (grounded) {
-          const accel = 14 * dt;
-          vel.x += THREE.MathUtils.clamp(tx - vel.x, -accel * speed, accel * speed);
-          vel.z += THREE.MathUtils.clamp(tz - vel.z, -accel * speed, accel * speed);
+          updateGroundVelocity(dt, hasInput, sprint);
         } else {
+          sliding = false;
           // fluid air control tuned per character while preserving momentum (e.g. after a swing)
           const pre = Math.hypot(vel.x, vel.z);
           if (hasInput) {
@@ -577,15 +903,26 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
         moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
 
-        if (wallContact && noClimbTimer === 0 && hasInput && wallBox &&
-            _move.dot(wallN) < -0.35 && wallBox.max.y - pos.y > STEP_UP) {
-          climbing = true;
-          clearLeft = 0;
-          vel.set(0, 0, 0);
+        if (wallContact && noClimbTimer === 0 && wallBox && wallBox.max.y - pos.y > STEP_UP) {
+          const into = hasInput ? -_move.dot(wallN) : 0; // 1 = steering straight at the wall
+          const height = wallBox.max.y - pos.y;
+          const hard = !grounded && contactSpeed > HARD_HIT;
+          if (isGlancing(contactSpeed)) {
+            if (!grounded && into > -0.35) startWallRun(contactSpeed);
+          } else if (into > 0.35 || (hard && into > -0.35)) {
+            if (!(height <= LIP && mantleLip(contactSpeed, 0.2))) startCling(contactSpeed);
+          }
         }
       }
     } else {
       jumpCtrl.tickPassive(dt, { grounded, swinging: swing.active, climbing, combatActive: combat.active });
+    }
+
+    if (grounded && !wasGrounded && impact > 0 && !abilityActive) onLanding();
+    if (!grounded) { tumbleT = -1; recoverT = 0; sliding = false; }
+    if (tumbleT >= 0) {
+      tumbleT += dt;
+      if (tumbleT >= ROLL_TIME) tumbleT = -1;
     }
 
     // world limits (soft clamp to the Times Square arena bounds)
@@ -616,6 +953,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
     const swinging = swing.active;
+    moveId = MOVE.NONE;
+    moveU = 0;
+    if (!swinging && !combat.active) {
+      if (mantleT >= 0) { moveId = MOVE.MANTLE; moveU = mantleT / mantleDur; }
+      else if (wallRun) {
+        // which side the wall is on, relative to the direction of travel
+        moveId = wallN.x * vel.z - wallN.z * vel.x < 0 ? MOVE.RUN_LEFT : MOVE.RUN_RIGHT;
+      } else if (climbing && absorbT > 0) { moveId = MOVE.ABSORB; moveU = 1 - absorbT / absorbDur; }
+      else if (tumbleT >= 0) { moveId = MOVE.ROLL; moveU = tumbleT / ROLL_TIME; }
+      else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
+      else if (sliding) moveId = MOVE.SLIDE;
+    }
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
     } else if (climbing) {
@@ -626,7 +975,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8);
       facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * rate));
     }
-    pointing = pointWanted && !swinging && !climbing && !combat.active;
+    pointing = pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
     if (pointing && hSpeed < 3) {
       // square up to whoever we are pointing at
       facing = lerpAngle(facing, Math.atan2(pointTarget.x - pos.x, pointTarget.z - pos.z), 1 - Math.exp(-dt * 10));
@@ -639,7 +988,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const u = swing.ropeDir; // anchor -> hand
       const fwdC = -(u.x * Math.sin(facing) + u.z * Math.cos(facing));
       tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
-    } else if (!grounded && !climbing && !combat.active) {
+    } else if (wallRun) {
+      tiltTarget = THREE.MathUtils.clamp(-Math.atan2(vel.y, hSpeed) * 0.6, -0.5, 0.5); // run up or down the face
+    } else if (moveId === MOVE.SLIDE) {
+      tiltTarget = -0.35;
+    } else if (!grounded && !climbing && !combat.active && mantleT < 0) {
       // free flight: dive into a fall, lean back on the rise, more so the faster we travel
       tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10);
     }
@@ -676,9 +1029,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       point: pointing ? pointTarget : null,
       attack: atkState,
       jump: jumpState,
+      move: moveId,
+      moveU,
       charId: skin.wanted,
     });
-    skin.update();
+    skin.update(dt);
     root.updateMatrixWorld(true);
     swing.render(dt);
     attackVfx.update(dt, {
@@ -691,7 +1046,20 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     });
 
     const speed3 = vel.length();
-    audio.update(speed3, swing.tension);
+    let dYaw = yaw - audioYaw;
+    dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+    audioYaw = yaw;
+    audioState.speed = speed3;
+    audioState.vel = vel;
+    audioState.grounded = grounded;
+    audioState.swinging = swinging;
+    audioState.zipping = swing.zipping;
+    audioState.tension = swing.tension;
+    audioState.skim = swing.skimIntensity;
+    audioState.steer = swing.steerInput;
+    audioState.yawRate = dt > 0 ? dYaw / dt : 0;
+    audioState.profile = skin.wanted || 'incendio';
+    audio.update(dt, audioState);
     updateCamera(dt, speed3);
   }
 
@@ -704,6 +1072,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     }
     const up = fz;
     climbN.copy(wallN);
+
+    if (absorbT > 0) { // braced against a hard hit: skid along the wall until the speed is gone
+      absorbT -= dt;
+      absorbVel.multiplyScalar(Math.exp(-8 * dt));
+      vel.copy(absorbVel);
+      const held = moveBody(vel.x * dt - climbN.x * dt, vel.y * dt, vel.z * dt - climbN.z * dt);
+      if (grounded) { climbing = false; absorbT = 0; noClimbTimer = 0.3; return; }
+      if (held && !sideBox && vel.y > 0 && wallBox.max.y - pos.y <= LIP && mantleLip(0, 0.25)) return;
+      if (!held || ceilBox || sideBox) absorbT = 0;
+      wallN.copy(climbN);
+      if (absorbT <= 0) { absorbT = 0; vel.set(0, 0, 0); }
+      return;
+    }
 
     if (clearLeft > 0) { // shimmy out around a sign / ledge lip before climbing on
       const step = Math.min(clearLeft, CLEAR_SPEED * dt);
@@ -753,15 +1134,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       noClimbTimer = 0.2;
       return;
     }
-    if (up > 0 && wallBox && pos.y >= wallBox.max.y - 1.0) { // vault onto roof
-      const sx = pos.x, sy = pos.y, sz = pos.z;
-      pos.y = wallBox.max.y;
-      pos.addScaledVector(wallN, -(RADIUS + 0.45));
-      if (blockedHere()) { pos.set(sx, sy, sz); return; } // narrow ledge (sign top): keep climbing
-      vel.set(0, 0, 0);
-      climbing = false;
-      grounded = true;
-      noClimbTimer = 0.3;
+    if (up > 0 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
+      if (mantleLip(0, 0.28)) audio.vault?.(); // otherwise a narrow ledge: keep climbing
       return;
     }
     if (up < 0 && grounded) { climbing = false; noClimbTimer = 0.3; }
@@ -867,6 +1241,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     setCombatHudHandler: (fn) => { combatHudCb = fn; },
     onCombatHitReceived(impulse, charId, isPull = false) {
       if (swing.active) swing.cancel(ctx);
+      cancelMoves();
       vel.x = (isPull ? 0 : vel.x * 0.35) + (impulse.x || 0);
       vel.y = Math.max(vel.y * 0.25, impulse.y || 0);
       vel.z = (isPull ? 0 : vel.z * 0.35) + (impulse.z || 0);
@@ -894,6 +1269,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     get pointTargetId() { return pointing ? pointTargetId : null; },
     /** Shove the hero (boss hits): knocks them off walls and into the air. */
     knock(vx, vy, vz) {
+      cancelMoves();
       vel.x += vx; vel.y += vy; vel.z += vz;
       if (vy > 0) grounded = false;
       climbing = false;

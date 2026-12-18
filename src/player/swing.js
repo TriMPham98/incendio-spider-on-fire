@@ -43,13 +43,12 @@ export const SWING = {
   ARC_CLEAR: 5,           // m the bottom of the arc should keep above the street
   SMART_REEL: 12,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
   FACADE_RISE: 1.2,       // aimed facade hits are lifted to this * horizontal distance above the hand
-  WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go and clings
+  WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go to run along it or cling
   SUBSTEP: 1 / 120,
   // zip
   ZIP_ACCEL: 85,
   ZIP_STEER: 5,
   ZIP_ARRIVE: 3.5,
-  ZIP_VAULT_SPEED: 7,
   // launch / release
   HOP_V: 7.5,
   RELEASE_UP: 5,
@@ -59,7 +58,6 @@ export const SWING = {
   FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
   BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
   FIRE_TIME: 0.08,        // s for the tether to shoot out
-  BODY_RADIUS: 0.4,
 };
 
 const S = 18; // rope segments
@@ -79,6 +77,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let needRepress = false, wallT = 0;
   let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
   let swingHand = 1;
+  let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
   let pumping = false, steerInput = 0, skimIntensity = 0, twoHanded = false, catchImpact = 0, skimSparkAcc = 0;
   let fadeActive = false, fadeAge = 0;
   const fadeDur = 0.26;
@@ -309,7 +308,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     attachCount++;
     anchorGlow.position.copy(anchor);
     emitBurst(anchor);
-    audio?.fire?.(getCharId(), catchImpact);
+    missArmed = false;
+    const cam = camera.matrixWorld.elements; // first column = camera right
+    const anchorPan = (dx * cam[0] + dz * cam[2]) / hd;
+    audio?.fire?.(getCharId(), catchImpact, { zip, dist: hand.distanceTo(anchor), side: handSide(), anchorPan });
     if (ctx.climbing) ctx.stopClimb();
     if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, 3);
   }
@@ -321,6 +323,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return q * q * (3 - 2 * q);
   }
 
+  // which ear the firing hand is on, seen from behind (swingHand 1 is the hero's left)
+  const handSide = () => (swingHand === 1 ? -1 : 1);
+
   function release(ctx, boost) {
     if (attached && extend > 0.2) {
       for (let i = 0; i <= S; i++) fadeBase[i].copy(path[i]);
@@ -329,6 +334,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       fadeActive = true;
       fadeMat.color.copy(coreMat.color);
     }
+    const wasZip = zipping;
     attached = false; zipping = false; wrapped = false;
     tension = 0; releaseHint = 0;
     pumping = false; steerInput = 0; skimIntensity = 0; twoHanded = false; catchImpact = 0; skimSparkAcc = 0;
@@ -355,24 +361,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       lastReleaseSpeed = vel.length();
       if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
     }
-    audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0);
+    audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide());
   }
   let lastTension = 0;
 
   // vault over a roof edge at zip arrival
   function vault(ctx) {
-    const b = anchorBox;
-    const pos = ctx.pos;
-    const cx = (b.min.x + b.max.x) * 0.5, cz = (b.min.z + b.max.z) * 0.5;
-    let dx = cx - finalAnchor.x, dz = cz - finalAnchor.z;
-    const l = Math.hypot(dx, dz) || 1;
-    dx /= l; dz /= l;
-    const r = P.BODY_RADIUS + 0.05;
-    pos.x = Math.min(b.max.x - r, Math.max(b.min.x + r, finalAnchor.x + dx * 1.4));
-    pos.z = Math.min(b.max.z - r, Math.max(b.min.z + r, finalAnchor.z + dz * 1.4));
-    pos.y = b.max.y;
-    ctx.vel.set(dx * P.ZIP_VAULT_SPEED, 0, dz * P.ZIP_VAULT_SPEED);
+    const box = anchorBox;
     release(ctx, false);
+    needRepress = true; // land first: a zip button still held must not yank straight off again
+    if (!ctx.vaultOnto(box, finalAnchor)) return;
+    audio?.vault?.();
   }
 
   // rope line-of-sight; wrap once around a roof corner or release. Returns false to release.
@@ -506,17 +505,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       attemptCd -= dt;
       previewTimer -= dt;
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
-      if (!fire && !zip) needRepress = false;
+      if (!fire && !zip) { needRepress = false; missArmed = false; }
+      if (firePressed || zipPressed) missArmed = true;
       if ((fire || zip) && !needRepress) {
         if (fire && !zip && ctx.grounded && !ctx.climbing) {
           if (firePressed) { ctx.vel.y = P.HOP_V; hopWait = 0.12; }
         } else if (hopWait <= 0 && attemptCd <= 0) {
           if (pickAnchor(ctx, _e)) attach(ctx, _e, previewBox, zip);
-          else attemptCd = 0.15;
+          else {
+            attemptCd = 0.15;
+            if (missArmed) { missArmed = false; audio?.miss?.(getCharId()); }
+          }
         }
       }
       if (!attached) return false;
-      void firePressed; void zipPressed;
     }
 
     if (spacePressed || (!fire && !zip)) {
@@ -538,9 +540,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     let contact = false;
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat)) contact = true;
 
-    // slammed into a wall mid-swing: let go and cling to it instead of dangling pinned
-    wallT = contact && !zipping ? wallT + dt : 0;
-    if (wallT > P.WALL_STICK_TIME && ctx.startClimb?.()) {
+    // brushing a facade slides along it; staying on it turns into a wall-run or a cling
+    const onWall = contact && !zipping;
+    wallT = onWall ? wallT + dt : 0;
+    if (onWall && ctx.meetWall(wallT > P.WALL_STICK_TIME)) {
       needRepress = true;
       release(ctx, false);
       return false;
@@ -786,6 +789,16 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     name: 'emberTether',
     update,
     render,
+    /** Track the buttons while another move owns the body (mantling), without firing. */
+    idle(ctx) {
+      const keys = ctx.keys;
+      prevFire = !!(keys.KeyE || mouseL);
+      prevZip = !!(keys.KeyQ || mouseR);
+      prevSpace = !!keys.Space;
+      if (!prevFire && !prevZip) needRepress = false;
+      previewOK = false;
+      previewTimer = 0;
+    },
     setPalette,
     /** Drop the tether without a release boost (knockouts, respawns). */
     cancel(ctx) {

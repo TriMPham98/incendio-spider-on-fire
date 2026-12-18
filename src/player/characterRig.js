@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { createHand } from './handPoses.js';
+import { createBodyContacts } from './bodyContacts.js';
 
 // ===========================================================================
 // Skinned characters driven by the procedural box rig in hero.js.
@@ -10,9 +12,10 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 // top of a calibrated rest pose: the GLBs are bound in A/T-poses, so the arm
 // and leg bones are first swung to match the box rig's rest directions (limbs
 // straight down). Twist / helper bones copy the rotation of the bone they
-// shadow, so skin weighted to them does not stay behind. Everything else
-// (clavicles, hands, fingers, feet, hair) keeps its bind-local rotation and
-// follows its parent.
+// shadow, so skin weighted to them does not stay behind. Collarbones lift with the arm,
+// fingers take a named shape (handPoses.js), and bodyContacts.js then corrects the limbs
+// so feet and hands meet the world. Everything else (toes, hair) keeps its bind-local
+// rotation and follows its parent.
 //
 // Side convention: once a model faces +z, its own left (.L / "L") sits at +x
 // and takes the box rig's +x limbs (armR / legR).
@@ -38,6 +41,13 @@ const ends = (n) => [
   [n.footL, (r) => r.legR.foot, n.shinL],
   [n.footR, (r) => r.legL.foot, n.shinR],
 ];
+
+// { clavicles, fingers, thumbs } by model side; bones a skeleton lacks are skipped
+const digits = (clavicle, finger, thumb) => ({
+  clavicles: { L: clavicle('L'), R: clavicle('R') },
+  fingers: { L: [0, 1, 2, 3].map((f) => finger('L', f)), R: [0, 1, 2, 3].map((f) => finger('R', f)) },
+  thumbs: { L: thumb('L'), R: thumb('R') },
+});
 
 const RIGS = {
   // Rigify metarig (Sketchfab adds a numeric suffix)
@@ -65,6 +75,11 @@ const RIGS = {
       ],
       follow: [],
       hands: ['hand.R', 'hand.L'], // gauntlets[0] (box armL, -x), gauntlets[1] (box armR, +x)
+      ...digits(
+        (s) => `shoulder.${s}`,
+        (s, f) => [1, 2, 3].map((j) => `f_${['index', 'middle', 'ring', 'pinky'][f]}.0${j}.${s}`),
+        (s) => [1, 2, 3].map((j) => `thumb.0${j}.${s}`),
+      ),
       palm: [0, 0.35, 0], // in hand-bone units (Rigify bones run along +y)
       hide: null,
     };
@@ -105,6 +120,11 @@ const RIGS = {
         ['Bonehip_L', n.thighR],
       ],
       hands: ['Bip001 R Hand', 'Bip001 L Hand'],
+      ...digits(
+        (s) => `Bip001 ${s} Clavicle`,
+        (s, f) => [`Bip001 ${s} Finger${f + 1}`, `Bip001 ${s} Finger${f + 1}1`],
+        (s) => [`Bip001 ${s} Finger0`, `Bip001 ${s} Finger01`],
+      ),
       palm: [0.065, 0, 0],
       // drop the props baked into the file (Kingpin, web strands) and the unmasked
       // head variant: the masked "wait head" stays
@@ -150,6 +170,11 @@ RIGS.peter = (() => {
     ],
     follow: [],
     hands: ['RightHand', 'LeftHand'],
+    ...digits(
+      (s) => `${s === 'L' ? 'Left' : 'Right'}Shoulder`,
+      (s, f) => [1, 2, 3].map((j) => `${s === 'L' ? 'Left' : 'Right'}Hand${['Index', 'Middle', 'Ring', 'Pinky'][f]}${j}`),
+      (s) => [1, 2, 3].map((j) => `${s === 'L' ? 'Left' : 'Right'}HandThumb${j}`),
+    ),
     palm: [0, 9.0, 0], // cm-scale hand bone (+y runs into the palm/fingers)
     hide: null,
   };
@@ -190,6 +215,11 @@ RIGS.kingpin = (() => {
       ...twists('calf', { l: n.shinL, r: n.shinR }),
     ],
     hands: ['hand_r', 'hand_l'],
+    ...digits(
+      (s) => `clavicle_${s.toLowerCase()}`,
+      (s, f) => [1, 2, 3].map((j) => `${['index', 'middle', 'ring', 'pinky'][f]}_0${j}_${s.toLowerCase()}`),
+      (s) => [1, 2, 3].map((j) => `thumb_0${j}_${s.toLowerCase()}`),
+    ),
     palm: [0, 0, 0],
     hide: null,
   };
@@ -198,6 +228,7 @@ RIGS.kingpin = (() => {
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _qf = new THREE.Quaternion();
+const _e = new THREE.Euler();
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 
@@ -306,7 +337,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
     set,
     get id() { return currentId; },
     get wanted() { return wanted; },
-    update() { current?.update(); },
+    update(dt = 1 / 60) { current?.update(dt); },
     dispose() { token++; detach(); },
   };
 }
@@ -413,6 +444,36 @@ function attach(rig, model, cfg) {
     });
   }
 
+  // ---- collarbones: lift past shoulder height and roll forward with the reach, so raised
+  // arms do not hinge on a frozen shoulder. The arm bones keep their own model-space rotation.
+  for (const [side, arm, out] of [['L', rig.armR, 1], ['R', rig.armL, -1]]) {
+    const bone = findBone(bones, cfg.clavicles[side]);
+    if (!bone) continue;
+    const rest = modelQ(bone, new THREE.Quaternion());
+    drive.set(bone, {
+      rest,
+      get: (q) => {
+        _a.set(0, -1, 0).applyQuaternion(arm.pivot.quaternion); // where the upper arm points
+        const lift = Math.max(0, _a.y + 0.45) * 0.32;
+        relQuat(rig.torso, g, q);
+        return q.multiply(_q2.setFromEuler(_e.set(0, -out * _a.z * 0.22, out * lift)));
+      },
+    });
+  }
+
+  // ---- hands and contacts, measured in the bind pose
+  const box2side = ['R', 'L']; // box side 0 is the model's right
+  const limbOf = (j) => B(cfg.limbs[j][0]);
+  const arms = [{ upper: limbOf(2), lower: limbOf(3) }, { upper: limbOf(0), lower: limbOf(1) }];
+  const legs = [{ upper: limbOf(6), lower: limbOf(7) }, { upper: limbOf(4), lower: limbOf(5) }];
+  arms[0].end = B(cfg.ends[1][0]); arms[1].end = B(cfg.ends[0][0]);
+  legs[0].end = B(cfg.ends[3][0]); legs[1].end = B(cfg.ends[2][0]);
+  const chain = (names) => names.map((n) => findBone(bones, n)).filter(Boolean);
+  const hands = box2side.map((s, i) => createHand(
+    arms[i].end, arms[i].lower,
+    cfg.fingers[s].map(chain).filter((c) => c.length), chain(cfg.thumbs[s]), i === 0 ? -1 : 1,
+  ));
+
   // helpers keep their bind offset from the bone they shadow:
   // helper = leaderNow * leaderBind^-1 * helperBind
   const follow = new Map(); // bone -> { lead: drive entry, offset }
@@ -421,7 +482,7 @@ function attach(rig, model, cfg) {
     const leader = B(leaderName);
     if (!bone) continue;
     const offset = modelQ(leader, new THREE.Quaternion()).invert().multiply(modelQ(bone, new THREE.Quaternion()));
-    follow.set(bone, { lead: drive.get(leader), offset });
+    follow.set(bone, { lead: drive.get(leader), leader, offset });
   }
 
   // roots of the bone forest that hold driven bones, with the constant rotation above each
@@ -435,6 +496,41 @@ function attach(rig, model, cfg) {
   bobRoot.bone.parent.getWorldScale(parentWorldScale);
   const toRootParent = bobRoot.baseQ.clone().invert(); // rig.group axes -> root-parent space
   const hipOffset = new THREE.Vector3();
+
+  // trunk parts the hands must not sink into: each thigh, the hips and the rib cage
+  const armBones = new Set();
+  for (const a of arms) a.upper.parent.traverse((b) => armBones.add(b));
+  const hipBone = B(cfg.hips), headBone = B(cfg.head);
+  const chest = B(cfg.spine.filter(([, key]) => key === 'torso').pop()[0]);
+  const legBones = new Set();
+  for (const l of legs) l.upper.traverse((b) => legBones.add(b));
+  const trunk = (b) => !armBones.has(b) && !legBones.has(b);
+  const lead = new Map(cfg.follow.map(([name, leader]) => [findBone(bones, name), B(leader)]));
+  const thighOf = (leg) => (b) => {
+    for (b = lead.get(b) ?? b; b; b = b.parent) { if (b === leg.lower) return false; if (b === leg.upper) return true; }
+    return false;
+  };
+  const lowered = new THREE.Vector3();
+  const contacts = createBodyContacts({
+    rig, meshes: skinnedMeshes, legs, arms, hands,
+    volumes: [
+      ...legs.map((l) => ({ bone: l.upper, to: l.lower, match: thighOf(l) })),
+      { bone: hipBone, to: chest, match: (b) => trunk(b) && !lead.has(b) },
+      { bone: chest, to: headBone, match: trunk },
+    ],
+    hipRoot: {
+      // lower the whole skeleton by d metres, straight down in the world
+      lower(d) {
+        lowered.set(0, -d, 0).applyQuaternion(_q.copy(g.quaternion).invert())
+          .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
+        bobRoot.bone.position.add(lowered);
+        bobRoot.bone.updateMatrixWorld(true);
+      },
+    },
+  });
+  // helpers that are not children of the bone they shadow must be re-aimed once IK moves it
+  const loose = [...follow].map(([bone, f]) => ({ bone, leader: f.leader, offset: f.offset }))
+    .filter(({ bone, leader }) => { for (let b = bone; b; b = b.parent) if (b === leader) return false; return true; });
 
   g.quaternion.copy(savedQ); g.position.copy(savedP);
   gParent?.add(g);
@@ -469,13 +565,19 @@ function attach(rig, model, cfg) {
   }
   return {
     holder,
-    update() {
+    update(dt) {
+      hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt));
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
       // hip bob, sway and wall hug: driver metres -> root-parent units
       hipOffset.copy(rig.hips.position).setY(rig.hips.position.y - HIPS_REST_Y)
         .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
       bobRoot.bone.position.copy(hipRest).add(hipOffset);
+      contacts.update(dt);
+      for (const { bone, leader, offset } of loose) {
+        leader.getWorldQuaternion(_q).multiply(offset);
+        bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);
+      }
     },
   };
 }

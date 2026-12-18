@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildHero, animate, lerpAngle } from '../player/hero.js';
+import { buildHero, animate, lerpAngle, MOVE, ROLL_TIME } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
 import { getAttack, getCharacterStyle } from '../player/attackData.js';
@@ -391,6 +391,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let jumpU = 0;
   let jumpSeq = 0;
   const _jumpState = { id: null, u: 0, seq: 0, remote: true };
+  let moveId = MOVE.NONE;
+  let moveU = 0;
   let extend = 0;
   let lastAttachCount = -1;
   let time = 0;
@@ -437,6 +439,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       atkU = 0;
       atkHasTarget = false;
     }
+
+    moveId = s.mv || MOVE.NONE;
+    moveU = s.mu || 0;
 
     if (typeof s.jp === 'string' && getJumpTrick(s.jp)) {
       jumpId = s.jp;
@@ -534,6 +539,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     }
 
+    if (moveId === MOVE.ROLL) moveU = Math.min(1, moveU + dt / ROLL_TIME);
+    else if (moveId === MOVE.MANTLE) moveU = Math.min(1, moveU + dt / 0.22); // typical mantle length
+
     let jumpState = null;
     if (jumpId) {
       const jSpec = getJumpTrick(jumpId);
@@ -573,9 +581,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       point: activePoint,
       attack: atkState,
       jump: jumpState,
+      move: moveId,
+      moveU,
       charId: skin.wanted,
     });
-    skin.update();
+    skin.update(dt);
     root.updateMatrixWorld(true);
 
     // Show a floating comic 👉 callout above pointing remote heroes so it reads at any angle/distance
