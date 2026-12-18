@@ -94,6 +94,13 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     leg.sole = [pick((p) => -p.z), pick((p) => p.z), pick((p) => p.x), pick((p) => -p.x)]
       .map((p) => leg.end.worldToLocal(p.clone()));
     leg.toe = leg.sole[1];
+    if (leg.toeBone) {
+      // the ball of the foot carries the push-off; the toes fold back from it
+      leg.toeBind = leg.toeBone.quaternion.clone();
+      leg.tip = leg.toeBone.worldToLocal(leg.end.localToWorld(leg.toe.clone()));
+      const ball = leg.toeBone.getWorldPosition(new THREE.Vector3()).setY(floor + 0.005);
+      leg.roll = [leg.sole[0], leg.end.worldToLocal(ball)];
+    }
     leg.flat = leg.end.getWorldQuaternion(new THREE.Quaternion()); // bind pose stands flat
     leg.len = leg.upper.getWorldPosition(new THREE.Vector3()).distanceTo(leg.lower.getWorldPosition(v))
       + leg.lower.getWorldPosition(v).distanceTo(leg.end.getWorldPosition(t));
@@ -153,11 +160,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   const rootPos = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
   const fwd = new THREE.Vector3(), right = new THREE.Vector3(), back = new THREE.Vector3();
   const yawQ = new THREE.Quaternion(), q = new THREE.Quaternion(), keep = new THREE.Quaternion();
+  const footBasis = new THREE.Matrix4();
   const hint = new THREE.Vector3(), into = new THREE.Vector3(), push = new THREE.Vector3();
 
   const soleLow = (leg) => {
     let y = Infinity;
-    for (const p of leg.sole) y = Math.min(y, v.copy(p).applyMatrix4(leg.end.matrixWorld).y);
+    for (const p of leg.roll ?? leg.sole) y = Math.min(y, v.copy(p).applyMatrix4(leg.end.matrixWorld).y);
     return y;
   };
 
@@ -207,6 +215,22 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const up01 = Math.sin(Math.PI * leg.step);
     if (leg.step >= 1) leg.step = -1;
     return up01 * (0.03 + 0.12 * leg.from.distanceTo(leg.home)) * S;
+  }
+
+  // Fold the toes up where the pitched foot would push them through the ground.
+  // They uncurl over a few frames once the foot leaves.
+  function bendToes(leg, floor, dt, S) {
+    if (!leg.toeBone) return;
+    const ball = pos(leg.toeBone, _A);
+    const tip = v.copy(leg.tip).applyMatrix4(leg.toeBone.matrixWorld);
+    leg.bend = (leg.bend ?? 0) * Math.exp(-dt * 16);
+    if (tip.y >= floor && leg.bend < 0.01) return;
+    _dir.copy(tip).sub(ball);
+    const len = _dir.length();
+    const need = tip.y < floor ? Math.asin(clamp((floor + 0.004 * S - ball.y) / len, -1, 1)) - Math.asin(clamp(_dir.y / len, -1, 1)) : 0;
+    leg.bend = clamp(Math.max(leg.bend, need), 0, 1.05);
+    _pole.set(-_dir.z, 0, _dir.x).normalize(); // horizontal axis; + lifts the tip
+    rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
   }
 
   function feetOnGround(c, dt, S) {
@@ -259,21 +283,33 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + 6 * c.crouch));
       solveLimb(leg, leg.target, hint);
       setWorldQuat(leg.end, leg.q);
+      bendToes(leg, floor, dt, S);
     }
+  }
+
+  // t = what moves a palm or toe at `from` onto `point` of the wall, `depth` in front of the body
+  function onWall(from, point, depth) {
+    t.copy(point).sub(from);
+    t.addScaledVector(into, depth - _A.copy(from).sub(rootPos).dot(into) - t.dot(into));
   }
 
   function feetOnWall(c, S) {
     for (let i = 0; i < 2; i++) {
       const leg = legs[i];
       pos(leg.end, _C); quat(leg.end, keep);
+      // edge of the foot on the wall: toes outward and in, square to the shin
+      const out = i === 0 ? -1 : 1;
+      _B.copy(right).multiplyScalar(0.7 * out).addScaledVector(into, 0.65).addScaledVector(up, 0.1 - 0.5 * c.footLift[i]).normalize();
+      _A.copy(into).multiplyScalar(-0.75).addScaledVector(up, 0.65);
+      _A.addScaledVector(_B, -_A.dot(_B)).normalize();
+      q.setFromRotationMatrix(footBasis.makeBasis(v.crossVectors(_A, _B), _A, _B)).multiply(leg.flat);
+      setWorldQuat(leg.end, keep.slerp(q, c.w));
       const target = leg.target ??= new THREE.Vector3();
-      target.copy(_C);
-      v.copy(leg.toe).applyMatrix4(leg.end.matrixWorld).sub(rootPos);
-      const gap = (WALL - 0.02) * S - v.dot(into) - 0.12 * S * c.footLift[i];
-      hold(leg, target, c.footLift[i] < 0.35, c.w * (1 - c.footLift[i]), 0.3 * S, into);
-      target.addScaledVector(into, gap * c.w);
+      v.copy(leg.toe).applyMatrix4(leg.end.matrixWorld);
+      onWall(v, rig.gait.limbs[2 + i].point, (WALL - 0.02 - 0.12 * c.footLift[i]) * S);
+      target.copy(_C).addScaledVector(t, c.w);
       // knees stay out to the sides, frog style
-      hint.copy(right).multiplyScalar(i === 0 ? -1 : 1);
+      hint.copy(right).multiplyScalar(out * 4).addScaledVector(up, 1.5).addScaledVector(into, -1);
       solveLimb(leg, target, hint);
       setWorldQuat(leg.end, keep);
     }
@@ -333,6 +369,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       v.copy(rootPos).addScaledVector(fwd, 0.36 * S).addScaledVector(right, (i === 0 ? -1 : 1) * 0.42 * S).sub(palm);
       hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
       wrist.lerp(v, h.w);
+    } else if (h.kind === 'wall') {
+      onWall(v.copy(wrist).add(palm), rig.gait.limbs[i].point, (WALL - 0.12 * h.lift) * S);
+      wrist.addScaledVector(t, h.w);
     } else {
       hold(arm, wrist, h.lift < 0.35, h.w * (1 - h.lift), 0.3 * S, into);
       const gap = WALL * S - v.copy(wrist).add(palm).sub(rootPos).dot(into) - 0.12 * S * h.lift;
@@ -367,13 +406,17 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   }
 
   return {
+    floor: 0, // world height under the feet
+    scale: 1, // world scale of the rig
     update(dt) {
       const c = rig.contact;
+      for (const leg of legs) if (leg.toeBone) leg.toeBone.quaternion.copy(leg.toeBind);
       g.parent?.updateWorldMatrix(true, false);
       g.updateMatrixWorld(true);
       const root = g.parent ?? g;
       rootPos.setFromMatrixPosition(root.matrixWorld);
       const S = root.matrixWorld.getMaxScaleOnAxis();
+      this.floor = rootPos.y; this.scale = S;
       quat(root, yawQ).multiply(q.setFromAxisAngle(up, g.rotation.y));
       fwd.set(0, 0, 1).applyQuaternion(yawQ);
       right.set(1, 0, 0).applyQuaternion(yawQ); // toward box side 1

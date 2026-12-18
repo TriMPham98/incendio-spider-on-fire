@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getAttack, sampleAttackPose } from './attackData.js';
 import { getJumpTrick, sampleJumpPose } from './jumpData.js';
+import { createWallGait } from './wallGait.js';
 
 export function lerpAngle(a, b, t) {
   let d = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -118,6 +119,7 @@ export function buildHero(palette = null) {
     gauntlets: [armL.gauntlet, armR.gauntlet],
     glowMats: [ember, amber],
     contact: restContact(),
+    gait: createWallGait(),
     breath: 0, // about -1..1, deeper when winded
   };
 }
@@ -243,7 +245,9 @@ const STANCES = {
 
 /**
  * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
- * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel, sprint,
+ * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel,
+ *      climbSide (m/s along the wall toward the figure's +x), sprint,
+ *      vx, vz (world velocity), look (world Vector3 worth looking at, or null), lookHard (never look away),
  *      time, tension, anchor (world Vector3 of the rope pivot while swinging),
  *      swingHand (0=armL/right, 1=armR/left), twoHanded, swingAge, catchImpact,
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
@@ -259,10 +263,8 @@ export function animate(rig, dt, s) {
   const moving = s.hSpeed > 0.5;
   const amp = Math.min(s.hSpeed / 12, 1);
   const sprint = s.sprint && moving ? 1 : 0;
-  rig._phase = (rig._phase ?? 0) + dt * (s.climbing
-    ? (4 + Math.abs(s.climbVel) * 1.7) * (s.climbVel < 0 ? -1 : 1)
-    // legs sweep back as fast as the ground passes under them, so planted feet do not skate
-    : Math.max(4, Math.min(s.hSpeed, 18) / (0.9 * strideAngle(amp, sprint))));
+  rig._phase = (rig._phase ?? 0) + dt * // legs sweep back as fast as the ground passes under them, so planted feet do not skate
+    Math.max(4, Math.min(s.hSpeed, 18) / (0.9 * strideAngle(amp, sprint)));
 
   const move = s.attack ? MOVE.NONE : (s.move ?? MOVE.NONE);
   const mu = clamp(s.moveU ?? 0, 0, 1);
@@ -288,6 +290,26 @@ export function animate(rig, dt, s) {
   rig._exert = damp(rig._exert ?? 0, effort, dt, effort ? 0.25 : 0.16);
   rig._breath = (rig._breath ?? 0) + dt * breathRate * (1 + 1.6 * rig._exert);
   rig.breath = (Math.sin(rig._breath) + 0.25 * Math.sin(rig._breath * 2)) * breathDepth * (1 + 1.3 * rig._exert);
+
+  // momentum on foot: acceleration along and across the heading, smoothed (m/s^2)
+  const heading = g.rotation.y;
+  const vx = s.vx ?? 0, vz = s.vz ?? 0;
+  rig._mo ??= { vx, vz, fwd: 0, brake: 0, pivot: 0, lead: 0, yaw: heading, rate: 0 };
+  const mo = rig._mo;
+  const afoot = s.grounded && !s.climbing && !s.swinging && !s.attack && (move === MOVE.NONE || move === MOVE.RECOVER);
+  if (dt > 0) {
+    const ax = clamp((vx - mo.vx) / dt, -70, 70), az = clamp((vz - mo.vz) / dt, -70, 70);
+    const along = Math.hypot(vx, vz) > 0.5 ? (vx * ax + vz * az) / Math.hypot(vx, vz) : ax * Math.sin(heading) + az * Math.cos(heading);
+    mo.fwd = damp(mo.fwd, afoot ? along : 0, dt, 12);
+    let turn = heading - mo.yaw;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn)) / dt;
+    mo.rate = damp(mo.rate, clamp(turn, -14, 14), dt, 14);
+    const braking = afoot && mo.fwd < -14 && s.hSpeed > 1;
+    if (braking && mo.brake < 0.1) mo.lead = Math.sin(rig._phase) > 0 ? 1 : 0; // whichever leg is in front takes it
+    mo.brake = damp(mo.brake, braking ? 1 : 0, dt, braking ? 26 : 6);
+    mo.pivot = damp(mo.pivot, afoot ? clamp(mo.rate / 8, -1, 1) : 0, dt, 12);
+    mo.vx = vx; mo.vz = vz; mo.yaw = heading;
+  }
 
   let lLeg = 0, rLeg = 0, lKnee = 0, rKnee = 0, lArm = 0, rArm = 0, lFore = 0, rFore = 0;
   let lArmZ = 0, rArmZ = 0;
@@ -570,11 +592,15 @@ export function animate(rig, dt, s) {
   } else if (s.climbing) {
     // sprawled wall crawl: elbows and knees splayed wide and flat to the wall, hips low.
     // Diagonal pairs move together: box armL + legR (A), then armR + legL (B).
-    rig._crawl = damp(rig._crawl ?? 0, s.climbVel === 0 ? 0 : 1, dt, 8);
+    // wallGait.js says where each limb holds the wall; the trunk works around those holds.
+    const side = s.climbSide ?? 0, climbSpeed = Math.hypot(side, s.climbVel);
+    rig._crawl = damp(rig._crawl ?? 0, climbSpeed > 0.15 ? 1 : 0, dt, 8);
     const m = rig._crawl;
-    const ph = rig._phase;
-    const rA = Math.sin(ph) * m, rB = -rA; // +1 = limb at the top of its reach
-    const lA = pos(Math.cos(ph)) * m, lB = pos(-Math.cos(ph)) * m; // limb peeled off the wall mid-reach
+    if (g.parent) rig.gait.update(dt, g.parent.position, g.rotation.y, g.rotation.z, side, s.climbVel, move === MOVE.ABSORB);
+    const [hA, hB, fB, fA] = rig.gait.limbs;
+    const rA = clamp((hA.reach - hB.reach) / 2, -1, 1), rB = -rA; // +1 = limb at the top of its reach
+    const lA = hA.lift, lB = hB.lift; // limb peeled off the wall mid-reach
+    const toSide = side / Math.max(climbSpeed, 1) * m, down = pos(-s.climbVel) / Math.max(climbSpeed, 1) * m;
     const still = (1 - m) * Math.sin(s.time * 1.6); // breathing while clinging
     // arms: twisted so the elbows bend in the wall plane, upper arms out past horizontal
     lArm = -0.45 + 0.35 * lA; rArm = -0.45 + 0.35 * lB;
@@ -583,13 +609,14 @@ export function animate(rig, dt, s) {
     lFore = -(1.4 - 0.65 * rA); rFore = -(1.4 - 0.65 * rB);
     lHand = -0.35; rHand = -0.35; // palms flat
     // legs: frog splay, knees out, feet flexed so the toes grip
-    lLeg = -0.6 - 0.5 * rB + 0.25 * lB; rLeg = -0.6 - 0.5 * rA + 0.25 * lA;
+    lLeg = -0.6 - 0.5 * rB + 0.25 * fB.lift; rLeg = -0.6 - 0.5 * rA + 0.25 * fA.lift;
     lLegZ = -(0.95 + 0.25 * rB); rLegZ = 0.95 + 0.25 * rA;
     lLegY = -1.15; rLegY = 1.15;
     lKnee = 1.75 + 0.4 * rB; rKnee = 1.75 + 0.4 * rA;
-    lFoot = -0.35 + 0.3 * lB; rFoot = -0.35 + 0.3 * lA;
+    lFoot = -0.35 + 0.3 * fB.lift; rFoot = -0.35 + 0.3 * fA.lift;
     // trunk: hips sink and hug the wall, weight rocks onto the planted diagonal
-    bob = -0.13 + 0.03 * Math.sin(ph * 2) * m + 0.006 * still;
+    // and the body surges up with each pull
+    bob = -0.13 + 0.035 * Math.sin(rig.gait.phase * TAU * 2 - 0.6) * m + 0.006 * still;
     hipsPZ = 0.16;
     hipsPX = -0.07 * rA;
     hipsZ = 0.08 * rA;
@@ -597,7 +624,10 @@ export function animate(rig, dt, s) {
     twist = 0.08 * rA;
     hipsY = -0.06 * rA;
     lean = 0.12;
-    headX = -0.45; headY = 0.12 * rA; // look up the wall, glance toward the reaching hand
+    // look where the climb is going: up the wall, along it, or down past the shoulder
+    headX = -0.45 + 0.6 * down + 0.2 * Math.abs(toSide);
+    headY = 0.12 * rA + 0.7 * toSide + 0.55 * down;
+    bodyRoll = -0.42 * toSide; // head and shoulders lead a sideways crawl
     if (move === MOVE.ABSORB) { // limbs compress against the wall, then push back out
       const c = 1 - mu * mu;
       bob -= 0.14 * c; hipsPZ += 0.1 * c; lean += 0.2 * c;
@@ -768,6 +798,56 @@ export function animate(rig, dt, s) {
     w = 14; z = 0.9;
   }
 
+  // ---- starts, stops and sharp turns
+  if (afoot && !atkSpec && !jumpSpec) {
+    const push = clamp(mo.fwd / 40, 0, 1) * (1 - 0.5 * amp), k = mo.brake, turn = Math.abs(mo.pivot);
+    // driving off: low, chest over the toes
+    bob -= 0.06 * push; lean += 0.16 * push;
+    // braking: heel dug in ahead, hips sat back and low, arms thrown out for balance
+    if (k > 0.01) {
+      const mix = (a, b) => a + (b - a) * k;
+      if (moving) {
+        const R = mo.lead === 1;
+        lLeg = mix(lLeg, R ? 0.3 : -0.55); rLeg = mix(rLeg, R ? -0.55 : 0.3);
+        lKnee = mix(lKnee, R ? 1.05 : 0.3); rKnee = mix(rKnee, R ? 0.3 : 1.05);
+        lFoot = mix(lFoot, R ? 0.3 : -0.2); rFoot = mix(rFoot, R ? -0.2 : 0.3);
+      }
+      lArm = mix(lArm, mo.lead === 1 ? -0.75 : 0.35); rArm = mix(rArm, mo.lead === 1 ? 0.35 : -0.75);
+      lArmZ = mix(lArmZ, -0.45); rArmZ = mix(rArmZ, 0.45);
+      lFore = mix(lFore, -0.7); rFore = mix(rFore, -0.7);
+      bob -= 0.17 * k; lean += 0.2 * k;
+    }
+    // pivoting: sink, and let the chest arrive before the hips
+    bob -= 0.07 * turn; twist += 0.3 * mo.pivot; headY += 0.35 * mo.pivot;
+    lArmZ -= 0.22 * turn; rArmZ += 0.22 * turn;
+  }
+
+  // ---- gaze: hold something interesting for a few seconds, look away, come back
+  const gaze = rig._gaze ??= { on: true, t: 2, w: 0, yaw: 0, pitch: 0 };
+  if ((gaze.t -= dt) < 0) {
+    gaze.on = !gaze.on;
+    gaze.t = gaze.on ? (moving ? 1 : 2.5) + Math.random() * 2.5 : 0.8 + Math.random() * (moving ? 3 : 1.6);
+  }
+  let gazeOn = 0;
+  if (s.look && g.parent && headTrack > 0.5 && !s.climbing && !s.swinging && !wallRun && flip <= 0) {
+    const p = g.parent.position;
+    const dx = s.look.x - p.x, dy = s.look.y - (p.y + 1.65), dz = s.look.z - p.z;
+    let a = Math.atan2(dx, dz) - heading;
+    a = Math.atan2(Math.sin(a), Math.cos(a));
+    if (Math.abs(a) < 1.9 && (gaze.on || s.lookHard || atkSpec)) {
+      gazeOn = 1;
+      gaze.yaw = clamp(a, -1.25, 1.25);
+      gaze.pitch = clamp(-Math.atan2(dy, Math.hypot(dx, dz)), -0.75, 0.6);
+    }
+  }
+  gaze.w = damp(gaze.w, gazeOn, dt, 6);
+  if (gaze.w > 0.01) {
+    // the chest gives a little, the neck does the rest
+    if (!atkSpec) twist += gaze.yaw * 0.2 * gaze.w;
+    headY += (gaze.yaw - (hips.rotation.y + torso.rotation.y) * 0.4 - headY) * gaze.w;
+    headX += (gaze.pitch - torso.rotation.x * 0.5 - headX) * gaze.w;
+  }
+
   if (land > 0.01 && s.grounded && !atkSpec) {
     if (charId === 'gwen') {
       // Graceful balletic plié absorb: tall spine, knees turned out, arms sweeping gently open
@@ -847,7 +927,9 @@ export function animate(rig, dt, s) {
     let dYaw = yaw - (rig._prevYaw ?? yaw);
     dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
     const yawRate = dYaw / dt;
-    if (wallRun) {
+    if (s.climbing) {
+      rollT = bodyRoll;
+    } else if (wallRun) {
       rollT = move === MOVE.RUN_LEFT ? 0.42 : -0.42; // feet to the wall, head out
     } else if (s.swinging && s.anchor && g.parent) {
       // hang from the hands: tip sideways so the body lines up with the rope + carving bank
@@ -864,9 +946,11 @@ export function animate(rig, dt, s) {
   }
   rig._prevYaw = yaw;
   const totalFlip = flip + jumpFlip;
+  // the whole body tips into a start and back against a stop, then rocks upright
+  const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt);
-  g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed ? 18 : 10) + totalFlip;
-  rig._flipPrev = totalFlip;
+  g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed ? 18 : 10) + totalFlip + sway;
+  rig._flipPrev = totalFlip + sway;
   g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : 9, 0.8);
   _v.set(0, 1, 0).applyEuler(g.rotation);
   g.position.set(-_v.x, 1 - _v.y, -_v.z);
@@ -950,6 +1034,7 @@ function updateContact(rig, dt, s, p) {
   const onGround = s.grounded && !s.swinging && !s.climbing && !tumbling;
   c.mode = s.climbing ? 'wall' : onGround ? 'ground' : null;
   c.w = damp(c.w, s.climbing ? 1 : 0, dt, 14);
+  if (!s.climbing) rig.gait.stop();
 
   // feet: both down at rest, alternating through the gait, free during attacks, tricks and slides
   const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
@@ -961,9 +1046,13 @@ function updateContact(rig, dt, s, p) {
   const cos = Math.cos(rig._phase);
   for (let i = 0; i < 2; i++) {
     const k = i === 0 ? cos : -cos; // 1 = mid-stance
-    const gait = p.moving && !free ? smooth(0.05 + 0.3 * p.amp, 0.3 + 0.3 * p.amp, k) : 0;
-    c.feet[i] = Math.max(rig._stand, gait);
-    c.clear[i] = p.moving && !free ? 0.09 * smooth(0, 0.6, -k) : 0;
+    // the trailing foot stays down on its ball a little longer, to push off
+    const push = 0.24 * smooth(0, 0.4, i === 0 ? Math.sin(rig._phase) : -Math.sin(rig._phase));
+    const gait = p.moving && !free ? smooth(0.05 + 0.3 * p.amp - push, 0.3 + 0.3 * p.amp - push, k) : 0;
+    // braking: the front heel stays down, the other leg has no part in it
+    const brake = p.moving && !free ? rig._mo.brake : 0, dug = i === rig._mo.lead ? 1 : 0;
+    c.feet[i] = Math.max(rig._stand, gait + (dug - gait) * brake);
+    c.clear[i] = p.moving && !free ? 0.09 * smooth(0, 0.6, -k) * (1 - brake) : 0;
     c.flat[i] = Math.max(rig._stand, smooth(0.75, 0.95, k));
   }
 
@@ -976,10 +1065,9 @@ function updateContact(rig, dt, s, p) {
   else if (onGround && p.moving) shape = 'loose';
   hl.shape = hr.shape = shape;
   if (s.climbing) {
-    const m = rig._crawl ?? 0;
-    const lA = pos(cos) * m, lB = pos(-cos) * m; // same diagonals as the crawl pose
-    c.footLift[0] = lB; c.footLift[1] = lA;
-    hl.lift = lA; hr.lift = lB;
+    const [armL, armR, legL, legR] = rig.gait.limbs;
+    c.footLift[0] = legL.lift; c.footLift[1] = legR.lift;
+    hl.lift = armL.lift; hr.lift = armR.lift;
     for (const h of c.hands) { h.kind = 'wall'; h.w = c.w; h.shape = 'splay'; }
   } else if (p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT) {
     const h = p.move === MOVE.RUN_LEFT ? hr : hl;

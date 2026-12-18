@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pickLook } from './player/attention.js';
 import { createEnvironment } from './world/environment.js';
 import { createCity } from './world/city.js';
 import { createCityAudio } from './world/cityAudio.js';
@@ -232,6 +233,24 @@ player.combat.setTargetProvider(() => {
   return _combatTargets;
 });
 
+// Heads turn toward Kingpin and each other. Worked out on each client, nothing is sent.
+const _lookTargets = [];
+const _selfTarget = { id: 'self', kind: 'player', pos: player.object.position, height: 1.85, defeated: false };
+function updateLooks() {
+  _lookTargets.length = 0;
+  const bt = boss.getCombatTarget?.();
+  if (bt) _lookTargets.push(bt);
+  for (const r of multiplayer.remotes.values()) {
+    if (r.hasState) _lookTargets.push({ id: r.id, kind: 'player', pos: r.position, height: 1.85, defeated: false });
+  }
+  player.setLook(pickLook(player.object.position, player.facing, _lookTargets));
+  if (!multiplayer.remotes.size) return;
+  _lookTargets.push(_selfTarget);
+  for (const r of multiplayer.remotes.values()) {
+    if (r.hasState) r.setLook(pickLook(r.position, r.facing, _lookTargets, r.id));
+  }
+}
+
 player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
   if (!target) return;
   if (target.kind === 'boss') {
@@ -288,7 +307,10 @@ renderer.setAnimationLoop(() => {
   environment.update(dt);
   city.update(dt);
   pointMeme.update(dt);
-  if (started) player.update(dt);
+  if (started) {
+    updateLooks();
+    player.update(dt);
+  }
   _audioRight.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
   _audioState.grounded = player.grounded;
   _audioState.started = started;

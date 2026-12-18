@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createHand } from './handPoses.js';
 import { createBodyContacts } from './bodyContacts.js';
+import { addCoatBones, coatChains, createCloth } from './cloth.js';
 
 // ===========================================================================
 // Skinned characters driven by the procedural box rig in hero.js.
@@ -14,8 +15,8 @@ import { createBodyContacts } from './bodyContacts.js';
 // straight down). Twist / helper bones copy the rotation of the bone they
 // shadow, so skin weighted to them does not stay behind. Collarbones lift with the arm,
 // fingers take a named shape (handPoses.js), and bodyContacts.js then corrects the limbs
-// so feet and hands meet the world. Everything else (toes, hair) keeps its bind-local
-// rotation and follows its parent.
+// so feet and hands meet the world. cloth.js swings coats and hoods. Everything else
+// keeps its bind-local rotation and follows its parent.
 //
 // Side convention: once a model faces +z, its own left (.L / "L") sits at +x
 // and takes the box rig's +x limbs (armR / legR).
@@ -74,6 +75,7 @@ const RIGS = {
         ['head', 'head', 1],
       ],
       follow: [],
+      toes: { L: 'toe.L', R: 'toe.R' },
       hands: ['hand.R', 'hand.L'], // gauntlets[0] (box armL, -x), gauntlets[1] (box armR, +x)
       ...digits(
         (s) => `shoulder.${s}`,
@@ -119,6 +121,12 @@ const RIGS = {
         ['Bonehip_R', n.thighL], // the helper names are swapped: Bonehip_R sits on the left thigh
         ['Bonehip_L', n.thighR],
       ],
+      toes: { L: 'Bip001 L Toe0', R: 'Bip001 R Toe0' },
+      // the two sides of the hood
+      cloth: {
+        chains: [['Bonehood_L'], ['Bonehood_R']],
+        stiff: [0.16], gravity: 1.5, drag: 0.012, settle: 0.05, max: 0.22, legs: 0, sheet: false,
+      },
       hands: ['Bip001 R Hand', 'Bip001 L Hand'],
       ...digits(
         (s) => `Bip001 ${s} Clavicle`,
@@ -135,12 +143,18 @@ const RIGS = {
 
 // Spider-Man Noir: a static Fortnite mesh rigged in Blender with Miles's Rigify bone
 // names and bone-unit scale (so the same palm offset lands in the hand). The trench
-// coat skirt hangs from `spine` and follows each thigh 40%.
+// coat skirt gets its own bones on load (cloth.js).
 RIGS.noir = {
   ...RIGS.miles,
   url: `${BASE}models/noir.glb`,
   height: 1.95, // includes the fedora
   armSplay: 0.3, // the coat is wider at the hips than Miles's suit
+  prepare: addCoatBones,
+  skirt: 0.34, // metres below the hips the hands must also clear
+  cloth: {
+    chains: coatChains,
+    stiff: [0.05, 0.02, 0.01], gravity: 9, drag: 0.018, settle: 0.05, max: 1.25, legs: 0.13, sheet: true,
+  },
 };
 
 // Peter B. Parker (Into the Spider-Verse): Mixamo-style humanoid skeleton on a
@@ -169,6 +183,7 @@ RIGS.peter = (() => {
       ['Head', 'head', 1],
     ],
     follow: [],
+    toes: { L: 'LeftToeBase', R: 'RightToeBase' },
     hands: ['RightHand', 'LeftHand'],
     ...digits(
       (s) => `${s === 'L' ? 'Left' : 'Right'}Shoulder`,
@@ -214,6 +229,12 @@ RIGS.kingpin = (() => {
       ...twists('thigh', { l: n.thighL, r: n.thighR }),
       ...twists('calf', { l: n.shinL, r: n.shinR }),
     ],
+    toes: { L: 'ball_l', R: 'ball_r' },
+    // jacket hem: five panels a side, front to back
+    cloth: {
+      chains: ['L', 'R'].flatMap((s) => ['A', 'B', 'C', 'D', 'E'].map((p) => [`${s}_Coat_001_${p}1`])),
+      stiff: [0.1], gravity: 2, drag: 0.01, settle: 0.06, max: 0.45, legs: 0.14, sheet: false,
+    },
     hands: ['hand_r', 'hand_l'],
     ...digits(
       (s) => `clavicle_${s.toLowerCase()}`,
@@ -261,6 +282,8 @@ function loadSource(id) {
         if (cfg.hide && mats.some((m) => cfg.hide.test(m.name))) drop.push(o);
       });
       for (const o of drop) o.removeFromParent();
+      scene.updateMatrixWorld(true);
+      cfg.prepare?.(scene);
       return scene;
     });
     p.catch(() => sources.delete(id)); // allow a retry
@@ -358,7 +381,7 @@ function attach(rig, model, cfg) {
       if (o.material.map) o.material.map.anisotropy = 4;
     }
   });
-  const bones = skinnedMeshes[0].skeleton.bones; // every mesh shares one skeleton
+  const bones = [...new Set(skinnedMeshes.flatMap((m) => m.skeleton.bones))];
   const B = (n) => {
     const b = findBone(bones, n);
     if (!b) throw new Error(`bone "${n}" not found`);
@@ -468,6 +491,7 @@ function attach(rig, model, cfg) {
   const legs = [{ upper: limbOf(6), lower: limbOf(7) }, { upper: limbOf(4), lower: limbOf(5) }];
   arms[0].end = B(cfg.ends[1][0]); arms[1].end = B(cfg.ends[0][0]);
   legs[0].end = B(cfg.ends[3][0]); legs[1].end = B(cfg.ends[2][0]);
+  legs[0].toeBone = findBone(bones, cfg.toes.R); legs[1].toeBone = findBone(bones, cfg.toes.L);
   const chain = (names) => names.map((n) => findBone(bones, n)).filter(Boolean);
   const hands = box2side.map((s, i) => createHand(
     arms[i].end, arms[i].lower,
@@ -515,7 +539,7 @@ function attach(rig, model, cfg) {
     rig, meshes: skinnedMeshes, legs, arms, hands,
     volumes: [
       ...legs.map((l) => ({ bone: l.upper, to: l.lower, match: thighOf(l) })),
-      { bone: hipBone, to: chest, below: 0.16, match: (b) => trunk(b) && !lead.has(b) },
+      { bone: hipBone, to: chest, below: cfg.skirt ?? 0.16, match: (b) => trunk(b) && !lead.has(b) },
       { bone: chest, to: headBone, match: trunk },
     ],
     hipRoot: {
@@ -527,6 +551,9 @@ function attach(rig, model, cfg) {
         bobRoot.bone.updateMatrixWorld(true);
       },
     },
+  });
+  const cloth = cfg.cloth && createCloth({
+    chains: cfg.cloth.chains.map(chain).filter((c) => c.length), meshes: skinnedMeshes, legs, cfg: cfg.cloth,
   });
   // helpers that are not children of the bone they shadow must be re-aimed once IK moves it
   const loose = [...follow].map(([bone, f]) => ({ bone, leader: f.leader, offset: f.offset }))
@@ -578,6 +605,7 @@ function attach(rig, model, cfg) {
         leader.getWorldQuaternion(_q).multiply(offset);
         bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);
       }
+      cloth?.update(dt, contacts.scale, rig.contact.mode === 'ground' ? contacts.floor : -Infinity);
     },
   };
 }

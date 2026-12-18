@@ -25,7 +25,8 @@ const WALK = 6;
 const SPRINT = 12;
 const JUMP_V = 9;
 const STEP_UP = 0.55;
-const CLIMB_SPEED = 4.5;
+const CLIMB_SPEED = 3.2, CLIMB_FAST = 4.5; // m/s on a wall, and with Shift held
+const CLIMB_GRIP = 11; // 1/s: how quickly the hands get the body moving or stop it
 const EPS = 0.001;
 const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
 const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb steps out around
@@ -648,6 +649,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return false;
   }
 
+  let look = null;
+  const _look = new THREE.Vector3();
+
   function updateMantle(dt) {
     const sx = pos.x, sy = pos.y, sz = pos.z;
     mantleT += dt;
@@ -925,7 +929,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         updateWallRun(dt, jump, hasInput);
       } else if (climbing) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
-        updateClimb(dt, fz, rx, jump, hasInput);
+        updateClimb(dt, fz, rx, jump, hasInput, sprint);
       } else {
         const jr = jumpCtrl.updateFree(dt, {
           pos, vel, grounded,
@@ -1074,8 +1078,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const atkState = combat.getAttackState();
     const jumpState = jumpCtrl.getJumpState();
     animate(rig, dt, {
-      swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vy: vel.y, grounded, climbing,
-      climbVel: climbing ? vel.y : 0, sprint, time,
+      swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
+      // falling, the eyes go to the next web point; otherwise to whoever main.js picked
+      look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
+      climbVel: climbing ? vel.y : 0,
+      climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       swingHand: swing.hand,
       twoHanded: swing.twoHanded,
@@ -1122,7 +1129,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     updateCamera(dt, speed3);
   }
 
-  function updateClimb(dt, fz, rx, jump, hasInput) {
+  function updateClimb(dt, fz, rx, jump, hasInput, sprint) {
     if (jump) { // character-styled leap off the wall
       climbing = false;
       noClimbTimer = 0.35;
@@ -1154,12 +1161,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       return;
     }
 
-    _dir.copy(_right).multiplyScalar(rx * 3);
+    // ease toward the wanted speed along the wall, the same in every direction
+    _dir.copy(_right).multiplyScalar(rx);
     _dir.addScaledVector(wallN, -_dir.dot(wallN));
-    _dir.addScaledVector(wallN, -0.5);
-
-    vel.set(0, up * CLIMB_SPEED, 0);
-    const contact = moveBody(_dir.x * dt, vel.y * dt, _dir.z * dt);
+    _dir.y = up;
+    if (_dir.lengthSq() > 1) _dir.normalize();
+    _dir.multiplyScalar(sprint ? CLIMB_FAST : CLIMB_SPEED);
+    vel.addScaledVector(wallN, -vel.dot(wallN));
+    vel.lerp(_dir, 1 - Math.exp(-CLIMB_GRIP * dt));
+    if (_dir.lengthSq() === 0 && vel.lengthSq() < 0.01) vel.set(0, 0, 0);
+    const contact = moveBody((vel.x - wallN.x * 0.5) * dt, vel.y * dt, (vel.z - wallN.z * 0.5) * dt);
 
     // a sign, marquee or roof lip juts out overhead or beside us: step out around it
     const blocker = (up > 0 && ceilBox) || sideBox;
@@ -1194,7 +1205,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       return;
     }
     if (up > 0 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
-      if (mantleLip(0, 0.28)) audio.vault?.(); // otherwise a narrow ledge: keep climbing
+      let over = mantleLip(0, 0.28);
+      if (!over) { vel.x = vel.z = 0; over = mantleLip(0, 0.28); } // sideways drift would miss the roof
+      if (over) audio.vault?.(); // otherwise a narrow ledge: keep climbing
       return;
     }
     if (up < 0 && grounded) { climbing = false; noClimbTimer = 0.3; }
@@ -1321,6 +1334,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     setMuted: (m) => audio.setMuted(m),
     isMuted: () => audio.isMuted(),
     setCharacter: (id) => skin.set(id),
+    /** World point the hero should glance at, or null. */
+    setLook(p) { look = p ? _look.copy(p) : null; },
+    get facing() { return facing; },
     /** Point at a world position (easter egg), or stop with null. */
     setPoint(target, targetId = null) {
       pointWanted = Boolean(target);

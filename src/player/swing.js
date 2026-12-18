@@ -828,6 +828,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get ropeDir() { return ropeDir; },
     get wrapped() { return wrapped; },
     get anchor() { return anchor; },
+    get nextAnchor() { return !attached && previewOK ? preview : null; }, // what a web would grab now
     get finalAnchor() { return finalAnchor; },
     get extend() { return extend; },
     get attachCount() { return attachCount; },

@@ -359,6 +359,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const finalAnchor = new THREE.Vector3();
 
   let hasState = false;
+  let look = null;
+  const _look = new THREE.Vector3();
   let facing = 0;
   let targetFacing = 0;
   let tilt = 0;
@@ -569,13 +571,17 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       swingVariant,
       anchor: swinging ? anchor : null,
       tension,
+      vx: vel.x,
       vy: vel.y,
+      vz: vel.z,
+      look,
       flip,
       tilt,
       hSpeed,
       grounded,
       climbing,
       climbVel,
+      climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0,
       sprint,
       time,
       point: activePoint,
@@ -719,6 +725,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     applyState,
     setName,
     setCharacter: (c) => skin.set(c),
+    /** World point this hero should glance at, or null. */
+    setLook(p) { look = p ? _look.copy(p) : null; },
+    get facing() { return facing; },
     get character() { return skin.wanted; },
     update,
     dispose,
