@@ -116,6 +116,8 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     color: 0xff5a00, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending,
     depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
   });
+  let ropeCoreBase = [1, 0.78, 0.4];
+  let burstRgb = [1, 0.6, 0];
   const core = new THREE.Mesh(coreGeo, coreMat);
   const glow = new THREE.Mesh(glowGeo, glowMat);
   core.frustumCulled = glow.frustumCulled = false;
@@ -475,7 +477,7 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
       bv[i * 3 + 1] -= 9 * dt;
       bp[i * 3] += bv[i * 3] * dt; bp[i * 3 + 1] += bv[i * 3 + 1] * dt; bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
       const f = Math.max(0, bl[i] / 0.7);
-      bc[i * 3] = f; bc[i * 3 + 1] = f * f * 0.6; bc[i * 3 + 2] = 0;
+      bc[i * 3] = f * burstRgb[0]; bc[i * 3 + 1] = f * f * burstRgb[1]; bc[i * 3 + 2] = f * burstRgb[2];
     }
     bg.attributes.position.needsUpdate = true;
     bg.attributes.color.needsUpdate = true;
@@ -514,21 +516,41 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     const flick = 0.85 + Math.sin(time * 40) * 0.15;
     writeTube(coreGeo, 0.035 + tension * 0.015, 1);
     writeTube(glowGeo, 0.1, flick * (0.8 + tension * 0.6));
-    coreMat.color.setRGB(1, 0.78 + tension * 0.2, 0.4 + tension * 0.4);
+    coreMat.color.setRGB(
+      Math.min(1, ropeCoreBase[0] + tension * 0.15),
+      Math.min(1, ropeCoreBase[1] + tension * 0.2),
+      Math.min(1, ropeCoreBase[2] + tension * 0.35),
+    );
     core.visible = glow.visible = true;
     anchorGlow.position.copy(finalAnchor);
     anchorGlow.visible = extend >= 1;
     anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
   }
 
+  function setPalette(palette) {
+    if (!palette) return;
+    if (palette.ropeCore) ropeCoreBase = palette.ropeCore;
+    if (palette.ropeGlow != null) glowMat.color.setHex(palette.ropeGlow);
+    if (palette.anchorGlow != null) {
+      anchorGlow.material.color.setHex(palette.anchorGlow);
+      reticle.material.color.setHex(palette.anchorGlow);
+    }
+    if (palette.emberRgb) burstRgb = palette.emberRgb;
+  }
+
   return {
     name: 'emberTether',
     update,
     render,
+    setPalette,
     get active() { return attached; },
     get zipping() { return attached && zipping; },
     get tension() { return tension; },
     get ropeDir() { return ropeDir; },
+    get wrapped() { return wrapped; },
+    get anchor() { return anchor; },
+    get finalAnchor() { return finalAnchor; },
+    get extend() { return extend; },
     get attachCount() { return attachCount; },
     get flipCount() { return flipCount; },
     get releaseCount() { return releaseCount; },

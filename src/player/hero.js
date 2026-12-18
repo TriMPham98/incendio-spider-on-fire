@@ -8,14 +8,20 @@ export function lerpAngle(a, b, t) {
 // ===========================================================================
 // Hero model: soot-black suit, ember-orange emissive seams, amber visor strip.
 // ===========================================================================
-export function buildHero() {
+export function buildHero(palette = null) {
   const suit = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.65, metalness: 0.2 });
   const armor = new THREE.MeshStandardMaterial({ color: 0x24262d, roughness: 0.5, metalness: 0.4 });
   const ember = new THREE.MeshStandardMaterial({
-    color: 0xff5a00, emissive: 0xff4a00, emissiveIntensity: 2.0, roughness: 0.4,
+    color: palette?.seam ?? 0xff5a00,
+    emissive: palette?.seamEmissive ?? 0xff4a00,
+    emissiveIntensity: 2.0,
+    roughness: 0.4,
   });
   const amber = new THREE.MeshStandardMaterial({
-    color: 0xffb020, emissive: 0xffa010, emissiveIntensity: 2.6, roughness: 0.3,
+    color: palette?.visor ?? 0xffb020,
+    emissive: palette?.visorEmissive ?? 0xffa010,
+    emissiveIntensity: 2.6,
+    roughness: 0.3,
   });
   const helmetMat = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.18, metalness: 0.6 });
 
@@ -97,22 +103,30 @@ export function buildHero() {
 
   return {
     _flipPrev: 0,
+    _phase: 0,
     group, hips, torso, head, armL, armR, legL, legR,
     gauntlets: [armL.gauntlet, armR.gauntlet],
     glowMats: [ember, amber],
   };
 }
 
+export function applyHeroPalette(rig, palette) {
+  if (!rig || !palette) return;
+  rig.glowMats[0].color.setHex(palette.seam);
+  rig.glowMats[0].emissive.setHex(palette.seamEmissive);
+  rig.glowMats[1].color.setHex(palette.visor);
+  rig.glowMats[1].emissive.setHex(palette.visorEmissive);
+}
+
 const damp = (cur, target, dt, rate = 14) => cur + (target - cur) * (1 - Math.exp(-dt * rate));
 
-let phase = 0;
 const _v = new THREE.Vector3();
 export function animate(rig, dt, s) {
   const { armL, armR, legL, legR, torso, hips, head } = rig;
   const moving = s.hSpeed > 0.5;
   const amp = Math.min(s.hSpeed / 12, 1);
-  phase += dt * (s.climbing ? 5 + Math.abs(s.climbVel) * 1.5 : 6 + s.hSpeed * 0.9);
-  const sw = Math.sin(phase);
+  rig._phase = (rig._phase ?? 0) + dt * (s.climbing ? 5 + Math.abs(s.climbVel) * 1.5 : 6 + s.hSpeed * 0.9);
+  const sw = Math.sin(rig._phase);
 
   let lLeg = 0, rLeg = 0, lKnee = 0, rKnee = 0, lArm = 0, rArm = 0, lFore = 0, rFore = 0;
   let lean = 0, bob = 0, armSplay = 0;
@@ -145,7 +159,7 @@ export function animate(rig, dt, s) {
     lArm = -sw * a * 0.9; rArm = sw * a * 0.9;
     lFore = -0.5 - amp * 0.7; rFore = -0.5 - amp * 0.7;
     lean = 0.08 + amp * 0.3;
-    bob = Math.abs(Math.cos(phase)) * 0.06 * (1 + amp);
+    bob = Math.abs(Math.cos(rig._phase)) * 0.06 * (1 + amp);
   } else {
     const br = Math.sin(s.time * 2.2);
     lArm = 0.04 * br; rArm = 0.04 * br; armSplay = 0.08 + 0.02 * br;
@@ -183,7 +197,7 @@ export function animate(rig, dt, s) {
 // ===========================================================================
 // Ember particles trailing from the gauntlets (world-space Points).
 // ===========================================================================
-export function buildEmbers(scene) {
+export function buildEmbers(scene, palette = null) {
   const N = 80;
   const positions = new Float32Array(N * 3);
   const colors = new Float32Array(N * 3);
@@ -203,10 +217,14 @@ export function buildEmbers(scene) {
 
   let cursor = 0;
   let acc = 0;
+  let rgb = palette?.emberRgb ?? [1.0, 0.5, 0.0];
   const wp = new THREE.Vector3();
   const MAXLIFE = 0.9;
 
   return {
+    setPalette(nextPalette) {
+      if (nextPalette?.emberRgb) rgb = nextPalette.emberRgb;
+    },
     update(dt, gauntlets, hSpeed, active) {
       acc += dt * (14 + hSpeed * 2.5 + (active ? 10 : 0));
       while (acc >= 1) {
@@ -232,12 +250,17 @@ export function buildEmbers(scene) {
         vels[i * 3] += (Math.random() - 0.5) * 2 * dt;
         vels[i * 3 + 2] += (Math.random() - 0.5) * 2 * dt;
         const f = Math.max(0, life[i] / MAXLIFE);
-        colors[i * 3] = f;
-        colors[i * 3 + 1] = f * f * 0.5;
-        colors[i * 3 + 2] = 0;
+        colors[i * 3] = f * rgb[0];
+        colors[i * 3 + 1] = f * f * rgb[1];
+        colors[i * 3 + 2] = f * rgb[2];
       }
       geo.attributes.position.needsUpdate = true;
       geo.attributes.color.needsUpdate = true;
+    },
+    dispose() {
+      scene.remove(pts);
+      geo.dispose();
+      mat.dispose();
     },
   };
 }

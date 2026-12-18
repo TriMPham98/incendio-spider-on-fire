@@ -75,44 +75,47 @@ export function initTitleScreen({ titleScreen, onEnter }) {
   const webPulses = [];
 
   function spawnEmber(foreground, randomY = false) {
-    const z = foreground ? rand(1.1, 1.65) : rand(0.28, 1.0);
+    const z = foreground ? rand(1.1, 1.7) : rand(0.35, 1.05);
     const palette = EMBER_PALETTE[Math.floor(Math.random() * EMBER_PALETTE.length)];
-    // Bias spawns around the center corridor under the logo while still covering viewport width
-    const centerBias = Math.random() < 0.68;
+    // Distribute across viewport while enriching the central thermal plume around the logo
+    const centerBias = Math.random() < 0.62;
     const x = centerBias
-      ? focus.cx + rand(-focus.artW * 0.75, focus.artW * 0.75)
+      ? focus.cx + rand(-focus.artW * 0.95, focus.artW * 0.95)
       : rand(-40, width + 40);
     const y = randomY ? rand(-20, height + 30) : height + rand(10, 90);
+
+    const maxLife = rand(4.5, 11.0) / Math.sqrt(z);
 
     return {
       x,
       y,
-      vx: rand(-14, 14) * z,
-      vy: -rand(26, 86) * z,
+      vx: rand(-16, 16) * z,
+      vy: -rand(32, 96) * z,
       z,
-      size: foreground ? rand(1.8, 3.6) * z : rand(0.9, 2.5) * z,
-      life: randomY ? rand(0, 1) : 0,
-      maxLife: rand(4.5, 11.5) / Math.sqrt(z),
+      size: foreground ? rand(2.0, 4.0) * z : rand(1.2, 3.0) * z,
+      life: randomY ? rand(0.12, 0.88) * maxLife : 0,
+      maxLife,
       phase: rand(0, Math.PI * 2),
       freq: rand(0.9, 2.6),
       flickerSpeed: rand(5, 13),
-      alpha: foreground ? rand(0.45, 0.9) : rand(0.25, 0.85),
+      alpha: foreground ? rand(0.68, 1.0) : rand(0.48, 0.95),
       palette,
     };
   }
 
   function spawnSmoke(randomY = false) {
+    const maxLife = rand(10, 18);
     return {
-      x: focus.cx + rand(-focus.artW * 0.9, focus.artW * 0.9),
-      y: randomY ? rand(height * 0.15, height * 1.1) : height + rand(40, 180),
+      x: focus.cx + rand(-focus.artW * 1.1, focus.artW * 1.1),
+      y: randomY ? rand(height * 0.12, height * 1.08) : height + rand(40, 180),
       vx: rand(-10, 10),
-      vy: -rand(14, 34),
-      radius: rand(120, 290),
-      alpha: rand(0.025, 0.055),
-      hue: Math.random() < 0.6 ? '205, 38, 52' : '235, 82, 16',
+      vy: -rand(16, 36),
+      radius: rand(140, 320),
+      alpha: rand(0.035, 0.075),
+      hue: Math.random() < 0.55 ? '212, 42, 56' : '245, 92, 18',
       phase: rand(0, Math.PI * 2),
-      life: randomY ? rand(0, 1) : 0,
-      maxLife: rand(10, 18),
+      life: randomY ? rand(0.15, 0.85) * maxLife : 0,
+      maxLife,
     };
   }
 
@@ -122,19 +125,19 @@ export function initTitleScreen({ titleScreen, onEnter }) {
     smokeWisps.length = 0;
     webPulses.length = 0;
 
-    const areaScale = Math.min(1.25, Math.max(0.65, (width * height) / (1440 * 900)));
-    const bgCount = Math.round(105 * areaScale);
-    const fgCount = Math.round(22 * areaScale);
+    const areaScale = Math.min(1.3, Math.max(0.7, (width * height) / (1440 * 900)));
+    const bgCount = Math.round(135 * areaScale);
+    const fgCount = Math.round(28 * areaScale);
 
     for (let i = 0; i < bgCount; i++) bgEmbers.push(spawnEmber(false, true));
     for (let i = 0; i < fgCount; i++) fgEmbers.push(spawnEmber(true, true));
-    for (let i = 0; i < 16; i++) smokeWisps.push(spawnSmoke(true));
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 18; i++) smokeWisps.push(spawnSmoke(true));
+    for (let i = 0; i < 5; i++) {
       webPulses.push({
         spoke: Math.floor(rand(0, 8)),
-        t: rand(0, 1),
-        speed: rand(0.14, 0.24),
-        delay: rand(0, 2.5),
+        t: rand(0.15, 0.85),
+        speed: rand(0.16, 0.28),
+        delay: i < 2 ? 0 : rand(0.3, 2.0),
       });
     }
   }
@@ -217,8 +220,23 @@ export function initTitleScreen({ titleScreen, onEnter }) {
     onEnter?.();
   }
 
+  function onTitleClick(e) {
+    if (e.target?.closest?.('input, textarea, button, [data-no-enter]')) return;
+    triggerEnter();
+  }
+
   function onKeyDown(e) {
     if (ignited || destroyed) return;
+    const inInput = document.activeElement?.matches?.('input, textarea');
+    if (inInput) {
+      if (e.code === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        document.activeElement.blur();
+        triggerEnter();
+      }
+      return;
+    }
     if (e.code === 'Enter' || e.code === 'Space') {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -373,28 +391,40 @@ export function initTitleScreen({ titleScreen, onEnter }) {
       const a = Math.min(1, p.alpha * env * twinkle * (0.9 + boost * 0.16));
       if (a <= 0.01) continue;
 
-      const glowR = p.size * 4.4;
+      const glowR = p.size * 4.6;
       const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowR);
       g.addColorStop(0, `rgba(${p.palette.core}, ${(a * 0.95).toFixed(4)})`);
-      g.addColorStop(0.28, `rgba(${p.palette.glow}, ${(a * 0.55).toFixed(4)})`);
+      g.addColorStop(0.26, `rgba(${p.palette.glow}, ${(a * 0.58).toFixed(4)})`);
       g.addColorStop(1, `rgba(${p.palette.glow}, 0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
       ctx.fill();
 
-      // Velocity streak for fast sparks
-      const speed = Math.hypot(p.vx, p.vy);
-      if (speed > 45) {
-        const tailLen = Math.min(26, speed * 0.13);
-        const dx = (p.vx / speed) * tailLen;
-        const dy = (p.vy / speed) * tailLen;
-        ctx.strokeStyle = `rgba(${p.palette.core}, ${(a * 0.5).toFixed(4)})`;
+      // Crisp incandescent ember core
+      ctx.fillStyle = `rgba(${p.palette.core}, ${Math.min(1, a * 1.15).toFixed(4)})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.7, p.size * 0.52), 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tapered glowing motion trail aligned to actual drift velocity
+      const dxv = p.lastDx ?? p.vx;
+      const dyv = p.lastDy ?? p.vy;
+      const speed = Math.hypot(dxv, dyv);
+      if (speed > 42) {
+        const tailLen = Math.min(28, speed * 0.16);
+        const tx = p.x - (dxv / speed) * tailLen;
+        const ty = p.y - (dyv / speed) * tailLen;
+        const tg = ctx.createLinearGradient(p.x, p.y, tx, ty);
+        tg.addColorStop(0, `rgba(${p.palette.core}, ${(a * 0.65).toFixed(4)})`);
+        tg.addColorStop(0.45, `rgba(${p.palette.glow}, ${(a * 0.3).toFixed(4)})`);
+        tg.addColorStop(1, `rgba(${p.palette.glow}, 0)`);
+        ctx.strokeStyle = tg;
         ctx.lineWidth = Math.max(0.8, p.size * 0.55);
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - dx, p.y - dy);
+        ctx.lineTo(tx, ty);
         ctx.stroke();
       }
     }
@@ -470,8 +500,12 @@ export function initTitleScreen({ titleScreen, onEnter }) {
 
       // Subtle curling thermal turbulence
       const curl = Math.sin(t * p.freq + p.phase + p.y * 0.009) * 26 * p.z;
-      p.x += (p.vx + curl) * dt;
-      p.y += p.vy * draftMult * dt;
+      const moveX = p.vx + curl;
+      const moveY = p.vy * draftMult;
+      p.lastDx = moveX;
+      p.lastDy = moveY;
+      p.x += moveX * dt;
+      p.y += moveY * dt;
 
       // Pointer wind wake
       if (pointer.active && (Math.abs(pointer.vx) > 2 || Math.abs(pointer.vy) > 2)) {
@@ -586,7 +620,7 @@ export function initTitleScreen({ titleScreen, onEnter }) {
   titleScreen.addEventListener('pointerleave', onPointerLeave);
   titleScreen.addEventListener('focusin', onFocusIn);
   titleScreen.addEventListener('focusout', onFocusOut);
-  titleScreen.addEventListener('click', triggerEnter);
+  titleScreen.addEventListener('click', onTitleClick);
   window.addEventListener('keydown', onKeyDown, true);
 
   if (!reducedMotion) {
@@ -603,7 +637,7 @@ export function initTitleScreen({ titleScreen, onEnter }) {
     titleScreen.removeEventListener('pointerleave', onPointerLeave);
     titleScreen.removeEventListener('focusin', onFocusIn);
     titleScreen.removeEventListener('focusout', onFocusOut);
-    titleScreen.removeEventListener('click', triggerEnter);
+    titleScreen.removeEventListener('click', onTitleClick);
     window.removeEventListener('keydown', onKeyDown, true);
     if (bgCtx) bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
     if (fgCtx) fgCtx.clearRect(0, 0, fgCanvas.width, fgCanvas.height);

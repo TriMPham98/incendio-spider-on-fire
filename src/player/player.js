@@ -3,7 +3,7 @@ import { WORLD } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
-import { buildHero, buildEmbers, animate, lerpAngle } from './hero.js';
+import { buildHero, buildEmbers, animate, lerpAngle, applyHeroPalette } from './hero.js';
 import { loadMilesRig } from './milesRig.js';
 
 // ---------------------------------------------------------------------------
@@ -26,8 +26,10 @@ const CLIMB_SPEED = 4.5;
 const EPS = 0.001;
 const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
 
-const CAM_DIST = 7;
+const CAM_DIST = 4.5; // third-person, over the right shoulder
 const CAM_MIN_DIST = 0.9;
+const CAM_HEIGHT = 1.55; // orbit pivot above the feet
+const CAM_SHOULDER = 0.6; // pivot offset to the camera's right
 const CAM_PITCH_MIN = -0.35;
 const CAM_PITCH_MAX = 1.35;
 const FLIP_TIME = 0.7;
@@ -58,8 +60,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   scene.add(root);
   root.position.set(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
   const embers = buildEmbers(scene);
-  let skin = null; // skinned character; the box hero shows until it loads
-  loadMilesRig(rig, (s) => { skin = s; });
+  // the box rig is only the pose source for the skinned character: never drawn,
+  // unless the model fails to load
+  rig.group.traverse((o) => { if (o.isMesh) o.visible = false; });
+  let skin = null;
+  loadMilesRig(rig, (s) => { skin = s; }, () => {
+    rig.group.traverse((o) => { if (o.isMesh) o.visible = true; });
+  });
 
   const audio = createAudio();
 
@@ -77,11 +84,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let impact = 0;
   let tilt = 0;
   let flipT = -1;
+  let lastFlipAngle = 0;
+  let lastSprint = false;
+  const spawnOffset = { x: 0, y: 0, z: 0 };
 
   let yaw = 0.0;
-  let pitch = 0.35;
+  let pitch = 0.22;
   let camDist = CAM_DIST;
-  const camTarget = new THREE.Vector3(pos.x, pos.y + 1.6, pos.z);
+  const camTarget = new THREE.Vector3(pos.x, pos.y + CAM_HEIGHT, pos.z);
+  const camPivot = new THREE.Vector3();
+  const _camRight = new THREE.Vector3();
+  let shoulder = CAM_SHOULDER;
   const lead = new THREE.Vector3();
   let speedSmooth = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
@@ -93,6 +106,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   // ------------------------------------------------------------------ input
   const onKeyDown = (e) => {
+    if (e.target?.matches?.('input, textarea')) return;
     if (e.code === 'Space') {
       e.preventDefault();
       if (!keys.Space) jumpQueued = true;
@@ -141,10 +155,70 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   // --------------------------------------------------------------- helpers
   function respawn() {
-    pos.set(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
+    pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
     vel.set(0, 0, 0);
     climbing = false;
     grounded = false;
+  }
+
+  function setSlotAppearance(palette, offset, relocateIfNearSpawn = false) {
+    if (palette) {
+      applyHeroPalette(rig, palette);
+      embers.setPalette(palette);
+      swing.setPalette(palette);
+    }
+    if (offset) {
+      spawnOffset.x = offset.x || 0;
+      spawnOffset.y = offset.y || 0;
+      spawnOffset.z = offset.z || 0;
+      if (relocateIfNearSpawn) {
+        const distFromDefaultSpawn = Math.hypot(pos.x - WORLD.spawn.x, pos.z - WORLD.spawn.z);
+        if (distFromDefaultSpawn < 4) {
+          pos.set(
+            WORLD.spawn.x + spawnOffset.x,
+            WORLD.spawn.y + spawnOffset.y,
+            WORLD.spawn.z + spawnOffset.z,
+          );
+          camTarget.set(pos.x, pos.y + CAM_HEIGHT, pos.z);
+        }
+      }
+    }
+  }
+
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const r3 = (n) => Math.round(n * 1000) / 1000;
+
+  function getNetworkState() {
+    const swinging = swing.active;
+    const s = {
+      x: r2(pos.x),
+      y: r2(pos.y),
+      z: r2(pos.z),
+      vx: r2(vel.x),
+      vy: r2(vel.y),
+      vz: r2(vel.z),
+      f: r3(facing),
+      ti: r3(tilt),
+      fl: r3(lastFlipAngle),
+      g: grounded,
+      cl: climbing,
+      cv: climbing ? r2(vel.y) : 0,
+      sp: lastSprint,
+      sw: swinging,
+      zp: swing.zipping,
+      tn: r2(swing.tension),
+      wr: swing.wrapped,
+      ac: swing.attachCount,
+    };
+    if (swinging) {
+      s.ax = r2(swing.anchor.x);
+      s.ay = r2(swing.anchor.y);
+      s.az = r2(swing.anchor.z);
+      s.fx = r2(swing.finalAnchor.x);
+      s.fy = r2(swing.finalAnchor.y);
+      s.fz = r2(swing.finalAnchor.z);
+    }
+    return s;
   }
 
   function overlaps(b) {
@@ -377,6 +451,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       }
     }
 
+    lastFlipAngle = flipAngle;
+    lastSprint = sprint;
+
     animate(rig, dt, {
       swinging, flip: flipAngle, tilt, hSpeed, grounded, climbing,
       climbVel: climbing ? vel.y : 0, sprint, time,
@@ -439,7 +516,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // camera lags the hero and looks ahead along velocity
     const k = 1 - Math.exp(-dt * (12 - 5 * sf));
     camTarget.x += (pos.x - camTarget.x) * k;
-    camTarget.y += (pos.y + 1.6 - camTarget.y) * k;
+    camTarget.y += (pos.y + CAM_HEIGHT - camTarget.y) * k;
     camTarget.z += (pos.z - camTarget.z) * k;
     const kl = 1 - Math.exp(-dt * 4);
     const la = 0.14; // seconds of look-ahead
@@ -451,15 +528,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const cp = Math.cos(pitch);
     _dir.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); // target -> camera
 
-    const camMax = CAM_DIST + sf * 5;
+    // shoulder offset, pulled in when a wall is beside the hero
+    _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    let wantShoulder = CAM_SHOULDER;
+    const sideHit = grid.raycast(camTarget, _camRight, CAM_SHOULDER + 0.4);
+    if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
+    shoulder = wantShoulder < shoulder ? wantShoulder : shoulder + (wantShoulder - shoulder) * (1 - Math.exp(-dt * 4));
+    camPivot.copy(camTarget).addScaledVector(_camRight, shoulder);
+
+    const camMax = CAM_DIST + sf * 4;
     let want = camMax;
-    const hit = grid.raycast(camTarget, _dir, camMax + 0.5);
+    const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
     want = Math.max(CAM_MIN_DIST, want);
     if (want < camDist) camDist = want;
     else camDist += (want - camDist) * (1 - Math.exp(-dt * 3));
 
-    camera.position.copy(camTarget).addScaledVector(_dir, camDist);
+    camera.position.copy(camPivot).addScaledVector(_dir, camDist);
     // camera swings out slightly with the lead so the hero stays framed
     camera.position.x += lead.x * 0.6; camera.position.y += lead.y * 0.6; camera.position.z += lead.z * 0.6;
     const sh = shake + tens * 0.02 * sf;
@@ -469,7 +554,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       camera.position.z += Math.sin(time * 53 + 2.1) * sh;
     }
     if (camera.position.x >= WORLD.waterfrontX) camera.position.y = Math.max(camera.position.y, 0.4);
-    camera.lookAt(camTarget.x + lead.x * 0.5, camTarget.y + 0.2 + lead.y * 0.5, camTarget.z + lead.z * 0.5);
+    camera.lookAt(camPivot.x + lead.x * 0.5, camPivot.y + 0.1 + lead.y * 0.5, camPivot.z + lead.z * 0.5);
 
     // roll into turns
     const heading = Math.atan2(vel.x, vel.z);
@@ -484,5 +569,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     updateSpeedLines(dt, Math.max(0, (speedSmooth - 18) / 38));
   }
 
-  return { object: root, update, abilities, respawn, swing, grid };
+  return {
+    object: root,
+    update,
+    abilities,
+    respawn,
+    swing,
+    grid,
+    getNetworkState,
+    setSlotAppearance,
+  };
 }

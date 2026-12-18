@@ -14,6 +14,98 @@
     }
     #hud.visible { opacity: .75; }
 
+    #mp-hud {
+      position: fixed; top: 14px; right: 14px; z-index: 40;
+      min-width: 176px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(10, 9, 12, 0.68);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: #fff;
+      font: 12px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.45s ease 0.2s;
+    }
+    #mp-hud.visible { opacity: 1; }
+    .mp-hud-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.72);
+    }
+    .mp-hud-status {
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .mp-status-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #ffb020;
+      box-shadow: 0 0 8px rgba(255, 176, 32, 0.75);
+    }
+    .mp-status-dot.connected { background: #3be87a; box-shadow: 0 0 8px rgba(59, 232, 122, 0.75); }
+    .mp-status-dot.full, .mp-status-dot.offline { background: #ff4757; box-shadow: 0 0 8px rgba(255, 71, 87, 0.7); }
+    .mp-hud-ping {
+      font-variant-numeric: tabular-nums;
+      color: rgba(255, 255, 255, 0.52);
+    }
+    .mp-roster {
+      list-style: none; margin: 8px 0 0; padding: 8px 0 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .mp-roster:empty { display: none; }
+    .mp-roster-item {
+      display: flex; align-items: center; gap: 7px;
+      font-size: 12px; color: rgba(255, 255, 255, 0.9);
+    }
+    .mp-roster-swatch {
+      width: 8px; height: 8px; border-radius: 50%; flex: none;
+    }
+    .mp-roster-tag {
+      margin-left: auto;
+      font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.45);
+    }
+    .mp-hud-note {
+      margin-top: 6px;
+      font-size: 11px;
+      color: rgba(255, 168, 120, 0.85);
+    }
+
+    #title-mp-bar {
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 2px;
+      cursor: default;
+    }
+    #mp-name-input {
+      width: 150px;
+      padding: 6px 11px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(12, 8, 10, 0.65);
+      color: #fff;
+      font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
+      letter-spacing: 0.06em;
+      text-align: center;
+      outline: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    #mp-name-input::placeholder { color: rgba(255, 255, 255, 0.4); }
+    #mp-name-input:focus {
+      border-color: rgba(255, 122, 36, 0.85);
+      box-shadow: 0 0 14px rgba(255, 102, 30, 0.3);
+    }
+    #title-mp-status {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(12, 8, 10, 0.56);
+      color: rgba(255, 255, 255, 0.78);
+      font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+    }
+
     #title-screen {
       --tilt-x: 0deg;
       --tilt-y: 0deg;
@@ -30,7 +122,6 @@
       overflow: hidden;
       cursor: pointer;
       user-select: none; -webkit-user-select: none;
-      perspective: 1100px;
       transition: opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1);
     }
     #title-screen::after {
@@ -54,13 +145,13 @@
       position: relative;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: clamp(18px, 3.2vh, 36px);
+      max-width: 100%;
     }
 
     #title-art-stack {
       position: relative;
-      height: min(74vh, 720px, calc(86vw * 2022 / 1262));
+      width: min(84vw, 410px, calc(66vh * 1262 / 2022));
       aspect-ratio: 1262 / 2022;
-      max-width: min(86vw, 520px);
       mix-blend-mode: screen;
       transform: perspective(1100px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
       scale: 1;
@@ -398,11 +489,29 @@
         </div>
       </div>
       <div id="title-prompt">
+        <div id="title-mp-bar" data-no-enter>
+          <input id="mp-name-input" type="text" maxlength="16" placeholder="Callsign (optional)" autocomplete="off" spellcheck="false" aria-label="Player callsign" />
+          <div id="title-mp-status" aria-live="polite">
+            <span class="mp-status-dot" id="title-mp-dot"></span>
+            <span id="title-mp-text">Connecting...</span>
+          </div>
+        </div>
         <span class="title-enter">Enter</span>
         <span class="title-hint">Click or press Enter to play</span>
       </div>
     </div>
     <canvas id="title-fx-fg" class="title-fx-canvas" aria-hidden="true"></canvas>
+  </div>
+  <div id="mp-hud" aria-live="polite">
+    <div class="mp-hud-header">
+      <span class="mp-hud-status">
+        <span class="mp-status-dot" id="mp-hud-dot"></span>
+        <span id="mp-hud-count">Connecting...</span>
+      </span>
+      <span class="mp-hud-ping" id="mp-hud-ping"></span>
+    </div>
+    <ul class="mp-roster" id="mp-roster"></ul>
+    <div class="mp-hud-note" id="mp-hud-note" hidden></div>
   </div>
   <div id="hud">Click to look · WASD move · Space jump · Shift sprint</div>
   <script type="module" src="/src/main.js"></script>

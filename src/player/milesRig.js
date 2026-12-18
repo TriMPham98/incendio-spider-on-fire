@@ -6,7 +6,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 //
 // The box rig keeps running (hidden) as the pose source. Each frame every
 // mapped bone takes its driver's model-space rotation (relative to rest) on
-// top of a calibrated rest pose: the GLB is bound in a T-pose, so the arm and
+// top of a calibrated rest pose: the GLB is bound in an A-pose, so the arm and
 // leg bones are first swung to match the box rig's rest directions (limbs
 // straight down). Unmapped bones (clavicles, hands, fingers, feet) keep their
 // bind-local rotation and follow their parents.
@@ -14,19 +14,20 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 const URL = `${import.meta.env?.BASE_URL ?? "/"}models/miles.glb`;
 const HEIGHT = 1.9; // metres, head top to soles
+const ARM_SPLAY = 0.22; // outward lean of the rest-pose upper arms (tan of the angle)
 
 // Bone name prefix (Rigify metarig, Sketchfab adds a numeric suffix).
 // side: the box rig's arm/leg at +x (armR/legR) or -x (armL/legL); the GLB's .L
 // bones sit at +x once the model faces +z, so they take the +x driver.
 const LIMBS = [
-  ['upper_arm.L', (r) => r.armR.pivot, 'pivot'],
-  ['forearm.L', (r) => r.armR.fore, 'fore'],
-  ['upper_arm.R', (r) => r.armL.pivot, 'pivot'],
-  ['forearm.R', (r) => r.armL.fore, 'fore'],
-  ['thigh.L', (r) => r.legR.pivot, 'pivot'],
-  ['shin.L', (r) => r.legR.shin, 'shin'],
-  ['thigh.R', (r) => r.legL.pivot, 'pivot'],
-  ['shin.R', (r) => r.legL.shin, 'shin'],
+  ['upper_arm.L', (r) => r.armR.pivot],
+  ['forearm.L', (r) => r.armR.fore],
+  ['upper_arm.R', (r) => r.armL.pivot],
+  ['forearm.R', (r) => r.armL.fore],
+  ['thigh.L', (r) => r.legR.pivot],
+  ['shin.L', (r) => r.legR.shin],
+  ['thigh.R', (r) => r.legL.pivot],
+  ['shin.R', (r) => r.legL.shin],
 ];
 // spine chain: [bone, driver, fraction of the driver's rotation relative to its parent's]
 const SPINE = [
@@ -44,8 +45,11 @@ const _q2 = new THREE.Quaternion();
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 
-const findBone = (bones, name) =>
-  bones.find((b) => b.name === name || b.name.replace(/_\d+$/, '') === name);
+// GLTFLoader sanitizes node names (drops '.'), so compare in that form.
+const findBone = (bones, name) => {
+  const want = name.replace(/\./g, '');
+  return bones.find((b) => b.name.replace(/_\d+$/, '') === want);
+};
 
 // Rotation of `node` relative to `top`, from local quaternions (no matrixWorld needed).
 function relQuat(node, top, out) {
@@ -54,9 +58,11 @@ function relQuat(node, top, out) {
   return out;
 }
 
-export function loadMilesRig(rig, onReady) {
-  new GLTFLoader().load(URL, (gltf) => onReady(attachMiles(rig, gltf.scene)), undefined,
-    (err) => console.warn('[miles] model failed to load, keeping box hero', err));
+export function loadMilesRig(rig, onReady, onError) {
+  new GLTFLoader().load(URL, (gltf) => onReady(attachMiles(rig, gltf.scene)), undefined, (err) => {
+    console.warn('[miles] model failed to load, falling back to the box hero', err);
+    onError?.(err);
+  });
 }
 
 export function attachMiles(rig, model) {
@@ -66,17 +72,17 @@ export function attachMiles(rig, model) {
   holder.add(model);
   g.add(holder);
 
-  let skinned = null;
+  const skinnedMeshes = [];
   model.traverse((o) => {
     if (o.isSkinnedMesh) {
-      skinned ??= o;
+      skinnedMeshes.push(o);
       o.castShadow = true;
       o.receiveShadow = true;
       o.frustumCulled = false; // bounds are bind-pose only
       if (o.material.map) o.material.map.anisotropy = 4;
     }
   });
-  const bones = skinned.skeleton.bones;
+  const bones = skinnedMeshes[0].skeleton.bones; // body and eyes share one skeleton
   const B = (n) => findBone(bones, n);
 
   // ---- orient: up = hips->head, left = R arm -> L arm; want up=+Y, left=+X, fwd=+Z
@@ -93,8 +99,13 @@ export function attachMiles(rig, model) {
   g.updateMatrixWorld(true);
 
   // ---- scale + ground: soles at y=0 (rig.group's origin is the feet), height = HEIGHT
-  skinned.computeBoundingBox();
-  const box = skinned.boundingBox.clone().applyMatrix4(skinned.matrixWorld);
+  // skinned vertices in world space (computeBoundingBox ignores the armature's own scale)
+  const box = new THREE.Box3();
+  const vtx = new THREE.Vector3();
+  for (const m of skinnedMeshes) {
+    const n = m.geometry.attributes.position.count;
+    for (let i = 0; i < n; i += 5) box.expandByPoint(m.localToWorld(m.getVertexPosition(i, vtx)));
+  }
   const s = HEIGHT / (box.max.y - box.min.y);
   holder.scale.setScalar(s);
   holder.position.set(-(box.min.x + box.max.x) / 2 * s, -box.min.y * s, -(box.min.z + box.max.z) / 2 * s);
@@ -112,7 +123,11 @@ export function attachMiles(rig, model) {
     const bone = B(name);
     const child = bone.children.find((c) => c.isBone);
     const rest = modelQ(bone, new THREE.Quaternion());
-    const align = new THREE.Quaternion().setFromUnitVectors(dirTo(bone, child, _a), _b.set(0, -1, 0));
+    // rest direction: straight down like the box rig; upper arms splay out a little so
+    // the hands clear the hips (the skinned body is narrower than the box hero)
+    const side = Math.sign(wp(bone, _b).x);
+    _b.set(name.startsWith('upper_arm') ? side * ARM_SPLAY : 0, -1, 0).normalize();
+    const align = new THREE.Quaternion().setFromUnitVectors(dirTo(bone, child, _a), _b);
     rest.premultiply(align);
     const driver = getDriver(rig);
     drive.set(bone, { rest, get: (out) => relQuat(driver, g, out) });
