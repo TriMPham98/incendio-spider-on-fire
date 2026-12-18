@@ -363,17 +363,35 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     }
   }
 
+  function footOver(b) {
+    return pos.x + RADIUS > b.min.x && pos.x - RADIUS < b.max.x &&
+      pos.z + RADIUS > b.min.z && pos.z - RADIUS < b.max.z;
+  }
+
+  function plantOn(b) {
+    pos.y = b.max.y;
+    if (vel.y < 0) { if (-vel.y > impact) impact = -vel.y; vel.y = 0; }
+    grounded = true;
+  }
+
   function moveY(dy) {
     const prevY = pos.y;
     pos.y += dy;
     grounded = false;
     for (let i = 0; i < near.length; i++) {
       const b = near[i];
+      if (!footOver(b)) continue;
+      // overlaps() ignores the top 2cm, so feet resting exactly on a roof are not
+      // "inside" it. One gravity step sinks only ~7mm, which never re-enters that
+      // band; the next step does, then snaps back. grounded flipped every frame and
+      // the idle pose strobed into the falling pose. Catch the surface on the way down.
+      if (dy <= 0 && prevY >= b.max.y - 0.05 && pos.y <= b.max.y + 0.02) {
+        plantOn(b);
+        continue;
+      }
       if (!overlaps(b)) continue;
       if (prevY >= b.max.y - 0.05 || (dy <= 0 && prevY + HEIGHT > b.min.y + 0.05)) {
-        pos.y = b.max.y; // land on top
-        if (vel.y < 0) { if (-vel.y > impact) impact = -vel.y; vel.y = 0; }
-        grounded = true;
+        plantOn(b);
       } else if (prevY + HEIGHT <= b.min.y + 0.05) {
         pos.y = b.min.y - HEIGHT; // bonk head
         if (vel.y > 0) vel.y = 0;
