@@ -109,7 +109,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     s.p.copy(s.base).addScaledVector(_b, len);
   };
 
-  function step(S, floor, share) {
+  function step(S, floor, share, wall) {
     for (const ch of list) {
       walk(ch, S, (s, axis, rq, len) => {
         // velocity: own inertia, eased toward the body's, slowed by the air
@@ -134,7 +134,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         }
       }
     }
-    if (caps.length || floor > -Infinity) {
+    if (caps.length || floor > -Infinity || wall) {
       for (const ch of list) {
         for (const s of ch) {
           for (let i = 0; i < ends.length; i++) {
@@ -156,14 +156,18 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             if (lat2 < r * r) s.p.addScaledVector(_d, Math.max(0, Math.sqrt(r * r - lat2) - side));
           }
           if (s.p.y < floor + 0.02 * S) s.p.y = floor + 0.02 * S;
+          if (wall) {
+            const dist = _b.copy(s.p).sub(wall.point).dot(wall.normal);
+            if (dist < 0) s.p.addScaledVector(wall.normal, -dist);
+          }
         }
       }
     }
   }
 
   return {
-    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground. */
-    update(dt, S, floor) {
+    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null. */
+    update(dt, S, floor, wall = null) {
       if (!list.length) return;
       const top = list[0][0].bone.parent;
       top.updateWorldMatrix(true, false);
@@ -181,7 +185,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       const n = Math.floor(acc / STEP + 1e-4);
       if (n > 0) {
         const share = move.multiplyScalar(STEP / Math.max(dt, STEP * 0.25)); // body travel per step
-        for (let i = 0; i < n; i++) step(S, floor, share);
+        for (let i = 0; i < n; i++) step(S, floor, share, wall);
         acc -= n * STEP;
       } else for (const ch of list) for (const s of ch) { s.p.add(move); s.prev.add(move); } // high refresh rates: ride along
       // aim the bones at the particles

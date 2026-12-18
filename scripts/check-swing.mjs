@@ -4,6 +4,7 @@ globalThis.window = { addEventListener() {} };
 globalThis.document = { addEventListener() {}, pointerLockElement: null };
 const THREE = await import('three');
 const { createSwing, SWING } = await import('../src/player/swing.js');
+const { buildHero, animate } = await import('../src/player/hero.js');
 const { GRAVITY } = await import('../src/player/physics.js');
 const { createColliderGrid } = await import('../src/world/colliderGrid.js');
 
@@ -128,12 +129,15 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
   };
   swing.update(ctx, 0);
   check('upward zip waits for web projectile flight before latch', bool(swing.latched), 0, 0);
-  let maxSpd = 0, t = 0;
+  let maxSpd = 0, t = 0, sawPulling = false, sawReleased = false;
   while (swing.active && t < 5) {
     swing.update(ctx, 1 / 60);
     t += 1 / 60;
+    if (swing.latched && !swing.zipReleased) sawPulling = true;
+    if (swing.zipReleased) sawReleased = true;
     maxSpd = Math.max(maxSpd, vel.length());
   }
+  check('upward zip pulls while webs are attached, then releases webs to propel', bool(sawPulling && sawReleased), 1, 1);
   check('upward zip peak speed is realistic (m/s)', maxSpd, 20, SWING.ZIP_MAX_SPEED + 3);
   check('upward zip arrives and vaults roof', bool(vaulted), 1, 1);
 }
@@ -159,6 +163,91 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
     if (swing.wrapped && wrapY < 0) wrapY = swing.anchor.y;
   }
   check('tall skyscraper wraps on vertical side edge (not roof y=120)', wrapY, 20, 70);
+}
+
+// Web-zipline 3-stage animation checks: web out -> lat row heave -> release web & propel
+{
+  function simZipPose(charId, anchorOffset, duration, { latchedAt = 0.10, startPos = [0, 20, 0] } = {}) {
+    const root = new THREE.Group();
+    root.position.set(...startPos);
+    const rig = buildHero();
+    root.add(rig.group);
+    const anchor = new THREE.Vector3(startPos[0] + anchorOffset[0], startPos[1] + anchorOffset[1], startPos[2] + anchorOffset[2]);
+    const u = new THREE.Vector3(0, 1.3, 0).add(root.position).sub(anchor).normalize();
+    let fwdC = -u.z;
+    if (u.y > 0) fwdC = Math.abs(fwdC);
+    const tilt = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
+    const dt = 1 / 60;
+    const snaps = {};
+    let minArm = Infinity, maxArm = -Infinity, maxFore = -Infinity, minKnee = Infinity;
+    let propelMinArm = Infinity, propelMaxArm = -Infinity;
+    for (let i = 0; i <= Math.round(duration * 60); i++) {
+      const t = i * dt;
+      const latched = t >= latchedAt;
+      const latchAge = latched ? t - latchedAt : 0;
+      const released = latched && latchAge >= SWING.ZIP_PULL_TIME;
+      const relAge = released ? latchAge - SWING.ZIP_PULL_TIME : 0;
+      animate(rig, dt, {
+        swinging: true, zipping: true, flip: 0, tilt, hSpeed: 22, vy: anchorOffset[1] > 0 ? 14 : -14,
+        grounded: false, climbing: false, sprint: false, time: t, tension: latched && !released ? 0.9 : 0,
+        anchor, swingHand: 1, twoHanded: true, swingAge: t,
+        zipLatched: latched, zipLatchAge: latchAge, zipReleased: released, zipReleaseAge: relAge,
+        steer: 0, charId,
+      });
+      minArm = Math.min(minArm, rig.armL.pivot.rotation.x, rig.armR.pivot.rotation.x);
+      maxArm = Math.max(maxArm, rig.armL.pivot.rotation.x, rig.armR.pivot.rotation.x);
+      maxFore = Math.max(maxFore, rig.armL.fore.rotation.x, rig.armR.fore.rotation.x);
+      minKnee = Math.min(minKnee, rig.legL.shin.rotation.x, rig.legR.shin.rotation.x);
+      if (t >= 0.95 && t <= 1.65) {
+        propelMinArm = Math.min(propelMinArm, rig.armL.pivot.rotation.x);
+        propelMaxArm = Math.max(propelMaxArm, rig.armL.pivot.rotation.x);
+      }
+      if (Math.abs(t - 0.08) < dt * 0.6) {
+        snaps.cast = {
+          lArm: rig.armL.pivot.rotation.x, rArm: rig.armR.pivot.rotation.x,
+          lFore: rig.armL.fore.rotation.x, lLeg: rig.legL.pivot.rotation.x, lKnee: rig.legL.shin.rotation.x,
+          lean: rig.torso.rotation.x, handL: rig.contact.hands[0].shape, handR: rig.contact.hands[1].shape,
+        };
+      }
+      if (Math.abs(t - 0.55) < dt * 0.6) {
+        snaps.heave = {
+          lArm: rig.armL.pivot.rotation.x, rArm: rig.armR.pivot.rotation.x,
+          spreadZ: rig.armR.pivot.rotation.z - rig.armL.pivot.rotation.z,
+          lFore: rig.armL.fore.rotation.x, rFore: rig.armR.fore.rotation.x,
+          rLeg: rig.legR.pivot.rotation.x, lean: rig.torso.rotation.x,
+          hipsPZ: rig.hips.position.z, handL: rig.contact.hands[0].shape, handR: rig.contact.hands[1].shape,
+        };
+      }
+      if (Math.abs(t - 1.10) < dt * 0.6) {
+        snaps.propel = {
+          lArm: rig.armL.pivot.rotation.x, lFore: rig.armL.fore.rotation.x,
+          lean: rig.torso.rotation.x, handL: rig.contact.hands[0].shape, handR: rig.contact.hands[1].shape,
+        };
+      }
+    }
+    return { snaps, minArm, maxArm, maxFore, minKnee, propelMinArm, propelMaxArm };
+  }
+
+  for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+    const up = simZipPose(charId, [0, 30, 30], 1.65);
+    const dn = simZipPose(charId, [0, -25, 30], 0.65);
+    const wantPropelHand = charId === 'noir' ? 'loose' : 'blade';
+    check(`${charId} zip stage 1 web-out hands are thwip`, bool(up.snaps.cast.handL === 'thwip' && up.snaps.cast.handR === 'thwip'), 1, 1);
+    check(`${charId} zip stage 1 web-out reaches toward anchor (rad)`, up.snaps.cast.lArm, -3.05, -1.6);
+    check(`${charId} zip stage 2 lat-row hands are grip`, bool(up.snaps.heave.handL === 'grip' && up.snaps.heave.handR === 'grip'), 1, 1);
+    check(`${charId} zip stage 2 lat-row drives elbows back (rad)`, up.snaps.heave.lArm, 0.20, 0.95);
+    check(`${charId} zip stage 2 lat-row bends elbows deeply (rad)`, up.snaps.heave.lFore, -2.0, -1.30);
+    check(`${charId} zip stage 2 lat-row flares lats wide (rad)`, up.snaps.heave.spreadZ, 1.15, 2.2);
+    check(`${charId} zip stage 2 lat-row arches chest open (rad)`, up.snaps.heave.lean, -0.5, -0.14);
+    check(`${charId} zip stage 2 lat-row extends legs into drive (rad)`, up.snaps.heave.rLeg, 0.20, 0.85);
+    check(`${charId} zip stage 2 down row pulls elbows farther back than up lat pull`, dn.snaps.heave.lArm - up.snaps.heave.lArm, 0.25, 0.75);
+    check(`${charId} zip stage 3 release opens hands to ${wantPropelHand}`, bool(up.snaps.propel.handL === wantPropelHand && up.snaps.propel.handR === wantPropelHand), 1, 1);
+    check(`${charId} zip stage 3 release sweeps arms back past hips (rad)`, up.snaps.propel.lArm, 0.45, 0.85);
+    check(`${charId} zip stage 3 release extends elbows in follow-through (rad)`, up.snaps.propel.lFore, -0.55, -0.12);
+    check(`${charId} zip stage 3 stays streamlined without re-pumping (rad spread)`, up.propelMaxArm - up.propelMinArm, 0, 0.15);
+    check(`${charId} zip arms never wrap over back of head`, bool(up.minArm >= -3.15 && up.maxArm <= 1.2 && dn.maxArm <= 1.2), 1, 1);
+    check(`${charId} zip elbows & knees anatomically safe`, bool(up.maxFore <= -0.05 && up.minKnee >= 0 && dn.maxFore <= -0.05 && dn.minKnee >= 0), 1, 1);
+  }
 }
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

@@ -365,7 +365,9 @@ export function createAttackVfx(scene) {
         if (atkSpec.kind === 'pull' && attack.target) {
           burst(attack.target, style.id, 24, 8, 3);
         } else {
-          burst(burstPos, style.id, atkSpec.kind === 'special' ? 42 : 18, atkSpec.kind === 'special' ? 12 : 7, 3);
+          const cnt = atkSpec.kind === 'special' ? 42 : (atkSpec.isFinisher || atkSpec.kind === 'pull_chain') ? 28 : 18;
+          const spd = atkSpec.kind === 'special' ? 12 : atkSpec.isFinisher ? 9 : 7;
+          burst(burstPos, style.id, cnt, spd, 3);
         }
       }
 

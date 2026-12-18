@@ -947,8 +947,10 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
 
     const dmg = attack.kind === 'special' ? 9
       : attack.kind === 'air' ? DIVE_DMG
+      : typeof attack.damage === 'number' ? attack.damage
       : attack.kind === 'pull' ? 5
-      : attack.comboIndex === 2 ? 6
+      : attack.isFinisher || attack.comboIndex >= 3 ? 7
+      : attack.comboIndex === 2 ? 5
       : attack.comboIndex === 1 ? 4 : 3;
 
     const px = hitPos ? hitPos.x : CHEST.x;
@@ -962,9 +964,9 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
       onHitStop?.(stop);
       recoil(isPull ? -0.6 : Math.min(1, stop / 0.1), heroPos.x, heroPos.z); // a web yank drags him forward
       onHitMarker?.();
-      const blastR = attack.kind === 'special' ? 4.2 : attack.kind === 'air' ? 3.2 : 1.9;
+      const blastR = attack.kind === 'special' ? 4.2 : (attack.kind === 'air' || attack.kind === 'heavy') ? 3.2 : 1.9;
       blast(px, py, pz, blastR, style.primaryHex, attack.kind === 'special' ? 0.52 : 0.32);
-      if (attack.kind === 'special' || attack.comboIndex === 2 || attack.kind === 'air') {
+      if (attack.kind === 'special' || attack.isFinisher || attack.kind === 'air' || attack.kind === 'pull_chain') {
         shake = Math.max(shake, attack.kind === 'special' ? 0.35 : 0.22);
         sfx.boom(attack.kind === 'special' ? 0.7 : 0.45, 220);
         hud.toast(`${attack.label.toUpperCase()}!`, 0.9);

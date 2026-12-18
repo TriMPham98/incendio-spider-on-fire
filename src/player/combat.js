@@ -4,17 +4,25 @@ import { GRAVITY, DRAG, applyDrag } from './physics.js';
 
 // ===========================================================================
 // Spider-Verse 3D Combat Controller:
-//   F : 3-hit character melee combo (ground) / aerial dive strike (air/swing)
-//   R : Web Sling & Pull (locks onto Kingpin, remote players, or city surfaces)
-//   C : Character signature special (Venom Blast / Web-Cyclone / Shadow Lariat / Solar Nova)
+//   F              : 4-hit character melee combo (ground) / 3-hit air combo -> dive (air)
+//   Shift + F      : Sprint Dash Opener (moving) / Branch Heavy Finisher (mid-combo) / Instant Air Dive (air)
+//   F -> pause -> F: Delay Combo Branch into character Heavy Finisher
+//   R              : Web Sling & Pull (locks onto Kingpin, remote players, or city surfaces)
+//   R -> F         : Character Pull-Chain Follow-Up Strike (chains into melee or air!)
+//   C              : Character signature special (Venom Blast / Web-Cyclone / Shadow Lariat / Web Blossom / Solar Nova)
+//   Space (cancel) : Jump-Cancel out of launchers & finishers into a seamless Air Combo!
 //
 // Integrates cleanly with player.js (movement & rig), attackVfx.js (3D visuals),
 // audio.js (procedural SFX), boss.js (Kingpin fight), and multiplayer.js (LAN sync).
 // ===========================================================================
 
-const COMBO_RESET_TIME = 0.85;
+const COMBO_RESET_TIME = 0.95;
+const DELAY_BRANCH_MIN = 0.24; // pause after a ground hit to branch into Heavy Finisher
+const DELAY_BRANCH_MAX = 0.85;
+const PULL_CHAIN_WINDOW = 0.85;
+const CHAIN_DECAY_TIME = 1.75;
 const BUFFER_TIME = 0.24;
-const PULL_COOLDOWN = 0.65;
+const PULL_COOLDOWN = 0.62;
 const BOSS_RANGE_FALLBACK = 92; // long-range energy flick when pressing F aimed at Kingpin from afar
 
 export function createCombat({
@@ -43,10 +51,17 @@ export function createCombat({
   let airSlammed = false;
   let attackFacing = 0;
 
-  // Combo & cooldowns
+  // Combo, branch & chain state
   let comboStep = 0;
   let comboResetTimer = 0;
+  let sinceMeleeEnd = 0;
+  let airComboStep = 0;
+  let pullChainTimer = 0;
+  let chainCount = 0;
+  let chainTimer = 0;
+
   let bufferedKind = null; // 'melee' | 'pull' | 'special'
+  let bufferedHeavy = false;
   let bufferTimer = 0;
   let pullCd = 0;
   let specialCd = 0;
@@ -142,7 +157,45 @@ export function createCombat({
     return best;
   }
 
-  function startAttack(ctx, kind) {
+  function isDelayBranchReady() {
+    return !activeSpec && comboStep >= 1 && sinceMeleeEnd >= DELAY_BRANCH_MIN && sinceMeleeEnd <= DELAY_BRANCH_MAX;
+  }
+
+  function resolveNextMeleeId(ctx, kit, wantHeavy = false) {
+    const shiftHeld = wantHeavy || !!(ctx.keys.ShiftLeft || ctx.keys.ShiftRight);
+    const hSpeed = Math.hypot(ctx.vel.x, ctx.vel.z);
+
+    // 1. Pull-Chain follow-up right after a Web-Pull (R -> F)!
+    if ((activeSpec?.kind === 'pull' || pullChainTimer > 0) && kit.pullChain) {
+      return { id: kit.pullChain, mode: 'pull_chain' };
+    }
+
+    // 2. Airborne: 3-hit air combo chain, or Shift+F / S+F for instant Dive Finisher
+    if (!ctx.grounded) {
+      const airPool = kit.airCombo || [kit.air];
+      if (shiftHeld || ctx.keys.KeyS) {
+        return { id: kit.air, mode: 'air_dive' };
+      }
+      const idx = airComboStep % airPool.length;
+      return { id: airPool[idx], mode: idx === airPool.length - 1 ? 'air_dive' : 'air_combo' };
+    }
+
+    // 3. Ground Sprint / Dash Opener (Shift + F while moving fast at combo start)
+    if (comboStep === 0 && !activeSpec && shiftHeld && hSpeed >= 7.5 && kit.dash) {
+      return { id: kit.dash, mode: 'dash' };
+    }
+
+    // 4. Branching Heavy Finisher (Shift + F mid-combo, OR pause/delay combo after Hit 1..3)
+    if (comboStep >= 1 && kit.heavy && (shiftHeld || isDelayBranchReady())) {
+      return { id: kit.heavy, mode: 'heavy' };
+    }
+
+    // 5. Standard 4-hit Ground Melee Chain
+    const idx = comboStep % kit.melee.length;
+    return { id: kit.melee[idx], mode: 'melee' };
+  }
+
+  function startAttack(ctx, kind, wantHeavy = false) {
     const charId = currentCharId();
     const kit = getKit(charId);
     const style = getCharacterStyle(charId);
@@ -159,25 +212,56 @@ export function createCombat({
     if (isSwinging?.()) cancelSwing?.();
     if (ctx.climbing) ctx.stopClimb?.();
 
+    const prevSpec = activeSpec;
     let nextId;
     if (kind === 'melee') {
-      if (!ctx.grounded) {
-        nextId = kit.air;
+      const pick = resolveNextMeleeId(ctx, kit, wantHeavy);
+      nextId = pick.id;
+      if (pick.mode === 'pull_chain') {
+        pullChainTimer = 0;
+        if (ctx.grounded) {
+          comboStep = Math.min(kit.melee.length - 1, 2);
+          comboResetTimer = COMBO_RESET_TIME;
+        } else {
+          airComboStep = Math.min((kit.airCombo?.length ?? 1) - 1, 1);
+        }
+      } else if (pick.mode === 'air_dive') {
+        airComboStep = 0;
         comboStep = 0;
+      } else if (pick.mode === 'air_combo') {
+        airComboStep = (airComboStep + 1) % (kit.airCombo?.length ?? 1);
+        comboStep = 0;
+      } else if (pick.mode === 'dash') {
+        comboStep = 1; // dash opener chains straight into Hit 2!
+        comboResetTimer = COMBO_RESET_TIME;
+      } else if (pick.mode === 'heavy') {
+        comboStep = 0; // branching heavy finisher completes the string
+        comboResetTimer = 0;
       } else {
-        nextId = kit.melee[comboStep % kit.melee.length];
         comboStep = (comboStep + 1) % kit.melee.length;
         comboResetTimer = COMBO_RESET_TIME;
       }
+      sinceMeleeEnd = 0;
     } else if (kind === 'pull') {
       nextId = kit.pull;
       pullCd = PULL_COOLDOWN;
+      pullChainTimer = PULL_CHAIN_WINDOW;
+      sinceMeleeEnd = 0;
     } else if (kind === 'special') {
       nextId = kit.special;
+      comboStep = 0;
+      airComboStep = 0;
+      pullChainTimer = 0;
+      sinceMeleeEnd = 0;
     }
 
     const spec = getAttack(nextId);
     if (!spec) return false;
+
+    // Track continuous cross-move chain flow
+    if (prevSpec || chainTimer > 0) chainCount++;
+    else chainCount = 1;
+    chainTimer = CHAIN_DECAY_TIME;
 
     activeId = nextId;
     activeSpec = spec;
@@ -186,6 +270,7 @@ export function createCombat({
     hitFired = false;
     airSlammed = false;
     bufferedKind = null;
+    bufferedHeavy = false;
     bufferTimer = 0;
 
     if (kind === 'special') {
@@ -203,7 +288,7 @@ export function createCombat({
     pullHasTarget = false;
     pullHitSurface = false;
 
-    if (kind === 'pull') {
+    if (spec.kind === 'pull') {
       // Lock onto boss or remote player in aim cone, else raycast city surface, else free aim point
       const locked = findAimTarget(spec.range + 8, 0.44, true);
       if (locked) {
@@ -227,23 +312,27 @@ export function createCombat({
       audio?.webPull?.(style.audioProfile, 'cast');
     } else {
       // Soft-homing toward close target for crisp 3D melee feel
-      const home = findMeleeTarget(ctx.pos, _aimFwd.x, _aimFwd.z, spec.range + 3.2);
+      const home = findMeleeTarget(ctx.pos, _aimFwd.x, _aimFwd.z, spec.range + 3.4);
       if (home) {
         _aimFwd.set(home.pos.x - ctx.pos.x, 0, home.pos.z - ctx.pos.z);
         if (_aimFwd.lengthSq() > 1e-4) _aimFwd.normalize();
       }
-      if (kind === 'special') audio?.attackSpecial?.(style.audioProfile);
-      else audio?.attackWhoosh?.(style.audioProfile, spec.comboIndex ?? 0, kind);
+      if (spec.kind === 'special') audio?.attackSpecial?.(style.audioProfile);
+      else audio?.attackWhoosh?.(style.audioProfile, spec.comboIndex ?? 0, spec.kind === 'air' ? 'air' : 'melee');
     }
 
     attackFacing = Math.atan2(_aimFwd.x, _aimFwd.z);
 
-    // Apply initial attack kinematics (lunge / lift / dive)
-    if (kind === 'air') {
+    // Apply initial attack kinematics (lunge / lift / hover / dive)
+    if (spec.kind === 'air') {
       ctx.vel.x = _aimFwd.x * spec.lunge;
       ctx.vel.z = _aimFwd.z * spec.lunge;
       ctx.vel.y = Math.min(ctx.vel.y, 2.5); // brief apex hang before diving
-    } else if (kind === 'pull') {
+    } else if (spec.kind === 'air_combo') {
+      ctx.vel.x = _aimFwd.x * spec.lunge;
+      ctx.vel.z = _aimFwd.z * spec.lunge;
+      ctx.vel.y = Math.max(ctx.vel.y * 0.25, spec.lift ?? 3.4); // buoyant air-combo stall
+    } else if (spec.kind === 'pull') {
       // Slight athletic recoil step on cast
       ctx.vel.x *= 0.45;
       ctx.vel.z *= 0.45;
@@ -253,8 +342,8 @@ export function createCombat({
       if (spec.lift > 0) ctx.vel.y = Math.max(ctx.vel.y, spec.lift);
     }
 
-    calloutText = spec.label;
-    calloutTimer = 0.85;
+    calloutText = chainCount >= 3 ? `${spec.label} · ${chainCount}x` : spec.label;
+    calloutTimer = 0.90;
     return true;
   }
 
@@ -271,6 +360,7 @@ export function createCombat({
 
     if (spec.kind === 'pull') {
       audio?.webPull?.(style.audioProfile, 'pull');
+      pullChainTimer = PULL_CHAIN_WINDOW;
       if (pullTargetRef) {
         // Refresh pullTarget to current entity position
         pullTarget.set(
@@ -294,7 +384,7 @@ export function createCombat({
           hitPos: pullTarget,
         });
 
-        // Against huge boss Kingpin: web-sling zips the spiderperson IN closer for a seamless melee follow-up!
+        // Against huge boss Kingpin: web-sling zips the spiderperson IN closer for a seamless pull-chain follow-up!
         if (pullTargetRef.kind === 'boss' && dist > 8.5) {
           const pullSpeed = Math.min(26, 13 + dist * 0.4);
           ctx.vel.set((-dx / dist) * pullSpeed, Math.max(5.5, (pullTarget.y - ctx.pos.y) * 0.35 + 4), (-dz / dist) * pullSpeed);
@@ -322,10 +412,10 @@ export function createCombat({
       return;
     }
 
-    // Melee / Air / Special hit detection
+    // Melee / Dash / Heavy / Air Combo / Air Dive / Pull-Chain / Special hit detection
     const targets = getTargets();
     let landedAny = false;
-    const isAoE = spec.kind === 'special' || spec.kind === 'air';
+    const isAoE = spec.kind === 'special' || spec.kind === 'air' || spec.kind === 'heavy';
 
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
@@ -348,7 +438,8 @@ export function createCombat({
         Math.min(t.pos.y + (t.height ?? 1.5) * 0.7, ctx.pos.y + 1.35),
         t.pos.z - (dz / len) * Math.min(t.radius ?? 0.5, len * 0.4),
       );
-      vfx.burst(_hitPos, charId, spec.kind === 'special' ? 36 : 22, 10, 3.5);
+      const pCount = spec.kind === 'special' ? 36 : spec.isFinisher ? 28 : 22;
+      vfx.burst(_hitPos, charId, pCount, 10, 3.5);
       onAttackHit?.({
         target: t,
         attack: spec,
@@ -360,9 +451,8 @@ export function createCombat({
       });
     }
 
-    // Ranged Spider-Strike fallback against Kingpin when pressing F/C while swinging or at mid-range!
-    // Keeps Kingpin super fun to fight whether up close with 3D melee or swinging overhead.
-    if (!landedAny && (spec.kind === 'melee' || spec.kind === 'air')) {
+    // Ranged Spider-Strike fallback against Kingpin when pressing F while swinging or at mid-range!
+    if (!landedAny && (spec.kind === 'melee' || spec.kind === 'air' || spec.kind === 'air_combo' || spec.kind === 'dash')) {
       const bossLock = findAimTarget(BOSS_RANGE_FALLBACK, 0.36, true);
       if (bossLock && bossLock.kind === 'boss') {
         _hitPos.set(bossLock.pos.x, bossLock.pos.y + (bossLock.height ?? 4.6) * 0.65, bossLock.pos.z);
@@ -381,11 +471,15 @@ export function createCombat({
     }
 
     if (landedAny) {
-      audio?.attackHit?.(spec.kind === 'special' ? 1.15 : 0.75 + (spec.comboIndex ?? 0) * 0.15, style.audioProfile);
-    } else if (spec.kind === 'special') {
-      // Special always shakes & bursts dramatically even in open plaza
-      _origin.set(ctx.pos.x, ctx.pos.y + 0.12, ctx.pos.z);
-      vfx.triggerShockwave(_origin, charId, spec.slash?.radius ?? 4.8, 0.42);
+      const strength = spec.kind === 'special' ? 1.15
+        : spec.isFinisher ? 1.05
+        : 0.72 + (spec.comboIndex ?? 0) * 0.10;
+      audio?.attackHit?.(strength, style.audioProfile);
+    } else if (spec.kind === 'special' || spec.kind === 'heavy') {
+      // Heavy & special finishers pulse a tactile shockwave even in open space
+      _origin.set(ctx.pos.x, ctx.pos.y + 0.14, ctx.pos.z);
+      const rad = spec.kind === 'special' ? (spec.slash?.radius ?? 4.8) : (spec.slash?.radius ?? 2.4);
+      vfx.triggerShockwave(_origin, charId, rad, spec.kind === 'special' ? 0.42 : 0.28);
     } else {
       // Check if melee struck a nearby wall for tactile sparks
       _origin.set(ctx.pos.x, ctx.pos.y + 1.25, ctx.pos.z);
@@ -412,31 +506,51 @@ export function createCombat({
     pullCd = Math.max(0, pullCd - dt);
     specialCd = Math.max(0, specialCd - dt);
     calloutTimer = Math.max(0, calloutTimer - dt);
+    pullChainTimer = Math.max(0, pullChainTimer - dt);
 
-    if (comboResetTimer > 0 && !activeSpec) {
-      comboResetTimer -= dt;
-      if (comboResetTimer <= 0) comboStep = 0;
+    if (ctx.grounded && !activeSpec) {
+      airComboStep = 0;
+    }
+
+    if (!activeSpec) {
+      if (comboResetTimer > 0) {
+        comboResetTimer -= dt;
+        sinceMeleeEnd += dt;
+        if (comboResetTimer <= 0) {
+          comboStep = 0;
+          sinceMeleeEnd = 0;
+        }
+      }
+      if (chainTimer > 0) {
+        chainTimer -= dt;
+        if (chainTimer <= 0) chainCount = 0;
+      }
     }
 
     if (bufferTimer > 0) {
       bufferTimer -= dt;
-      if (bufferTimer <= 0) bufferedKind = null;
+      if (bufferTimer <= 0) {
+        bufferedKind = null;
+        bufferedHeavy = false;
+      }
     }
 
     // Queue or trigger attacks
     const reqKind = cPressed ? 'special' : rPressed ? 'pull' : fPressed ? 'melee' : null;
+    const shiftHeld = !!(keys.ShiftLeft || keys.ShiftRight);
     if (reqKind) {
       if (!activeSpec) {
-        startAttack(ctx, reqKind);
+        startAttack(ctx, reqKind, shiftHeld);
       } else {
         const u = elapsed / activeSpec.duration;
         const cancelAt = activeSpec.kind === 'pull' && reqKind === 'melee'
-          ? 0.56
+          ? 0.54
           : (activeSpec.cancelAt ?? 0.65);
         if (u >= cancelAt) {
-          startAttack(ctx, reqKind);
+          startAttack(ctx, reqKind, shiftHeld);
         } else {
           bufferedKind = reqKind;
+          bufferedHeavy = shiftHeld;
           bufferTimer = BUFFER_TIME;
         }
       }
@@ -469,7 +583,7 @@ export function createCombat({
     hudTimer -= dt;
     if (hudTimer <= 0) {
       hudTimer = 0.05;
-      emitHud(ctx.grounded);
+      emitHud(ctx);
     }
 
     if (!activeSpec) return false;
@@ -483,6 +597,16 @@ export function createCombat({
 
     elapsed += dt;
     const u = Math.min(1, elapsed / activeSpec.duration);
+
+    // Seamless Jump-Cancel out of launchers & finishers after cancel window so Ground -> Air chains feel buttery!
+    if (ctx.jumpPressed && activeSpec.canJumpCancel && u >= (activeSpec.cancelAt ?? 0.68)) {
+      activeId = null;
+      activeSpec = null;
+      bufferedKind = null;
+      bufferedHeavy = false;
+      bufferTimer = 0;
+      return false;
+    }
 
     // Keep pull target attached to moving entity while active
     if (activeSpec.kind === 'pull' && pullTargetRef) {
@@ -506,11 +630,12 @@ export function createCombat({
 
     // Combat body physics: smooth momentum damping + gravity + collide-and-slide
     if (ctx.grounded) {
-      const grip = Math.exp(-dt * 8.5);
+      const grip = Math.exp(-dt * (activeSpec.kind === 'dash' ? 5.5 : 8.5));
       ctx.vel.x *= grip;
       ctx.vel.z *= grip;
     } else applyDrag(ctx.vel, DRAG.SPREAD, dt);
-    ctx.vel.y -= GRAVITY * dt;
+    const gScale = activeSpec.kind === 'air_combo' ? 0.45 : 1.0;
+    ctx.vel.y -= GRAVITY * gScale * dt;
     ctx.moveBody(ctx.vel.x * dt, ctx.vel.y * dt, ctx.vel.z * dt);
 
     // Aerial strike landing shockwave!
@@ -529,38 +654,59 @@ export function createCombat({
     }
 
     // Consume buffered follow-up right at cancel window
-    if (bufferedKind && u >= (activeSpec.cancelAt ?? 0.65)) {
+    const cancelWindow = activeSpec.kind === 'pull' && bufferedKind === 'melee'
+      ? 0.54
+      : (activeSpec.cancelAt ?? 0.65);
+    if (bufferedKind && u >= cancelWindow) {
       const next = bufferedKind;
+      const nextHeavy = bufferedHeavy;
       bufferedKind = null;
+      bufferedHeavy = false;
       bufferTimer = 0;
-      startAttack(ctx, next);
+      startAttack(ctx, next, nextHeavy);
       return true;
     }
 
     if (elapsed >= activeSpec.duration) {
       activeId = null;
       activeSpec = null;
+      sinceMeleeEnd = 0;
       return false;
     }
 
     return true;
   }
 
-  function emitHud(grounded) {
+  function emitHud(ctx) {
     if (!onCombatHud) return;
+    const grounded = ctx.grounded;
     const charId = currentCharId();
     const kit = getKit(charId);
     const style = getCharacterStyle(charId);
-    const meleeId = grounded ? kit.melee[comboStep % kit.melee.length] : kit.air;
+    const pick = resolveNextMeleeId(ctx, kit, false);
+    const meleeId = pick.id;
+    const airMax = kit.airCombo?.length ?? 1;
+    const groundMax = kit.melee.length;
+
+    let meleeTag;
+    if (pick.mode === 'pull_chain') meleeTag = 'Reel Chain';
+    else if (pick.mode === 'dash') meleeTag = 'Dash Strike';
+    else if (pick.mode === 'heavy') meleeTag = 'Heavy Branch';
+    else if (!grounded) meleeTag = pick.mode === 'air_dive' ? 'Air Dive' : `Air ${airComboStep + 1}/${airMax}`;
+    else meleeTag = `Hit ${comboStep + 1}/${groundMax}`;
+
     onCombatHud({
       charId,
       charName: style.name,
       accent: style.accentCss,
       secondary: style.secondaryCss,
       meleeLabel: getAttack(meleeId)?.label ?? 'Melee',
+      meleeTag,
       pullLabel: getAttack(kit.pull)?.label ?? 'Web Pull',
       specialLabel: getAttack(kit.special)?.label ?? 'Special',
-      comboStep: grounded ? comboStep : 0,
+      comboStep: grounded ? comboStep : airComboStep,
+      comboMax: grounded ? groundMax : airMax,
+      chainCount: chainTimer > 0 ? chainCount : 0,
       isAir: !grounded,
       activeKind: activeSpec?.kind ?? null,
       pullCdFrac: pullCd > 0 ? Math.min(1, pullCd / PULL_COOLDOWN) : 0,
@@ -583,6 +729,7 @@ export function createCombat({
     activeId = null;
     activeSpec = null;
     bufferedKind = null;
+    bufferedHeavy = false;
     bufferTimer = 0;
   }
 
@@ -601,5 +748,8 @@ export function createCombat({
     get seq() { return seq; },
     get progress() { return activeSpec ? Math.min(1, elapsed / activeSpec.duration) : 0; },
     get pullTarget() { return activeSpec?.kind === 'pull' && pullHasTarget ? pullTarget : null; },
+    get comboStep() { return comboStep; },
+    get airComboStep() { return airComboStep; },
+    get chainCount() { return chainCount; },
   };
 }

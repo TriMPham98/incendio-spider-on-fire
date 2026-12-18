@@ -59,6 +59,7 @@ export const SWING = {
   ZIP_ACCEL: 44,          // m/s^2 base pull along the line (elastic yank, not rocket thrust)
   ZIP_BURST: 1.35,        // initial elastic snap multiplier over ZIP_BURST_TIME
   ZIP_BURST_TIME: 0.30,   // s of elastic snap right after latch
+  ZIP_PULL_TIME: 0.46,    // s after latch for the full-body lat row heave before releasing the webs to propel forward
   ZIP_MAX_SPEED: 30,      // m/s cruise speed cap for upward/level zips
   ZIP_DOWN_MAX_SPEED: 34, // m/s speed cap for downward zips (gravity-assisted)
   ZIP_GRAVITY: 0.55,      // share of GRAVITY still acting during zip (natural slight arc)
@@ -94,6 +95,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let prevFire = false, prevZip = false, prevSpace = false;
   let attached = false, zipping = false, wrapped = false;
   let latched = false, fireTime = P.FIRE_TIME, latchAge = 0;
+  let zipWebReleased = false, zipDetachPending = false;
+  const detachVel = new THREE.Vector3();
   let hopWait = 0, attemptCd = 0, previewTimer = 0;
   let L = 0, age = 0, extend = 0, time = 0, tension = 0;
   let attachCount = 0, flipCount = 0, releaseCount = 0, lastReleaseSpeed = 0;
@@ -361,6 +364,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     fireTime = THREE.MathUtils.clamp(initDist / P.WEB_SPEED, P.MIN_FIRE_TIME, P.MAX_FIRE_TIME);
     attached = true; zipping = zip; wrapped = false; wrapCount = 0;
     latched = false; latchAge = 0;
+    zipWebReleased = false; zipDetachPending = false;
     zipDown = down; zipFloor = down && downFloor;
     age = 0; extend = 0; tension = 0; wallT = 0; stuckT = 0;
     attachCount++;
@@ -387,7 +391,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const handSide = () => (swingHand === 1 ? -1 : 1);
 
   function release(ctx, boost) {
-    if (attached && extend > 0.18) {
+    const wasZip = zipping;
+    const wasLatched = latched;
+    const wasZipReleased = zipWebReleased;
+    if (attached && extend > 0.18 && !wasZipReleased) {
       const charId = getCharId();
       detachedWebs.spawn(path, ctx.vel, { charId, length: lastPathLen, dur: 0.54 });
       if (zipping) detachedWebs.spawn(path2, ctx.vel, { charId, length: lastPath2Len, dur: 0.48 });
@@ -396,10 +403,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       webSplats.unpin(activeSplatId);
       activeSplatId = -1;
     }
-    const wasZip = zipping;
-    const wasLatched = latched;
     attached = false; zipping = false; wrapped = false; wrapCount = 0;
     latched = false; latchAge = 0;
+    zipWebReleased = false; zipDetachPending = false;
     tension = 0; releaseHint = 0;
     pumping = false; steerInput = 0; skimIntensity = 0; twoHanded = false; catchImpact = 0; skimSparkAcc = 0;
     strand1.setVisible(false);
@@ -427,7 +433,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       lastReleaseSpeed = vel.length();
       if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
     }
-    audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide());
+    if (!(wasZip && wasZipReleased)) {
+      audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide());
+    }
   }
   let lastTension = 0;
 
@@ -442,7 +450,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
   // rope line-of-sight; wrap around vertical building edges or roof corners (up to MAX_WRAPS), or release.
   function checkRope() {
-    if (!latched) return true;
+    if (!latched || zipWebReleased) return true;
     const hb = blocked(hand, anchor, wrapCount === 0 ? anchorBox : null);
     if (hb) {
       if (wrapCount >= MAX_WRAPS || zipDown) return false;
@@ -543,7 +551,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       vel.x -= (vel.x - nn.x * vr) * k;
       vel.y -= (vel.y - nn.y * vr) * k;
       vel.z -= (vel.z - nn.z * vr) * k;
-      tv = ramp * Math.min(1, 0.65 + 0.35 * (burst - 0.35));
+      tv = zipWebReleased ? 0 : ramp * Math.min(1, 0.65 + 0.35 * (burst - 0.35));
     } else {
       vel.y -= GRAVITY * h;
       // reel: rest length shortens
@@ -699,6 +707,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     let contact = false;
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat)) contact = true;
 
+    // Release the twin webs once the intentional lat-row heave finishes so the hero propels forward free
+    if (zipping && latched && !zipWebReleased && latchAge >= P.ZIP_PULL_TIME) {
+      zipWebReleased = true;
+      zipDetachPending = true;
+      detachVel.copy(ctx.vel);
+      audio?.release?.(getCharId(), 0.5, ctx.vel.length(), 0);
+    }
+
     if (zipping && zipDown && arriveDown(ctx, contact, dt)) return false;
 
     // brushing a facade slides along it; staying on it turns into a wall-run or a cling
@@ -808,6 +824,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     if (!attached) return;
+    if (zipWebReleased) {
+      if (zipDetachPending) {
+        zipDetachPending = false;
+        if (extend > 0.18) {
+          const charId = getCharId();
+          detachedWebs.spawn(path, detachVel, { charId, length: lastPathLen, dur: 0.54 });
+          detachedWebs.spawn(path2, detachVel, { charId, length: lastPath2Len, dur: 0.48 });
+        }
+        if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
+      }
+      strand1.setVisible(false);
+      strand2.setVisible(false);
+      return;
+    }
     extend = latched ? 1 : Math.min(1, age / fireTime);
     const charId = getCharId();
     const handObj = handObjs[swingHand] || handObjs[0];
@@ -985,6 +1015,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get wrapped() { return wrapped; },
     get wrapCount() { return wrapCount; },
     get latched() { return attached && latched; },
+    get latchAge() { return attached && latched ? latchAge : 0; },
+    get zipReleased() { return attached && zipping && zipWebReleased; },
+    get zipReleaseAge() { return attached && zipping && zipWebReleased ? Math.max(0, latchAge - P.ZIP_PULL_TIME) : 0; },
     get fireTime() { return fireTime; },
     get anchor() { return anchor; },
     get nextAnchor() { return !attached && previewOK ? preview : null; }, // what a web would grab now

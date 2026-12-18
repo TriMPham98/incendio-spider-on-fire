@@ -101,6 +101,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const climbN = new THREE.Vector3(); // wall normal at the start of this climb step
   let clearLeft = 0; // metres still to shimmy outward along wallN around a protrusion
   let noClimbTimer = 0;
+  let noWallRunTimer = 0; // anti-bounce cooldown after a wall-run hits an un-clearable blocker
+  let wallRunClear = 0; // metres to step outward around an overhead lip/cornice while sprinting up
   let contactSpeed = 0; // hardest horizontal hit this frame, along the wall normal
   let wallRun = false, wallRunT = 0;
   let absorbT = 0; // s left bracing against a wall after a hard hit
@@ -118,6 +120,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let impact = 0;
   let tilt = 0;
   let diving = false, spread = 0; // free-fall posture: Shift dives, holding Space opens up
+  let diveCam = 0, spreadCam = 0;
   let flipT = -1;
   let lastFlipAngle = 0;
   let lastSprint = false;
@@ -209,6 +212,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   };
   const ctx = {
     pos, vel, colliders, grid, keys, camera,
+    jumpPressed: false,
     get grounded() { return grounded; },
     get yaw() { return yaw; },
     get pitch() { return pitch; },
@@ -261,6 +265,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   // --------------------------------------------------------------- helpers
   function cancelMoves() {
     wallRun = false;
+    wallRunClear = 0;
     absorbT = 0;
     mantleT = -1;
     tumbleT = -1;
@@ -366,6 +371,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       s.jp = jumpCtrl.activeId;
       s.ju = r3(jumpCtrl.progress);
       s.jq = jumpCtrl.seq;
+    }
+    if (!grounded && !climbing && !swinging) {
+      if (diving) s.dv = 1;
+      if (spread > 0.02) s.sr = r2(spread);
     }
     return s;
   }
@@ -572,6 +581,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return fy;
   }
 
+  // Distance to the nearest walkable roof or street directly below the hero (within `maxDist`).
+  function groundClearance(maxDist) {
+    let best = pos.y < maxDist ? pos.y : Infinity;
+    _probe.set(pos.x, pos.y + 0.15, pos.z);
+    _dir.set(0, -1, 0);
+    const limit = Math.min(maxDist, best);
+    if (limit <= 0) return 0;
+    const hit = grid.raycast(_probe, _dir, limit + 0.15);
+    if (hit && hit.normal.y > 0.5) best = Math.min(best, Math.max(0, hit.distance - 0.15));
+    return best;
+  }
+
   // Mantle the lip of the wall just touched, carrying speed over it. False if there is no room.
   function mantleLip(inward, dur) {
     if (!wallBox) return false;
@@ -682,15 +703,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return tang >= RUN_MIN && inward <= tang * 1.2 && Math.abs(vel.y) < tang * 1.6 + 6;
   }
 
-  function startWallRun(inward, vertical = false) {
+  function startWallRun(inward, vertical = false, fromClimb = false) {
     if (!wallBox || wallBox.max.y - pos.y <= LIP) return false;
     const tang = Math.hypot(vel.x, vel.z);
     cancelMoves();
+    climbing = false;
     wallRun = true;
     wallRunT = 0;
     if (vertical) {
-      // Redirect forward sprint/swing momentum upward along the facade
-      vel.y = Math.max(vel.y, THREE.MathUtils.clamp(inward * 0.9, 9.5, 19));
+      // Redirect forward sprint/swing momentum upward along the facade (or launch smoothly from a climb)
+      const launch = fromClimb ? 7.5 : THREE.MathUtils.clamp(inward * 0.9, 9.5, 19);
+      vel.y = Math.max(vel.y, launch);
       vel.x *= 0.85; vel.z *= 0.85;
     } else {
       const keep = 1 - 0.2 * Math.min(1, inward / Math.max(tang, 1));
@@ -698,7 +721,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (vel.y > -4 && vel.y < 1.5) vel.y = Math.max(vel.y, 1.5);
     }
     audio.wallImpact(skin.wanted || 'incendio', 0.12 + Math.min(0.45, inward / 35), 'wallrun');
-    shake = Math.max(shake, 0.04);
+    shake = Math.max(shake, fromClimb ? 0.025 : 0.04);
     return true;
   }
 
@@ -720,6 +743,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     noClimbTimer = 0.25;
   }
 
+  // Probe straight up across the body's wall-facing span to catch even thin architectural lips/cornices.
+  function probeOverhead(dist, normal) {
+    let best = null;
+    _dir.set(0, 1, 0);
+    for (let k = 0; k < 3; k++) {
+      const off = k === 0 ? RADIUS - 0.03 : k === 1 ? RADIUS * 0.5 : 0;
+      _probe.set(pos.x - normal.x * off, pos.y + HEIGHT - 0.04, pos.z - normal.z * off);
+      const hit = grid.raycast(_probe, _dir, dist + 0.04);
+      if (hit && hit.normal.y < -0.5 && (!best || hit.distance < best.distance)) best = hit;
+    }
+    return best;
+  }
+
   function updateWallRun(dt, jump, hasInput, sprint) {
     if (jump) {
       endWallRun();
@@ -732,20 +768,47 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const hSpeed = Math.hypot(vel.x, vel.z);
     const wallSpeed = Math.hypot(hSpeed, vel.y);
     const vertRun = vel.y > Math.max(2, hSpeed * 1.15);
-    if (wallSpeed < RUN_END || (wallRunT > RUN_TIME && vel.y >= -1)) {
-      if (hasInput && _move.dot(climbN) < -0.35 && startCling(0)) return;
+    const sprintUp = vertRun && sprint && Boolean(keys.KeyW);
+    if (sprintUp) wallRunT = Math.min(wallRunT, RUN_TIME * 0.5); // holding Shift+W sustains the vertical wall-sprint
+    // Releasing Shift on a vertical wall-sprint smoothly transitions back into wall-cling instead of dropping off
+    if (vertRun && !sprintUp && (keys.KeyS || (keys.KeyW && vel.y <= 7.2))) {
+      noWallRunTimer = 0.25;
+      if (startCling(0)) return;
+    }
+    if (wallSpeed < RUN_END || (!sprintUp && wallRunT > RUN_TIME && vel.y >= -1)) {
+      noWallRunTimer = 0.45;
+      if ((keys.KeyW || (hasInput && _move.dot(climbN) < -0.35)) && startCling(0)) return;
       endWallRun();
       return;
     }
-    if (hasInput && _move.dot(climbN) > 0.6) { // steer off the wall
+    if (!sprintUp && hasInput && _move.dot(climbN) > 0.6) { // steer off the wall
       vel.addScaledVector(climbN, 3);
       endWallRun();
       return;
     }
 
     let stepOut = 0;
-    // step out over a shallow sign, kick off around a deeper one or pilaster coming up
-    if (hSpeed > 2) {
+    if (wallRunClear > 0) {
+      stepOut = Math.min(wallRunClear, CLEAR_SPEED * 2.2 * dt);
+      wallRunClear -= stepOut;
+    }
+    // step out over a shallow sign/cornice, kick off around a deeper one or pilaster coming up
+    if (vertRun && vel.y > 2) {
+      // probe across the full wall-facing edge so even thin cornices/lips are spotted early
+      const hit = probeOverhead(Math.min(2.4, Math.max(0.6, vel.y * 0.18)), climbN);
+      if (hit) {
+        const need = clearance(hit.box, climbN);
+        if (need > 0 && need <= MAX_CLEAR) {
+          const eta = Math.max(0.04, Math.max(0, hit.distance - 0.04) / vel.y);
+          stepOut = Math.max(stepOut, Math.min(need, Math.max(CLEAR_SPEED * 1.8, need / eta) * dt));
+        } else if (need > MAX_CLEAR && hit.distance < 0.25) {
+          // massive un-clearable ceiling overhead: stop sprinting cleanly without bouncing
+          noWallRunTimer = 0.5;
+          if (!startCling(0)) endWallRun();
+          return;
+        }
+      }
+    } else if (hSpeed > 2) {
       const tx = vel.x / hSpeed, tz = vel.z / hSpeed;
       for (let k = 0; k < 2; k++) {
         _probe.set(pos.x, pos.y + (k ? 1.5 : 0.3), pos.z);
@@ -765,26 +828,40 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       }
     }
 
-    // Active wall propulsion: hold W/Shift to sustain horizontal or upward wall-runs
+    // Active wall propulsion: hold W+Shift to sprint straight up any building facade
     const wantSpd = sprint ? WALL_RUN_SPRINT : WALL_RUN_SPEED;
     const mDotN = hasInput ? _move.dot(climbN) : 0;
     const intoWall = -mDotN;
     const mTx = hasInput ? _move.x - climbN.x * mDotN : 0;
     const mTz = hasInput ? _move.z - climbN.z * mDotN : 0;
     if (vertRun) {
-      const fatigue = Math.max(0.2, 1 - wallRunT / RUN_TIME);
-      if (intoWall > 0.25) {
-        const upDrive = (sprint ? 19 : 14) * fatigue;
-        if (vel.y < wantSpd) vel.y = Math.min(wantSpd, vel.y + upDrive * dt);
+      if (sprintUp) {
+        if (vel.y < wantSpd) vel.y = Math.min(wantSpd, vel.y + 26 * dt);
+        else vel.y = Math.max(wantSpd, vel.y - 10 * dt);
+        // weave left/right along the facade with A/D regardless of camera angle
+        const rx = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+        _dir.copy(_right).multiplyScalar(rx);
+        _dir.addScaledVector(climbN, -_dir.dot(climbN));
+        const tl = Math.hypot(_dir.x, _dir.z);
+        const targetSideX = tl > 0.01 ? (_dir.x / tl) * 5.5 : 0;
+        const targetSideZ = tl > 0.01 ? (_dir.z / tl) * 5.5 : 0;
+        const kSide = 1 - Math.exp(-8 * dt);
+        vel.x += (targetSideX - vel.x) * kSide;
+        vel.z += (targetSideZ - vel.z) * kSide;
+      } else {
+        const fatigue = Math.max(0.2, 1 - wallRunT / RUN_TIME);
+        if (intoWall > 0.25) {
+          const upDrive = 14 * fatigue;
+          if (vel.y < wantSpd) vel.y = Math.min(wantSpd, vel.y + upDrive * dt);
+        }
+        if (mTx * mTx + mTz * mTz > 0.04) {
+          vel.x += mTx * 12 * dt;
+          vel.z += mTz * 12 * dt;
+        }
+        const keep = Math.exp(-RUN_FRICTION * dt);
+        vel.x *= keep; vel.z *= keep;
+        vel.y -= GRAVITY * Math.min(0.95, 0.45 + 0.25 * wallRunT) * dt;
       }
-      // allow gentle sideways weaving while sprinting up a facade
-      if (mTx * mTx + mTz * mTz > 0.04) {
-        vel.x += mTx * 12 * dt;
-        vel.z += mTz * 12 * dt;
-      }
-      const keep = Math.exp(-RUN_FRICTION * dt);
-      vel.x *= keep; vel.z *= keep;
-      vel.y -= GRAVITY * Math.min(0.95, 0.45 + 0.25 * wallRunT) * dt;
     } else {
       const tx = hSpeed > 1e-3 ? vel.x / hSpeed : 0;
       const tz = hSpeed > 1e-3 ? vel.z / hSpeed : 0;
@@ -801,9 +878,24 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (vel.y < 0) vel.y *= Math.exp(-3 * dt);
     }
 
+    const prevVy = vel.y;
     const press = stepOut > 0 ? stepOut : -2 * dt;
     const contact = moveBody(vel.x * dt + climbN.x * press, vel.y * dt, vel.z * dt + climbN.z * press);
+    // Head hit an overhead lip/cornice despite early probe: smoothly step out around it instead of bonk-looping
+    if (vertRun && ceilBox) {
+      const need = clearance(ceilBox, climbN);
+      if (need > 0 && need <= MAX_CLEAR) {
+        wallRunClear = Math.max(wallRunClear, need);
+        vel.y = Math.max(prevVy * 0.75, 6.5);
+        wallN.copy(climbN);
+        return;
+      }
+      noWallRunTimer = 0.5;
+      if (!startCling(0)) endWallRun();
+      return;
+    }
     if (sideBox) { // ran into an inside corner: brace on the new wall
+      noWallRunTimer = 0.45;
       if (!startCling(wallSpeed)) endWallRun();
       return;
     }
@@ -813,13 +905,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       wallN.copy(climbN);
       return;
     }
-    if (stepOut > 0) return;
-    // past a shallow recess or the top edge: reach for the wall before letting go
-    _probe.set(pos.x, pos.y + 0.3, pos.z);
-    _dir.copy(climbN).negate();
-    const back = grid.raycast(_probe, _dir, RADIUS + RUN_STEP);
-    if (back && back.normal.dot(climbN) > 0.9) {
-      const step = Math.min(CLEAR_SPEED * dt, Math.max(0, back.distance - RADIUS - EPS));
+    if (stepOut > 0 || wallRunClear > 0) { wallN.copy(climbN); return; }
+    // past a shallow recess, cornice, or top edge: reach back in for the facade behind it before letting go
+    const reachDist = vertRun ? RADIUS + Math.max(RUN_STEP, REACH) : RADIUS + RUN_STEP;
+    let gap = Infinity;
+    for (let k = 0; k < (vertRun ? 2 : 1); k++) {
+      _probe.set(pos.x, pos.y + (k === 0 ? 0.3 : HEIGHT + 0.05), pos.z);
+      _dir.copy(climbN).negate();
+      const back = grid.raycast(_probe, _dir, reachDist);
+      if (back && back.normal.dot(climbN) > 0.9 && back.distance < gap) gap = back.distance;
+    }
+    if (gap < Infinity) {
+      const step = Math.min(CLEAR_SPEED * (vertRun ? 1.8 : 1) * dt, Math.max(0, gap - RADIUS - EPS));
       moveBody(_dir.x * step, 0, _dir.z * step);
       wallN.copy(climbN);
       return;
@@ -955,6 +1052,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function update(dt) {
     time += dt;
     noClimbTimer = Math.max(0, noClimbTimer - dt);
+    noWallRunTimer = Math.max(0, noWallRunTimer - dt);
     impact = 0;
     contactSpeed = 0;
     const wasGrounded = grounded;
@@ -974,11 +1072,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // a jump pressed while recovering or mantling fires as soon as the hero is ready
     let jump = jumpQueued && recoverT <= 0 && mantleT < 0;
     if (jump) jumpQueued = false;
+    ctx.jumpPressed = jump;
 
     const wasSwinging = swing.active;
     const mantling = mantleT >= 0;
     if (mantling) swing.idle(ctx);
     const abilityActive = !mantling && abilities.update(ctx, dt);
+    ctx.jumpPressed = false;
     if (abilityActive) cancelMoves();
     // Do not fire an air-jump on the exact same Space press that just detached a swing
     if (wasSwinging && !swing.active && jump) jump = false;
@@ -1028,8 +1128,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           const hard = !grounded && contactSpeed > HARD_HIT;
           if (isGlancing(contactSpeed)) {
             if (!grounded && into > -0.35) startWallRun(contactSpeed, false);
-          } else if (into > 0.35 && height > LIP && (contactSpeed >= RUN_MIN || (sprint && contactSpeed >= 7.5)) && contactSpeed <= HARD_HIT * 1.45) {
-            if (!startWallRun(contactSpeed, true)) startCling(contactSpeed);
+          } else if (into > 0.35 && height > LIP && (contactSpeed >= RUN_MIN || (sprint && keys.KeyW)) && contactSpeed <= HARD_HIT * 1.45) {
+            if (!startWallRun(Math.max(contactSpeed, 10), true)) startCling(contactSpeed);
           } else if (into > 0.35 || (hard && into > -0.35)) {
             if (!(height <= LIP && mantleLip(contactSpeed, 0.2))) startCling(contactSpeed);
           }
@@ -1120,6 +1220,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     rig.group.rotation.y = facing;
 
     // body hangs from the hands: lean into the arc (head toward the anchor)
+    let airSteerX = 0, airSteerZ = 0;
+    if (!grounded && !climbing && !swinging && !wallRun && !combat.active && mantleT < 0 && hasInput) {
+      airSteerX = _move.x * Math.cos(facing) - _move.z * Math.sin(facing);
+      airSteerZ = _move.x * Math.sin(facing) + _move.z * Math.cos(facing);
+    }
+    let groundDist = Infinity;
+    if (!grounded && !climbing && !swinging && !wallRun && !combat.active && mantleT < 0 && vel.y < -3) {
+      groundDist = groundClearance(Math.min(26, Math.max(8, -vel.y * 0.42)));
+    }
     let tiltTarget = 0;
     if (swinging) {
       const u = swing.ropeDir; // anchor -> hand
@@ -1128,17 +1237,46 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       tiltTarget = THREE.MathUtils.clamp(Math.atan2(fwdC, -u.y), -1.2, 1.2) * 0.85;
     } else if (wallRun) {
       tiltTarget = vertWallRun
-        ? -0.92 // feet pressed into the facade, sprinting straight up the wall
+        ? -1.16 // body perpendicular to facade, feet running right on the glass
         : THREE.MathUtils.clamp(-Math.atan2(vel.y, hSpeed) * 0.6, -0.5, 0.5); // run up or down the face
     } else if (moveId === MOVE.SLIDE) {
       tiltTarget = -0.35;
     } else if (!grounded && !climbing && !combat.active && mantleT < 0) {
-      // free flight: dive into a fall, lean back on the rise, more so the faster we travel
-      // Shift tips into a head-first dive, opening up (Space) brings the chest back up
-      tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10) * (1 - spread);
-      if (diving && vel.y < -8) tiltTarget = Math.max(tiltTarget, THREE.MathUtils.clamp((-vel.y - 8) * 0.06, 0, 1.2));
+      // free flight: rise leans chest up, neutral fall tips gently forward, Shift commits to
+      // a velocity-aligned head-first nosedive, and Space opens into a belly-down skydiver arch
+      const fallSpeed = Math.max(0, -vel.y);
+      let neutralPitch;
+      if (vel.y > 0) {
+        neutralPitch = THREE.MathUtils.clamp(-vel.y * 0.016, -0.22, 0) * (0.35 + 0.65 * Math.min(1, hSpeed / 10));
+      } else {
+        const spdPitch = THREE.MathUtils.clamp(fallSpeed * 0.018, 0, 0.46) * Math.min(1, hSpeed / 10);
+        const dropPitch = THREE.MathUtils.smoothstep(fallSpeed, 14, 48) * 0.32;
+        neutralPitch = spdPitch + dropPitch;
+        if (groundDist < Infinity) {
+          const tti = groundDist / Math.max(fallSpeed, 1);
+          const prep = 1 - THREE.MathUtils.smoothstep(tti, 0.10, 0.40);
+          neutralPitch += (0.14 - neutralPitch) * prep * 0.78;
+        }
+      }
+      if (spread > 0.001) {
+        const fallAngle = Math.atan2(fallSpeed, Math.max(hSpeed, 2));
+        const spreadPitch = 0.54 + 0.62 * THREE.MathUtils.smoothstep(fallAngle, 0.25, 1.35) - airSteerZ * 0.14;
+        tiltTarget = neutralPitch + (spreadPitch - neutralPitch) * spread;
+      } else if (diving && fallSpeed > 1.5) {
+        const diveAmt = THREE.MathUtils.smoothstep(fallSpeed, 1.5, 16);
+        const fallAngle = Math.atan2(fallSpeed, Math.max(hSpeed, 5));
+        let divePitch = THREE.MathUtils.clamp(1.38 + fallAngle * 0.84 + airSteerZ * 0.16, 1.45, 2.58);
+        // straight-down plunge without roll speed: begin swinging feet beneath just before touchdown
+        if (hSpeed < ROLL_SPEED && groundDist < Math.max(4, fallSpeed * 0.15)) {
+          const pull = 1 - THREE.MathUtils.smoothstep(groundDist / Math.max(fallSpeed, 1), 0.03, 0.15);
+          divePitch += (0.55 - divePitch) * pull * 0.7;
+        }
+        tiltTarget = neutralPitch + (divePitch - neutralPitch) * diveAmt;
+      } else {
+        tiltTarget = neutralPitch;
+      }
     }
-    tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * 10));
+    tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * (grounded ? 16 : 10)));
 
     let flipAngle = 0;
     if (flipT >= 0) {
@@ -1162,16 +1300,27 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
       wallYaw: Math.atan2(-wallN.x, -wallN.z), grid,
+      wallClear: climbing && clearLeft > 0,
+      wallSkidVel: climbing && absorbT > 0 ? absorbVel : null,
       climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       swingHand: swing.hand,
       twoHanded: swing.twoHanded,
       swingAge: swing.age,
+      zipLatched: swing.latched,
+      zipLatchAge: swing.latchAge,
+      zipReleased: swing.zipReleased,
+      zipReleaseAge: swing.zipReleaseAge,
       catchImpact: swing.catchImpact,
       pumping: swing.pumping,
       steer: swing.steerInput,
       skim: swing.skimIntensity,
       swingVariant: swing.variant,
+      diving,
+      spread,
+      airSteerX,
+      airSteerZ,
+      groundDist,
       point: pointing ? pointTarget : null,
       attack: atkState,
       jump: jumpState,
@@ -1206,7 +1355,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     audioState.vel = vel;
     audioState.grounded = grounded;
     audioState.swinging = swinging;
-    audioState.zipping = swing.zipping;
+    audioState.zipping = swing.zipping && !swing.zipReleased;
     audioState.tension = swing.tension;
     audioState.skim = swing.skimIntensity;
     audioState.steer = swing.steerInput;
@@ -1248,6 +1397,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (moveBody(climbN.x * step, 0, climbN.z * step)) clearLeft = 0;
       wallN.copy(climbN);
       return;
+    }
+
+    // Holding Shift + W while clinging/climbing launches straight into an upright vertical wall-sprint
+    // (only when headroom isn't blocked by an un-clearable ceiling and cooldown has elapsed)
+    if (up > 0 && sprint && noWallRunTimer === 0 && wallBox && wallBox.max.y - pos.y > LIP) {
+      const overhead = probeOverhead(0.55, climbN);
+      const blocked = overhead && clearance(overhead.box, climbN) > MAX_CLEAR;
+      if (!blocked && startWallRun(Math.max(vel.y, 10), true, true)) return;
     }
 
     // ease toward the wanted speed along the wall, the same in every direction
@@ -1305,10 +1462,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     // speed-driven effects
     speedSmooth += (speed3 - speedSmooth) * (1 - Math.exp(-dt * 3));
     const sf = Math.min(speedSmooth / 55, 1);
+    const wantDiveCam = !grounded && !swing.active && diving && vel.y < -8
+      ? THREE.MathUtils.smoothstep(-vel.y, 8, 42)
+      : 0;
+    const wantSpreadCam = !grounded && !swing.active && spread > 0.02
+      ? spread * THREE.MathUtils.smoothstep(-vel.y, 8, 32)
+      : 0;
+    diveCam += (wantDiveCam - diveCam) * (1 - Math.exp(-dt * 6));
+    spreadCam += (wantSpreadCam - spreadCam) * (1 - Math.exp(-dt * 6));
     fovKick *= Math.exp(-dt * 5);
     shake *= Math.exp(-dt * 6);
     const tens = swing.tension;
-    const fov = baseFov + sf * 18 + fovKick + tens * 3;
+    const fov = baseFov + sf * 18 + fovKick + tens * 3 + diveCam * 4.5 - spreadCam * 2.5;
     if (Math.abs(fov - camera.fov) > 0.01) {
       camera.fov += (fov - camera.fov) * (dt > 0 ? 1 - Math.exp(-dt * 7) : 0);
       camera.updateProjectionMatrix();
@@ -1353,7 +1518,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     camPivot.copy(camTarget).addScaledVector(_camRight, shoulder);
     camPivot.y += swingCamDrop;
 
-    const camMax = CAM_DIST + sf * 4 + swingCamPull;
+    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9;
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
@@ -1367,7 +1532,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     camera.position.copy(camPivot).addScaledVector(_dir, camDist);
     // camera swings out slightly with the lead so the hero stays framed
     camera.position.x += lead.x * 0.6; camera.position.y += lead.y * 0.6; camera.position.z += lead.z * 0.6;
-    const sh = shake + tens * 0.02 * sf;
+    const sh = shake + tens * 0.02 * sf + diveCam * 0.011;
     if (sh > 0.0005) {
       camera.position.x += Math.sin(time * 61) * sh;
       camera.position.y += Math.sin(time * 77 + 1.3) * sh;
@@ -1392,7 +1557,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const blurT = THREE.MathUtils.smoothstep(speedSmooth, 20, 50) * along * along;
     speedBlur += (blurT - speedBlur) * (1 - Math.exp(-dt * 6));
 
-    updateSpeedLines(dt, Math.max(0, (speedSmooth - 18) / 38));
+    updateSpeedLines(dt, Math.min(1, Math.max(0, (speedSmooth - 18) / 38) + diveCam * 0.22));
   }
 
   return {
@@ -1402,6 +1567,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     respawn,
     swing,
     combat,
+    jump: jumpCtrl,
     attackVfx,
     grid,
     getNetworkState,

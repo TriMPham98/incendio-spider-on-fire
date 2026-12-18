@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildHero, animate, lerpAngle, MOVE, ROLL_TIME } from '../player/hero.js';
+import { SWING } from '../player/swing.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
 import { getAttack } from '../player/attackData.js';
@@ -217,7 +218,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let muzzlePending = false;
   let remoteFireTime = 0.08;
   let lastPathLen = 10;
+  let lastPath2Len = 10;
   let shotSeed = 0;
+  let zipDetached = false;
 
   function updateStrand(handObj, strand, pts, phaseOffset, seedOffset) {
     handObj.getWorldPosition(_s);
@@ -281,6 +284,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let climbing = false;
   let climbVel = 0;
   let sprint = false;
+  let diving = false;
+  let spread = 0;
   let swinging = false;
   let zipping = false;
   let tension = 0;
@@ -330,6 +335,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     climbing = Boolean(s.cl);
     climbVel = s.cv || 0;
     sprint = Boolean(s.sp);
+    diving = Boolean(s.dv);
+    spread = s.sr || 0;
     swinging = Boolean(s.sw);
     zipping = Boolean(s.zp);
     tension = s.tn || 0;
@@ -383,15 +390,17 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
           swingAge = 0;
           impactSpawned = false;
           muzzlePending = true;
+          zipDetached = false;
         } else {
           extend = 1;
           impactSpawned = true;
           muzzlePending = false;
+          zipDetached = false;
         }
         lastAttachCount = s.ac;
       }
     } else {
-      if (extend > 0.2 && lastPathLen > 0.5) {
+      if (!zipDetached && extend > 0.2 && lastPathLen > 0.5) {
         detachedWebs.spawn(path, vel, { charId: skin.wanted, length: lastPathLen, dur: 0.48 });
       }
       if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
@@ -402,6 +411,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       swingAge = 0;
       impactSpawned = false;
       muzzlePending = false;
+      zipDetached = false;
       if (typeof s.ac === 'number') lastAttachCount = s.ac;
     }
   }
@@ -441,6 +451,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     }
 
     const hSpeed = Math.hypot(vel.x, vel.z);
+    const isWallRun = moveId === MOVE.RUN_UP || moveId === MOVE.RUN_LEFT || moveId === MOVE.RUN_RIGHT;
+    const runSpeed = isWallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
     let desiredFacing = targetFacing;
     if (pointing && !swinging && !climbing && hSpeed < 3) {
       desiredFacing = Math.atan2(pointTarget.x - curPos.x, pointTarget.z - curPos.z);
@@ -484,12 +496,18 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     }
 
     const activePoint = pointing && !swinging && !climbing && !atkState ? pointTarget : null;
+    const remoteLatchAge = Math.max(0, swingAge - remoteFireTime);
+    const remoteZipReleased = zipping && extend >= 0.99 && remoteLatchAge >= SWING.ZIP_PULL_TIME;
     animate(rig, dt, {
       swinging,
       zipping,
       swingHand,
       twoHanded,
       swingAge,
+      zipLatched: extend >= 0.99,
+      zipLatchAge: remoteLatchAge,
+      zipReleased: remoteZipReleased,
+      zipReleaseAge: remoteZipReleased ? remoteLatchAge - SWING.ZIP_PULL_TIME : 0,
       pumping,
       skim,
       swingVariant,
@@ -501,7 +519,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       look,
       flip,
       tilt,
-      hSpeed,
+      hSpeed: runSpeed,
       grounded,
       climbing,
       climbVel,
@@ -509,6 +527,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       grid,
       climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0,
       sprint,
+      diving,
+      spread,
       time,
       point: activePoint,
       attack: atkState,
@@ -558,33 +578,46 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     detachedWebs.update(dt);
 
     if (swinging) {
-      extend = Math.min(1, extend + dt / remoteFireTime);
-      const primaryHand = rig.gauntlets[swingHand] || rig.gauntlets[1];
-      if (muzzlePending) {
-        muzzlePending = false;
-        primaryHand.getWorldPosition(_s);
-        _d.subVectors(finalAnchor, _s);
-        webMist.emitMuzzle(_s, _d, vel, 10);
-      }
-      if (!impactSpawned && extend >= 1) {
-        impactSpawned = true;
-        _an.subVectors(curPos, finalAnchor);
-        if (_an.lengthSq() > 1e-4) _an.normalize();
-        else _an.set(0, 1, 0);
-        activeSplatId = webSplats.spawn(finalAnchor, _an, {
-          charId: skin.wanted,
-          scale: zipping ? 1.1 : 0.9,
-          life: 4.0,
-          pinned: true,
-        });
-        webMist.emitImpact(finalAnchor, _an, 12);
-      }
-      lastPathLen = updateStrand(primaryHand, strand1, path, 0, 0);
-      if (zipping) {
-        const offHand = rig.gauntlets[1 - swingHand] || rig.gauntlets[0];
-        updateStrand(offHand, strand2, path2, 1.8, 3.1);
-      } else {
+      if (remoteZipReleased) {
+        if (!zipDetached) {
+          zipDetached = true;
+          if (extend > 0.2 && lastPathLen > 0.5) {
+            detachedWebs.spawn(path, vel, { charId: skin.wanted, length: lastPathLen, dur: 0.52 });
+            detachedWebs.spawn(path2, vel, { charId: skin.wanted, length: lastPath2Len, dur: 0.46 });
+          }
+          if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
+        }
+        strand1.setVisible(false);
         strand2.setVisible(false);
+      } else {
+        extend = Math.min(1, extend + dt / remoteFireTime);
+        const primaryHand = rig.gauntlets[swingHand] || rig.gauntlets[1];
+        if (muzzlePending) {
+          muzzlePending = false;
+          primaryHand.getWorldPosition(_s);
+          _d.subVectors(finalAnchor, _s);
+          webMist.emitMuzzle(_s, _d, vel, 10);
+        }
+        if (!impactSpawned && extend >= 1) {
+          impactSpawned = true;
+          _an.subVectors(curPos, finalAnchor);
+          if (_an.lengthSq() > 1e-4) _an.normalize();
+          else _an.set(0, 1, 0);
+          activeSplatId = webSplats.spawn(finalAnchor, _an, {
+            charId: skin.wanted,
+            scale: zipping ? 1.1 : 0.9,
+            life: 4.0,
+            pinned: true,
+          });
+          webMist.emitImpact(finalAnchor, _an, 12);
+        }
+        lastPathLen = updateStrand(primaryHand, strand1, path, 0, 0);
+        if (zipping) {
+          const offHand = rig.gauntlets[1 - swingHand] || rig.gauntlets[0];
+          lastPath2Len = updateStrand(offHand, strand2, path2, 1.8, 3.1);
+        } else {
+          strand2.setVisible(false);
+        }
       }
     } else {
       strand1.setVisible(false);

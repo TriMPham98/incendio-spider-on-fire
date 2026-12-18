@@ -52,6 +52,14 @@ const CSS = `
   color: rgba(255, 255, 255, 0.65);
 }
 .ch-hero { color: var(--ch-accent); }
+.ch-chain {
+  font-size: 9.5px; font-weight: 800; letter-spacing: 0.14em;
+  color: var(--ch-sec);
+  opacity: 0;
+  transform: scale(0.9);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.ch-chain.show { opacity: 1; transform: scale(1); }
 .ch-pips { display: inline-flex; gap: 4px; align-items: center; }
 .ch-pip {
   width: 7px; height: 7px; border-radius: 50%;
@@ -59,6 +67,7 @@ const CSS = `
   background: transparent;
   transition: background 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
 }
+.ch-pip.hidden { display: none; }
 .ch-pip.lit {
   background: var(--ch-sec);
   border-color: var(--ch-sec);
@@ -141,7 +150,8 @@ export function createCombatHud() {
     <div class="ch-panel">
       <div class="ch-header">
         <span class="ch-hero">Miles</span>
-        <span class="ch-pips"><i class="ch-pip"></i><i class="ch-pip"></i><i class="ch-pip"></i></span>
+        <span class="ch-chain"></span>
+        <span class="ch-pips"><i class="ch-pip"></i><i class="ch-pip"></i><i class="ch-pip"></i><i class="ch-pip"></i></span>
       </div>
       <div class="ch-moves">
         <div class="ch-row" data-row="melee">
@@ -174,6 +184,7 @@ export function createCombatHud() {
 
   const calloutEl = root.querySelector('.ch-callout');
   const heroEl = root.querySelector('.ch-hero');
+  const chainEl = root.querySelector('.ch-chain');
   const pips = [...root.querySelectorAll('.ch-pip')];
   const rowMelee = root.querySelector('[data-row="melee"]');
   const rowPull = root.querySelector('[data-row="pull"]');
@@ -211,7 +222,8 @@ export function createCombatHud() {
     nameSpecial.textContent = state.specialLabel;
     if (state.jumpLabel) nameJump.textContent = state.jumpLabel;
 
-    tagMelee.textContent = state.isAir ? 'Air' : `Hit ${state.comboStep + 1}/3`;
+    const comboMax = state.comboMax ?? 4;
+    tagMelee.textContent = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
     tagPull.textContent = state.pullCdFrac > 0.01 ? 'Reeling' : state.hasLock ? 'Locked' : 'Sling';
     tagSpecial.textContent = state.specialCdFrac > 0.01 ? 'Charging' : 'Ready';
     if (state.isAir) {
@@ -222,7 +234,9 @@ export function createCombatHud() {
       tagJump.textContent = 'Ready';
     }
 
-    rowMelee.classList.toggle('active', state.activeKind === 'melee' || state.activeKind === 'air');
+    const meleeKinds = state.activeKind === 'melee' || state.activeKind === 'air' || state.activeKind === 'air_combo'
+      || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain';
+    rowMelee.classList.toggle('active', meleeKinds);
     rowPull.classList.toggle('active', state.activeKind === 'pull');
     rowPull.classList.toggle('locked', state.hasLock && state.pullCdFrac <= 0.01);
     rowPull.classList.toggle('cooling', state.pullCdFrac > 0.01);
@@ -235,8 +249,13 @@ export function createCombatHud() {
     cdSpecial.style.transform = `scaleX(${state.specialCdFrac.toFixed(3)})`;
 
     for (let i = 0; i < pips.length; i++) {
-      pips[i].classList.toggle('lit', !state.isAir && i < state.comboStep);
+      pips[i].classList.toggle('hidden', i >= comboMax);
+      pips[i].classList.toggle('lit', i < state.comboStep);
     }
+
+    const showChain = (state.chainCount ?? 0) >= 2;
+    if (showChain) chainEl.textContent = `${state.chainCount}x Chain`;
+    chainEl.classList.toggle('show', showChain);
 
     if (state.callout !== lastCallout) {
       lastCallout = state.callout;

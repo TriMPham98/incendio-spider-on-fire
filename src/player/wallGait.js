@@ -3,16 +3,16 @@ import * as THREE from 'three';
 // ===========================================================================
 // Wall-crawl gait: decides where each palm and toe is on the wall. A planted limb stays
 // at a fixed point in the world while the body climbs past it, then swings ahead to a new
-// hold in the direction of travel. Diagonal pairs (hand + opposite foot) move together.
+// hold in the direction of travel. Diagonal pairs (hand + opposite foot) move together
+// with >= 2 limbs always planted so the climber never floats.
 // hero.js shapes the trunk around the result, bodyContacts.js puts the skinned limbs on it.
-// Holds are only placed where there is wall: near a ledge the hands come down onto its edge,
-// and a foot with nothing behind it hangs free (`grip` fades to 0).
+// Holds are only placed where there is wall: near a ledge or vertical corner the limbs
+// snap inside the edge, and a foot with nothing behind it hangs free (`grip` fades to 0).
 // ===========================================================================
 
-const STANCE = 0.62; // m the body travels past a planted limb
-const SIDE_STANCE = 0.5; // same, sideways: less room before the limbs cross
-const MAX_LAG = 0.42; // m from its home at which a limb lets go whatever the rhythm says
-const SETTLE = 0.11; // m a resting limb may be out of place before it is stepped home
+const STANCE = 0.96; // m the body travels past a planted limb vertically (long, unhurried strides)
+const SIDE_STANCE = 0.74; // same, sideways
+const MAX_LAG = 0.56; // m from its home at which a limb lets go whatever the rhythm says
 const WALL = 0.4; // body centre to the wall it clings to
 const DEEP = 0.75; // farthest wall a limb can still touch, e.g. the facade behind a ledge
 const NEAR = 0.05;
@@ -21,63 +21,95 @@ const EDGE = 0.05; // m a palm or toe keeps inside the edge it found
 const CENTRE = 1; // height of the body centre the figure rolls about
 
 // [across, up] from the feet, rhythm offset, diagonal pair. Order: armL, armR, legL, legR (box sides).
-// Feet trail their diagonal hand a little. The pairs rest at different heights.
+// Sleek Spider-Man crawl proportions: chest close to the wall, hands reaching mid-high,
+// elongated legs taking long, unhurried strides.
 const LIMBS = [
-  [-0.5, 1.65, 0, 0],
-  [0.5, 1.55, 0.5, 1],
-  [-0.4, 0.12, 0.42, 1],
-  [0.4, 0.22, 0.92, 0],
+  [-0.27, 1.54, 0.00, 0],
+  [0.27, 1.48, 0.50, 1],
+  [-0.19, 0.22, 0.47, 1],
+  [0.19, 0.30, 0.97, 0],
 ];
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const ease = (t) => t * t * (3 - 2 * t);
 
 export function createWallGait() {
-  const limbs = LIMBS.map(([x, y, offset, pair]) => ({
+  const limbs = LIMBS.map(([x, y, offset, pair], idx) => ({
     x, y, offset, pair,
+    isHand: idx < 2,
+    side: idx % 2 === 0 ? -1 : 1,
     point: new THREE.Vector3(), // where the palm / toe is now (world)
     from: new THREE.Vector3(),
+    to: new THREE.Vector3(),
     home: new THREE.Vector3(),
     swing: -1, // 0..1 while reaching for the next hold, -1 planted
+    fastSwing: false, // half-step take-off from rest finishes quickly so the other pair doesn't over-stretch
     armed: true, // may start the swing of this cycle
     lift: 0, // 0..1 peeled off the wall
     grip: 1, // 0..1 how much it has a hold at all
     held: true, // wall found for its home
-    reach: 0, // about -1..1: how far above (+) or below its home the limb is
+    reach: 0, // about -1..1: how far above (+) or below (-) its home the limb is
+    reachX: 0, // about -1..1: how far along +right (+) or -right (-) from its home the limb is
   }));
-  const into = new THREE.Vector3(), probe = new THREE.Vector3();
-  const right = new THREE.Vector3(), dir = new THREE.Vector3(), target = new THREE.Vector3();
+  const into = new THREE.Vector3(0, 0, 1), probe = new THREE.Vector3();
+  const right = new THREE.Vector3(1, 0, 0), dir = new THREE.Vector3(), target = new THREE.Vector3();
   let active = false, wasMoving = false;
-  let phase = 0;
+  let phase = 0, curRoll = 0;
 
-  // distance from the body plane to the wall straight ahead of p, or -1
-  function wallAt(grid, root, p, y) {
-    const d = (p.x - root.x) * into.x + (p.z - root.z) * into.z;
-    probe.copy(p).addScaledVector(into, NEAR - d);
-    probe.y = y;
+  // distance from the body plane to the wall straight ahead of (x, y, z), or -1
+  function wallAt(grid, root, px, py, pz) {
+    const d = (px - root.x) * into.x + (pz - root.z) * into.z;
+    probe.set(px + into.x * (NEAR - d), py, pz + into.z * (NEAR - d));
     const hit = grid.raycast(probe, into, DEEP - NEAR);
     return hit && hit.normal.dot(into) < -0.9 ? hit.distance + NEAR : -1;
   }
 
-  // Put p on the wall. Past an edge, slide it back toward the body's middle height to the
-  // nearest wall. False if there is none.
+  // Put p on the wall. Past a horizontal ledge, slide vertically toward the body's middle;
+  // past a vertical building corner, slide laterally back toward the body's centerline.
+  // False if there is no wall behind the limb.
   function onWall(grid, root, p) {
     if (!grid) return true;
-    let depth = wallAt(grid, root, p, p.y);
+    let depth = wallAt(grid, root, p.x, p.y, p.z);
     if (depth < 0) {
-      const back = p.y > root.y + CENTRE ? -1 : 1;
+      // 1. Vertical edge search (roof ledges, overhangs, window sills);
+      // feet searching up stop at waist height (midY) so they hang free under overhangs.
+      const midY = root.y + CENTRE;
+      const backY = p.y > midY ? -1 : 1;
       let miss = p.y, hit = p.y;
       for (let i = 0; i < SEARCH_STEPS && depth < 0; i++) {
         miss = hit;
-        hit += back * SEARCH;
-        depth = wallAt(grid, root, p, hit);
+        hit += backY * SEARCH;
+        if (backY > 0 && hit > midY) break;
+        depth = wallAt(grid, root, p.x, hit, p.z);
       }
-      if (depth < 0) return false;
-      for (let i = 0; i < 4; i++) { // close in on the edge, so holds do not jump in steps
-        const mid = (miss + hit) / 2, d = wallAt(grid, root, p, mid);
-        if (d < 0) miss = mid; else { hit = mid; depth = d; }
+      if (depth >= 0) {
+        for (let i = 0; i < 4; i++) { // close in on the edge, so holds do not jump in steps
+          const mid = (miss + hit) / 2, d = wallAt(grid, root, p.x, mid, p.z);
+          if (d < 0) miss = mid; else { hit = mid; depth = d; }
+        }
+        p.y = hit + backY * EDGE;
+      } else {
+        // 2. Lateral edge search (vertical building corners & billboard sides)
+        const across = (p.x - root.x) * right.x + (p.z - root.z) * right.z;
+        if (Math.abs(across) < EDGE) return false;
+        const backX = across > 0 ? -1 : 1;
+        const maxSteps = Math.min(SEARCH_STEPS, Math.ceil(Math.abs(across) / SEARCH) + 1);
+        let missA = across, hitA = across;
+        for (let i = 0; i < maxSteps && depth < 0; i++) {
+          missA = hitA;
+          hitA = across + backX * Math.min(Math.abs(across), (i + 1) * SEARCH);
+          depth = wallAt(grid, root, root.x + right.x * hitA, p.y, root.z + right.z * hitA);
+        }
+        if (depth < 0) return false;
+        for (let i = 0; i < 4; i++) {
+          const mid = (missA + hitA) / 2;
+          const d = wallAt(grid, root, root.x + right.x * mid, p.y, root.z + right.z * mid);
+          if (d < 0) missA = mid; else { hitA = mid; depth = d; }
+        }
+        const snapped = hitA + backX * EDGE;
+        const delta = snapped - across;
+        p.addScaledVector(right, delta);
       }
-      p.y = hit + back * EDGE;
     }
     p.addScaledVector(into, depth - (p.x - root.x) * into.x - (p.z - root.z) * into.z);
     return true;
@@ -85,24 +117,32 @@ export function createWallGait() {
 
   return {
     limbs,
+    into,
+    right,
+    get roll() { return curRoll; },
     get phase() { return phase; },
     get active() { return active; },
     stop() { active = false; },
     /**
      * root: feet position, yaw: facing (into the wall), roll: lean within the wall plane,
      * grid: colliders to look for holds in (none = wall everywhere),
-     * side / up: speed toward the figure's +x and upward, skid: limbs drag instead of stepping.
+     * side / up: speed toward the figure's +x and upward, skid: limbs drag instead of stepping,
+     * opts: optional per-character hold geometry { handX, handY, footX, footY, scale, skidVel }.
      */
-    update(dt, root, yaw, roll, side, up, skid = false, grid = null) {
+    update(dt, root, yaw, roll, side, up, skid = false, grid = null, opts = null) {
       right.set(Math.cos(yaw), 0, -Math.sin(yaw));
       into.set(Math.sin(yaw), 0, Math.cos(yaw));
+      curRoll = roll;
       const speed = Math.hypot(side, up);
       const moving = speed > 0.15 && !skid;
       const cr = Math.cos(roll), sr = Math.sin(roll);
+      const sc = opts?.scale ?? 1;
       for (const l of limbs) {
-        const y = l.y - CENTRE;
-        l.home.copy(root).addScaledVector(right, l.x * cr - y * sr);
-        l.home.y += CENTRE + l.x * sr + y * cr;
+        const bx = (l.isHand ? (opts?.handX ?? Math.abs(l.x)) : (opts?.footX ?? Math.abs(l.x))) * l.side * sc;
+        const by = (l.isHand ? (opts?.handY ?? l.y) : (opts?.footY ?? l.y));
+        const y = (by - CENTRE) * sc;
+        l.home.copy(root).addScaledVector(right, bx * cr - y * sr);
+        l.home.y += CENTRE + bx * sr + y * cr;
         l.home.addScaledVector(into, WALL);
         l.held = onWall(grid, root, l.home);
         l.grip += ((l.held ? 1 : 0) - l.grip) * (1 - Math.exp(-dt * 14));
@@ -110,22 +150,56 @@ export function createWallGait() {
       if (!active || skid) {
         active = true;
         wasMoving = false;
-        for (const l of limbs) { l.point.copy(l.home); l.swing = -1; l.lift = 0; l.reach = 0; l.armed = true; }
+        const sv = skid ? opts?.skidVel : null;
+        for (const l of limbs) {
+          l.point.copy(l.home);
+          l.to.copy(l.home);
+          if (sv) {
+            // hands claw opposite to skid velocity (dragging behind); feet brace slightly ahead
+            const svSide = sv.x * right.x + sv.z * right.z;
+            const svUp = sv.y;
+            const svMag = Math.hypot(svSide, svUp);
+            if (svMag > 0.5) {
+              const drag = clamp(svMag / 16, 0, 1) * (l.isHand ? -0.18 : 0.10);
+              l.point.addScaledVector(right, (svSide / svMag) * drag);
+              l.point.y += (svUp / svMag) * drag;
+              if (!onWall(grid, root, l.point)) l.point.copy(l.home);
+            }
+          }
+          l.swing = -1;
+          l.lift = 0;
+          l.reach = clamp((l.point.y - l.home.y) / (STANCE / 2), -1.3, 1.3);
+          const across = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
+          l.reachX = clamp(across / (SIDE_STANCE / 2), -1.3, 1.3);
+          l.armed = true;
+        }
         return;
       }
 
-      // strides lengthen with speed: faster climbing spends less of the cycle holding on
+      // longer, unhurried strides while keeping reach <= 0.58 m and >= 2 limbs always planted
       let stance = 0, stride = 1, hold = 1;
       if (moving) {
-        if (!wasMoving) phase = 0; // setting off: the first pair reaches at once
+        if (!wasMoving) {
+          // fresh cling starts with a quick half-step; resuming from a paused crawl continues in-place
+          let maxOff = 0;
+          for (const l of limbs) {
+            const a = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
+            maxOff = Math.max(maxOff, Math.hypot(a, l.point.y - l.home.y));
+          }
+          if (maxOff < 0.15) phase = 0.16;
+        }
         dir.copy(right).multiplyScalar(side / speed);
         dir.y = up / speed;
-        stance = STANCE + (SIDE_STANCE - STANCE) * Math.abs(side / speed);
-        hold = clamp(0.66 - 0.06 * speed, 0.39, 0.62);
+        stance = (STANCE + (SIDE_STANCE - STANCE) * Math.abs(side / speed)) * sc;
+        hold = clamp(0.60 - 0.013 * speed, 0.54, 0.58);
         stride = stance / hold;
         phase = (phase + speed * dt / stride) % 1;
       }
       wasMoving = moving;
+
+      // snapshot which pairs were swinging at frame start so the next pair waits a crisp beat after touchdown
+      const pair0Busy = limbs[0].swing >= 0 || limbs[3].swing >= 0;
+      const pair1Busy = limbs[1].swing >= 0 || limbs[2].swing >= 0;
 
       for (const l of limbs) {
         const c = (phase + l.offset) % 1; // swings while below 1 - hold
@@ -135,30 +209,52 @@ export function createWallGait() {
           const off = Math.hypot(across, l.point.y - l.home.y);
           // moved by something else, or the hold is now out of reach behind or inside the body
           const depth = (l.point.x - root.x) * into.x + (l.point.z - root.z) * into.z;
-          if (!l.held) { l.point.copy(l.home); continue; } // hanging free
-          if (off > 1.2 || depth > DEEP + 0.1 || depth < NEAR) { l.point.copy(l.home); continue; }
-          const beat = moving && l.armed && c < (1 - hold) * 0.5;
-          const settle = !moving && off > SETTLE && limbs.every((o) => o.swing < 0 || o.pair === l.pair);
-          if (beat || settle || off > MAX_LAG) {
+          if (!l.held) { l.point.copy(l.home); l.reach = 0; l.reachX = 0; continue; } // hanging free
+          if (off > 1.2 || depth > DEEP + 0.1 || depth < NEAR) { l.point.copy(l.home); l.reach = 0; l.reachX = 0; continue; }
+          const otherBusy = l.pair === 0 ? pair1Busy : pair0Busy;
+          const pairClear = !otherBusy && limbs.every((o) => o.swing < 0 || o.pair === l.pair);
+          const beat = moving && l.armed && pairClear && c < (1 - hold) * 0.5;
+          // At rest, planted limbs stay right where they are (remembering the mid-crawl pose)
+          // unless genuinely over-stretched past MAX_LAG.
+          const lag = off > MAX_LAG * sc && (pairClear || off > 0.88 * sc);
+          if (beat || lag) {
             l.swing = 0;
+            l.fastSwing = moving && off < stance * 0.25;
             l.armed = false;
             l.from.copy(l.point);
+            l.to.copy(l.home);
           }
         }
         l.lift = 0;
         if (l.swing >= 0) {
-          const rate = moving ? clamp(speed / stride / (1 - hold), 3.5, 11) : 4.5;
+          const baseRate = moving ? clamp(speed / stride / (1 - hold), 2.5, 11.5) : 4.8;
+          const rate = l.fastSwing ? baseRate * 1.7 : baseRate;
           l.swing = Math.min(1, l.swing + dt * rate);
-          // land half a stance ahead of home, allowing for what the body still travels meanwhile
-          target.copy(l.home);
-          if (moving) target.addScaledVector(dir, stance / 2 + speed * (1 - l.swing) / rate);
-          target.y = Math.max(target.y, 0.04); // not through the street
-          if (!onWall(grid, root, target)) target.copy(l.home);
-          l.point.lerpVectors(l.from, target, ease(l.swing));
-          l.lift = Math.sin(Math.PI * l.swing);
+          if (moving) {
+            // land half a stance ahead of home, allowing for what the body still travels meanwhile
+            target.copy(l.home).addScaledVector(dir, stance / 2 + speed * (1 - l.swing) / rate);
+            target.y = Math.max(target.y, 0.04); // not through the street
+            if (!onWall(grid, root, target)) target.copy(l.home);
+            l.to.copy(target);
+          } else {
+            // stopping mid-stride: finish placing the swinging limb cleanly onto its committed hold
+            target.copy(l.to);
+            if (!onWall(grid, root, target)) target.copy(l.home);
+          }
+          const u = l.swing;
+          const e = ease(u);
+          l.point.lerpVectors(l.from, target, e);
+          // subtle outward spider-arc tangent to the wall so limbs clear ribs/hips when swinging
+          const arc = Math.sin(Math.PI * u) * (l.isHand ? 0.055 : 0.045) * sc * l.side;
+          l.point.addScaledVector(right, arc);
+          if (grid && !onWall(grid, root, l.point)) l.point.lerpVectors(l.from, target, e);
+          // fast peel-off, controlled deliberate plant
+          l.lift = Math.pow(Math.sin(Math.PI * u), 0.72) * (1 - 0.16 * u);
           if (l.swing >= 1) l.swing = -1;
         }
-        l.reach = clamp((l.point.y - l.home.y) / (STANCE / 2), -1.3, 1.3);
+        l.reach = clamp((l.point.y - l.home.y) / (STANCE * 0.5 * sc), -1.3, 1.3);
+        const acrossNow = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
+        l.reachX = clamp(acrossNow / (SIDE_STANCE * 0.5 * sc), -1.3, 1.3);
       }
     },
   };

@@ -13,9 +13,11 @@ const SHAPES = {
   grip:  [[1.0, 1.3, 0.7], [1.05, 1.35, 0.75], [1.1, 1.35, 0.75], [1.1, 1.3, 0.7], 0.45, 0], // on the web line
   thwip: [[0.0, 0.05, 0.0], [1.15, 1.45, 0.7], [1.15, 1.45, 0.7], [0.0, 0.08, 0.0], -0.15, 0.08],
   point: [[0.0, 0.03, 0.0], [1.35, 1.6, 0.9], [1.4, 1.65, 0.9], [1.4, 1.6, 0.9], 0.5, 0],
-  splay: [[0.04, 0.14, 0.12], [0.0, 0.14, 0.12], [0.02, 0.14, 0.12], [0.08, 0.16, 0.12], -0.2, 0.14],
+  reach: [[0.22, 0.34, 0.22], [0.20, 0.32, 0.22], [0.26, 0.38, 0.24], [0.32, 0.42, 0.26], -0.10, 0.22], // fanned spider peel/reach mid-swing
+  splay: [[-0.06, 0.16, 0.14], [-0.08, 0.16, 0.14], [-0.06, 0.16, 0.14], [-0.02, 0.18, 0.14], -0.34, 0.36], // wide 5-finger spider spread
+  blade: [[0.03, 0.06, 0.04], [0.02, 0.06, 0.04], [0.04, 0.08, 0.05], [0.06, 0.1, 0.06], 0.18, -0.02], // flat knife-hand slicing the air
 };
-const SPREAD = [1, 0.25, -0.5, -1.2]; // index toward the thumb ... pinky away from it
+const SPREAD = [1.0, 0.25, -0.45, -1.15]; // index toward the thumb ... pinky away from it
 
 const _q = new THREE.Quaternion();
 const _v = new THREE.Vector3();
@@ -77,12 +79,16 @@ export function createHand(bone, forearm, fingers, thumb, outward) {
       const k = 1 - Math.exp(-dt * 22);
       for (const j of joints) {
         let curl, spread = 0;
-        if (j.finger < 0) curl = s[4] * (j.i === 0 ? 0.6 : 1);
-        else {
+        if (j.finger < 0) {
+          curl = s[4] * (j.i === 0 ? 0.6 : 1);
+          // abduct thumb wide away from the index finger when splaying/spreading the hand
+          if (j.i === 0 && s[5] > 0) spread = s[5] * 1.35 * outward;
+        } else {
           curl = s[j.finger][j.i] ?? 0;
           if (j.last) curl += s[j.finger][2] * 0.5; // two-joint fingers
           curl -= j.bindCurl;
-          if (j.i === 0) spread = s[5] * SPREAD[j.finger] * -outward;
+          // palm x along = +side * outward, so +outward spreads index toward thumb and pinky away
+          if (j.i === 0) spread = s[5] * SPREAD[j.finger] * outward;
         }
         if (j.fresh) { j.cur = curl; j.curSpread = spread; j.fresh = false; }
         j.cur += (curl - j.cur) * k;

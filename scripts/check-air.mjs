@@ -6,6 +6,7 @@ globalThis.window = { addEventListener };
 globalThis.document = { addEventListener, pointerLockElement: null };
 const THREE = await import('three');
 const { createPlayer } = await import('../src/player/player.js');
+const { buildHero, animate } = await import('../src/player/hero.js');
 
 const key = (type, code) => { for (const fn of listeners[type] ?? []) fn({ code, preventDefault() {} }); };
 
@@ -30,7 +31,7 @@ function fly({ y = 150, v = [0, 0, 0], keys = [], tap = null, time = 1, fps = 60
     maxY = Math.max(maxY, pos.y);
     if (until?.(pos, vel)) break;
   }
-  return { pos: pos.clone(), vel: vel.clone(), h: Math.hypot(vel.x, vel.z), maxY, t };
+  return { pos: pos.clone(), vel: vel.clone(), h: Math.hypot(vel.x, vel.z), maxY, t, group: player.object.children[0], net: player.getNetworkState() };
 }
 
 let failed = 0;
@@ -59,5 +60,68 @@ const kick = fly({ v: [0, 0, -40], keys: ['KeyD'], tap: 'Space', time: 1 / 60 })
 check('double jump sideways at 40 m/s (deg)', THREE.MathUtils.radToDeg(Math.atan2(kick.vel.x, -kick.vel.z)), 15, 40);
 check('double jump sideways keeps speed (m/s)', kick.h, 38, 42);
 check('double jump back at 6 m/s reverses (forward m/s)', -fly({ v: [0, 0, -6], keys: ['KeyS'], tap: 'Space', time: 1 / 60 }).vel.z, -14, -7);
+
+// Dive, spread, and falling pose checks
+const diveRun = fly({ y: 180, v: [0, -10, -18], keys: ['ShiftLeft'], time: 1.5 });
+check('dive pitches head-first (rad)', diveRun.group.rotation.x, 1.95, 2.65);
+check('dive syncs dv over network', diveRun.net.dv ? 1 : 0, 1, 1);
+
+const spreadRun = fly({ y: 180, v: [0, -20, -8], keys: ['Space'], time: 1.2 });
+check('spread pitches belly-down arch (rad)', spreadRun.group.rotation.x, 0.7, 1.3);
+check('spread syncs sr over network', spreadRun.net.sr ?? 0, 0.85, 1.0);
+
+const neutralRun = fly({ y: 180, v: [0, -20, -10], keys: [], time: 1.0 });
+check('neutral fall stays upright-angled (rad)', neutralRun.group.rotation.x, 0.25, 0.85);
+
+const prepRun = fly({ y: 14, v: [0, -24, -6], keys: [], time: 0.35 });
+check('near-ground fall levels pitch for landing (rad)', prepRun.group.rotation.x, 0.05, 0.55);
+
+// Verify all 5 characters produce valid, distinct dive/spread/fall poses without joint hyperextension
+function poseAfter(charId, state, steps = 90) {
+  const rig = buildHero();
+  for (let i = 0; i < steps; i++) {
+    animate(rig, 1 / 60, {
+      swinging: false, zipping: false, flip: 0, hSpeed: 12, grounded: false, climbing: false,
+      sprint: Boolean(state.diving), time: i / 60, charId, ...state,
+    });
+  }
+  return rig;
+}
+
+for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+  const dRig = poseAfter(charId, { vy: -45, tilt: 2.35, diving: true, spread: 0 });
+  const sRig = poseAfter(charId, { vy: -35, tilt: 1.05, diving: false, spread: 1 });
+  const steerRig = poseAfter(charId, { vy: -45, tilt: 2.35, diving: true, spread: 0, airSteerX: 1 });
+  check(`${charId} dive chin lifts to look ahead (rad)`, dRig.head.rotation.x, -1.1, -0.45);
+  check(`${charId} dive knees non-negative (rad)`, Math.min(dRig.legL.shin.rotation.x, dRig.legR.shin.rotation.x), 0, 1.4);
+  check(`${charId} dive elbows never hyperextend (rad)`, Math.max(dRig.armL.fore.rotation.x, dRig.armR.fore.rotation.x), -2.2, -0.02);
+  check(`${charId} spread arms open wide (rad)`, sRig.armR.pivot.rotation.z - sRig.armL.pivot.rotation.z, 2.3, 3.3);
+  check(`${charId} spread chest arches open (rad)`, sRig.torso.rotation.x, -0.6, -0.15);
+  check(`${charId} spread hand shape is splay`, sRig.contact.hands[0].shape === 'splay' && sRig.contact.hands[1].shape === 'splay' ? 1 : 0, 1, 1);
+  const wantDiveShape = charId === 'noir'
+    ? (dRig.contact.hands[0].shape === 'loose' && dRig.contact.hands[1].shape === 'fist')
+    : (dRig.contact.hands[0].shape === 'blade' && dRig.contact.hands[1].shape === 'blade');
+  check(`${charId} dive hand shape`, wantDiveShape ? 1 : 0, 1, 1);
+  check(`${charId} dive air-steer banks hips (rad)`, dRig.hips.rotation.y - steerRig.hips.rotation.y, 0.2, 0.7);
+}
+
+// Neutral regular fall stays fluid (continuous organic sway across limbs & spine, not frozen)
+const fRig = buildHero();
+let minLeg = Infinity, maxLeg = -Infinity, minTwist = Infinity, maxTwist = -Infinity;
+for (let i = 0; i < 240; i++) {
+  animate(fRig, 1 / 60, {
+    swinging: false, zipping: false, flip: 0, hSpeed: 8, vy: -24, tilt: 0.4,
+    grounded: false, climbing: false, sprint: false, diving: false, spread: 0,
+    time: i / 60, charId: 'peter',
+  });
+  if (i >= 60) {
+    minLeg = Math.min(minLeg, fRig.legL.pivot.rotation.x);
+    maxLeg = Math.max(maxLeg, fRig.legL.pivot.rotation.x);
+    minTwist = Math.min(minTwist, fRig.torso.rotation.y);
+    maxTwist = Math.max(maxTwist, fRig.torso.rotation.y);
+  }
+}
+check('regular fall leg air-tread range (rad)', maxLeg - minLeg, 0.35, 1.0);
+check('regular fall spine counter-twist range (rad)', maxTwist - minTwist, 0.25, 0.85);
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }
