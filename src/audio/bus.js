@@ -71,30 +71,41 @@ function build() {
     city: mk(1, cityDuck),
   };
 
-  // Shared Times Square canyon slapback (two early reflections + a short feedback tail).
+  // Shared Times Square canyon slapback: true stereo early reflections off opposite
+  // avenues/facades plus a subtle crossed feedback tail.
   const canyonSend = ctx.createGain();
   canyonSend.gain.value = 1;
   const slapFilter = ctx.createBiquadFilter();
   slapFilter.type = 'bandpass';
   slapFilter.frequency.value = 950;
   slapFilter.Q.value = 0.65;
-  const d1 = ctx.createDelay(0.5); d1.delayTime.value = 0.082;
-  const d2 = ctx.createDelay(0.5); d2.delayTime.value = 0.175;
-  const fb = ctx.createGain(); fb.gain.value = 0.22;
-  const slapOut = ctx.createGain(); slapOut.gain.value = 0.7;
+  const d1L = ctx.createDelay(0.5); d1L.delayTime.value = 0.076;
+  const d1R = ctx.createDelay(0.5); d1R.delayTime.value = 0.094;
+  const d2L = ctx.createDelay(0.5); d2L.delayTime.value = 0.168;
+  const d2R = ctx.createDelay(0.5); d2R.delayTime.value = 0.193;
+  const fbL = ctx.createGain(); fbL.gain.value = 0.12;
+  const fbR = ctx.createGain(); fbR.gain.value = 0.12;
+  const slapMerge = ctx.createChannelMerger(2);
+  const slapOut = ctx.createGain(); slapOut.gain.value = 0.52;
   // Altitude tone: cityAudio darkens this as the hero climbs above the street canyon.
   const canyonTone = ctx.createBiquadFilter();
   canyonTone.type = 'lowpass';
   canyonTone.frequency.value = 14000;
   canyonTone.Q.value = 0.5;
   canyonSend.connect(slapFilter);
-  slapFilter.connect(d1);
-  slapFilter.connect(d2);
-  d1.connect(slapOut);
-  d2.connect(slapOut);
-  d2.connect(fb);
-  fb.connect(slapFilter);
-  slapOut.connect(canyonTone).connect(sum);
+  slapFilter.connect(d1L);
+  slapFilter.connect(d1R);
+  slapFilter.connect(d2L);
+  slapFilter.connect(d2R);
+  d1L.connect(slapMerge, 0, 0);
+  d2L.connect(slapMerge, 0, 0);
+  d1R.connect(slapMerge, 0, 1);
+  d2R.connect(slapMerge, 0, 1);
+  d2L.connect(fbL);
+  d2R.connect(fbR);
+  fbL.connect(slapFilter);
+  fbR.connect(slapFilter);
+  slapMerge.connect(slapOut).connect(canyonTone).connect(sum);
 
   // Background tabs: stop the clock so nothing queues up, pick it back up on return.
   document.addEventListener('visibilitychange', () => {

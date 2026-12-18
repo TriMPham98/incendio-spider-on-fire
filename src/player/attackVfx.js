@@ -1,38 +1,26 @@
 import * as THREE from 'three';
 import { getAttack, getCharacterStyle } from './attackData.js';
 import { getJumpTrick } from './jumpData.js';
+import {
+  WEB_SEGMENTS,
+  createWebStrand,
+  createWebSplatPool,
+  createWebMistPool,
+  getWebSilkStyle,
+} from './webVisuals.js';
 
 // ===========================================================================
 // Per-character 3D combat VFX:
 //   - Curved 3D melee slash ribbons (core + bloom glow)
 //   - Expanding 3D shockwave rings & energy domes (Venom Blast, Web-Cyclone, etc.)
-//   - Animated 3D Web Sling & Pull strands (single/dual, electric/spiral/cable)
+//   - Realistic braided 3D Web Sling & Pull silk strands + silk snare wrap
 //   - Pooled character-themed spark/silk/ink particle bursts
 // Zero per-frame allocations on the hot path.
 // ===========================================================================
 
-const WEB_SEGS = 20;
-const WEB_SIDES = 4;
+const WEB_SEGS = WEB_SEGMENTS;
 const ARC_SEGS = 22;
 const MAX_PARTICLES = 96;
-
-function createDynamicTubeGeo() {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((WEB_SEGS + 1) * WEB_SIDES * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  const idx = [];
-  for (let i = 0; i < WEB_SEGS; i++) {
-    for (let k = 0; k < WEB_SIDES; k++) {
-      const a = i * WEB_SIDES + k;
-      const b = i * WEB_SIDES + ((k + 1) % WEB_SIDES);
-      const c = (i + 1) * WEB_SIDES + k;
-      const d = (i + 1) * WEB_SIDES + ((k + 1) % WEB_SIDES);
-      idx.push(a, c, b, b, c, d);
-    }
-  }
-  g.setIndex(idx);
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e5);
-  return g;
-}
 
 // Crescent slash ribbon geometry in XZ plane centered around +Z forward
 function createSlashRibbonGeo(innerR, outerR, sweepRad) {
@@ -106,39 +94,37 @@ export function createAttackVfx(scene) {
   domeMesh.visible = false;
   scene.add(domeMesh);
 
-  // ---- Web Sling & Pull strands (2 strands for dual-hand / spiral styles, 1 thick for Noir)
-  const webGeos = [createDynamicTubeGeo(), createDynamicTubeGeo()];
-  const webGlowGeos = [createDynamicTubeGeo(), createDynamicTubeGeo()];
-  const webCoreMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 0.95, toneMapped: false, side: THREE.DoubleSide,
-  });
-  const webGlowMat = new THREE.MeshBasicMaterial({
-    color: 0xff5fa2, transparent: true, opacity: 0.45,
-    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
-  });
-  const webMeshes = [
-    new THREE.Mesh(webGeos[0], webCoreMat),
-    new THREE.Mesh(webGeos[1], webCoreMat),
+  // ---- Realistic Web Sling & Pull strands (multi-filament braided spider silk)
+  const webStrands = [
+    createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
+    createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
   ];
-  const webGlowMeshes = [
-    new THREE.Mesh(webGlowGeos[0], webGlowMat),
-    new THREE.Mesh(webGlowGeos[1], webGlowMat),
-  ];
-  for (let i = 0; i < 2; i++) {
-    webMeshes[i].frustumCulled = webGlowMeshes[i].frustumCulled = false;
-    webMeshes[i].visible = webGlowMeshes[i].visible = false;
-    scene.add(webMeshes[i], webGlowMeshes[i]);
-  }
+  const pullSplats = createWebSplatPool(scene, 3);
+  const pullMist = createWebMistPool(scene, 48);
 
-  // Web snare knot at pull target
-  const snareGeo = new THREE.IcosahedronGeometry(0.32, 1);
-  const snareMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff, wireframe: true, transparent: true, opacity: 0.85,
-    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+  // Realistic 3D silk snare wrap around the pulled target (crisscrossed matte-sheen silk bands)
+  const snareGroup = new THREE.Group();
+  const snareBandGeo = new THREE.TorusGeometry(0.32, 0.022, 6, 22);
+  const snareMat = new THREE.MeshStandardMaterial({
+    color: 0xeef2f6,
+    roughness: 0.42,
+    metalness: 0.02,
+    transparent: true,
+    opacity: 0.9,
   });
-  const snareMesh = new THREE.Mesh(snareGeo, snareMat);
-  snareMesh.visible = false;
-  scene.add(snareMesh);
+  const snareBands = [
+    new THREE.Mesh(snareBandGeo, snareMat),
+    new THREE.Mesh(snareBandGeo, snareMat),
+    new THREE.Mesh(snareBandGeo, snareMat),
+  ];
+  snareBands[0].rotation.set(0.35, 0.2, 0.1);
+  snareBands[1].rotation.set(1.45, -0.5, 0.6);
+  snareBands[2].rotation.set(-0.85, 0.9, -0.4);
+  snareBands[1].scale.setScalar(0.92);
+  snareBands[2].scale.setScalar(1.06);
+  snareGroup.add(snareBands[0], snareBands[1], snareBands[2]);
+  snareGroup.visible = false;
+  scene.add(snareGroup);
 
   // ---- Pooled impact / combat particles
   const pPos = new Float32Array(MAX_PARTICLES * 3);
@@ -183,34 +169,9 @@ export function createAttackVfx(scene) {
   let elapsed = 0;
   let lastBurstKey = '';
   let lastJumpBurstKey = '';
-
-  function writeTube(geo, radius) {
-    const arr = geo.attributes.position.array;
-    for (let i = 0; i <= WEB_SEGS; i++) {
-      const p = webPath[i];
-      const a = webPath[i > 0 ? i - 1 : 0];
-      const b = webPath[i < WEB_SEGS ? i + 1 : WEB_SEGS];
-      let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      tx /= tl; ty /= tl; tz /= tl;
-      let ux, uy, uz;
-      if (Math.abs(ty) < 0.95) { ux = -tz; uy = 0; uz = tx; } else { ux = 0; uy = tz; uz = -ty; }
-      const ul = Math.hypot(ux, uy, uz) || 1;
-      ux /= ul; uy /= ul; uz /= ul;
-      const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux;
-      const taper = 0.55 + 0.45 * Math.sin(Math.PI * (i / WEB_SEGS));
-      const rad = radius * taper;
-      for (let k = 0; k < WEB_SIDES; k++) {
-        const ang = (k / WEB_SIDES) * Math.PI * 2 + Math.PI / 4;
-        const c = Math.cos(ang) * rad, s = Math.sin(ang) * rad;
-        const o = (i * WEB_SIDES + k) * 3;
-        arr[o] = p.x + ux * c + vx * s;
-        arr[o + 1] = p.y + uy * c + vy * s;
-        arr[o + 2] = p.z + uz * c + vz * s;
-      }
-    }
-    geo.attributes.position.needsUpdate = true;
-  }
+  let lastPullCastKey = '';
+  let lastPullLatchKey = '';
+  const _nrm = new THREE.Vector3();
 
   function burst(origin, charId, count = 20, speed = 7, upward = 2.5) {
     const st = getCharacterStyle(charId);
@@ -289,7 +250,7 @@ export function createAttackVfx(scene) {
     _dir.subVectors(_end, _start);
     const len = _dir.length();
     if (len < 0.05) {
-      webMeshes[slot].visible = webGlowMeshes[slot].visible = false;
+      webStrands[slot].setVisible(false);
       return;
     }
     _dir.divideScalar(len);
@@ -310,40 +271,42 @@ export function createAttackVfx(scene) {
       const env = Math.sin(Math.PI * t);
 
       if (style.webSpiral) {
-        // Gwen: twin helical balletic silk ribbons twisting smoothly
-        const twist = t * 14 - elapsed * 24 + sideSign * Math.PI;
-        const amp = (pulling ? 0.06 : 0.18) * env;
+        // Gwen: delicate twin helical silk strands tightening cleanly on yank
+        const twist = t * 12 - elapsed * 18 + sideSign * Math.PI;
+        const amp = (pulling ? 0.035 : 0.13) * env;
         _p.addScaledVector(_side, Math.cos(twist) * amp);
         _p.addScaledVector(_up, Math.sin(twist) * amp);
-      } else if (style.webElectric) {
-        // Miles: sharp bio-electric jagged Venom crackle along the web
-        const jag = Math.sin(t * 29 + elapsed * 58 + sideSign * 2.1) * Math.cos(t * 17 - elapsed * 42);
-        const amp = (pulling ? 0.14 : 0.22) * env;
-        _p.addScaledVector(_side, jag * amp + sideSign * 0.05 * env);
-        _p.addScaledVector(_up, Math.cos(t * 23 + elapsed * 47) * amp * 0.7);
       } else {
-        // Noir / Incendio: crisp whip wave on cast, taut vibration on yank
+        // Pressurized whip wave on cast, crisp taut elastic cable vibration on yank
         const wave = pulling
-          ? Math.sin(t * 22 + elapsed * 55) * 0.035 * env
-          : Math.sin(t * 9 - u * 26) * 0.18 * env;
-        _p.addScaledVector(_side, wave + sideSign * 0.04 * env);
-        _p.addScaledVector(_up, -0.12 * env * (1 - tension));
+          ? Math.sin(t * 22 + elapsed * 58) * 0.022 * env * (1.0 - Math.min(1, (u - pullPeak) * 2.5))
+          : Math.sin(t * 11 - u * 30) * 0.14 * env;
+        _p.addScaledVector(_side, wave + sideSign * 0.035 * env);
+        _p.addScaledVector(_up, -0.09 * env * (1 - tension));
       }
       webPath[i].copy(_p);
     }
 
-    const thick = style.webThick * (0.65 + 0.35 * pullFade);
-    writeTube(webGeos[slot], 0.028 * thick);
-    writeTube(webGlowGeos[slot], (0.08 + tension * 0.045) * thick);
-    webCoreMat.color.setHex(style.webCoreHex);
-    webCoreMat.opacity = 0.92 * pullFade;
-    webGlowMat.color.setHex(style.webGlowHex);
-    webGlowMat.opacity = (0.42 + tension * 0.35) * pullFade;
-    webMeshes[slot].visible = webGlowMeshes[slot].visible = pullFade > 0.02;
+    _nrm.copy(_dir).negate();
+    webStrands[slot].update({
+      pts: webPath,
+      length: Math.max(0.3, len * castFrac),
+      extend: castFrac,
+      tension,
+      sheenBoost: tension * 0.4,
+      opacity: pullFade > 0.02 ? 0.95 * pullFade : 0,
+      time: elapsed,
+      charId: style.id,
+      anchorNormal: _nrm,
+      seed: slot * 2.7 + 0.5,
+      wispScale: style.webSpiral ? 1.3 : 1.0,
+    });
   }
 
   function update(dt, { rootPos, facing, gauntlets, attack, jump, charId }) {
     elapsed += dt;
+    pullSplats.update(dt);
+    pullMist.update(dt);
 
     // 1. Particle pool simulation (skip GPU upload when empty)
     let anyParticles = false;
@@ -378,9 +341,9 @@ export function createAttackVfx(scene) {
     const style = getCharacterStyle(atkSpec?.char ?? charId);
 
     // Hide strands/snare by default
-    webMeshes[0].visible = webMeshes[1].visible = false;
-    webGlowMeshes[0].visible = webGlowMeshes[1].visible = false;
-    snareMesh.visible = false;
+    webStrands[0].setVisible(false);
+    webStrands[1].setVisible(false);
+    snareGroup.visible = false;
     slashRoot.visible = false;
     domeMesh.visible = false;
 
@@ -406,9 +369,25 @@ export function createAttackVfx(scene) {
         }
       }
 
-      // ---- Web Sling & Pull strands
+      // ---- Web Sling & Pull strands (realistic braided spider silk)
       if (atkSpec.kind === 'pull' && attack.target && gauntlets) {
         const pullPeak = atkSpec.pullPeak ?? 0.42;
+        const pullKey = `${attack.id}:${attack.seq ?? 0}`;
+        if (lastPullCastKey !== pullKey) {
+          lastPullCastKey = pullKey;
+          const emitFrom = (hObj) => {
+            if (!hObj) return;
+            hObj.getWorldPosition(_start);
+            _dir.subVectors(attack.target, _start);
+            pullMist.emitMuzzle(_start, _dir, null, 10);
+          };
+          if (style.webDual) {
+            emitFrom(gauntlets[0]);
+            emitFrom(gauntlets[1]);
+          } else {
+            emitFrom(gauntlets[1]);
+          }
+        }
         if (style.webDual) {
           renderWebStrand(0, gauntlets[0], attack.target, style, u, pullPeak, -1);
           renderWebStrand(1, gauntlets[1], attack.target, style, u, pullPeak, 1);
@@ -416,15 +395,22 @@ export function createAttackVfx(scene) {
           renderWebStrand(0, gauntlets[1], attack.target, style, u, pullPeak, 0);
         }
         const castFrac = Math.min(1, u / Math.max(0.08, pullPeak * 0.65));
+        if (castFrac >= 0.95 && lastPullLatchKey !== pullKey) {
+          lastPullLatchKey = pullKey;
+          _nrm.subVectors(rootPos, attack.target).normalize();
+          pullSplats.spawn(attack.target, _nrm, { charId: style.id, scale: 0.95, life: 1.6, pinned: false });
+          pullMist.emitImpact(attack.target, _nrm, 12);
+        }
         if (castFrac >= 0.9 && u < 0.88) {
-          snareMesh.visible = true;
-          snareMesh.position.copy(attack.target);
-          snareMesh.rotation.y = elapsed * 8;
-          snareMesh.rotation.x = elapsed * 5;
-          const s = 0.8 + Math.sin(elapsed * 32) * 0.18;
-          snareMesh.scale.setScalar(s);
-          snareMat.color.setHex(style.primaryHex);
-          snareMat.opacity = Math.min(0.9, (0.88 - u) * 3.5);
+          const silk = getWebSilkStyle(style.id);
+          snareGroup.visible = true;
+          snareGroup.position.copy(attack.target);
+          const tighten = Math.min(1, (u - pullPeak * 0.6) / 0.2);
+          const s = 1.15 - tighten * 0.25;
+          snareGroup.scale.setScalar(s);
+          snareGroup.rotation.y = facing;
+          snareMat.color.setRGB(silk.baseColor[0], silk.baseColor[1], silk.baseColor[2]);
+          snareMat.opacity = Math.min(0.92, (0.88 - u) * 3.8);
         }
       }
 
@@ -536,17 +522,15 @@ export function createAttackVfx(scene) {
   }
 
   function dispose() {
-    scene.remove(slashRoot, shockRingA, shockRingB, domeMesh, snareMesh, pPts);
-    for (let i = 0; i < 2; i++) {
-      scene.remove(webMeshes[i], webGlowMeshes[i]);
-      webGeos[i].dispose();
-      webGlowGeos[i].dispose();
-    }
+    scene.remove(slashRoot, shockRingA, shockRingB, domeMesh, snareGroup, pPts);
+    webStrands[0].dispose();
+    webStrands[1].dispose();
+    pullSplats.dispose();
+    pullMist.dispose();
     arcGeo.dispose(); slashMatA.dispose(); slashMatB.dispose();
     ringGeo.dispose(); ringMatA.dispose(); ringMatB.dispose();
     domeGeo.dispose(); domeMat.dispose();
-    snareGeo.dispose(); snareMat.dispose();
-    webCoreMat.dispose(); webGlowMat.dispose();
+    snareBandGeo.dispose(); snareMat.dispose();
     pGeo.dispose(); pMat.dispose();
   }
 

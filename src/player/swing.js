@@ -1,12 +1,20 @@
 import * as THREE from 'three';
-import { getCharacterStyle } from './attackData.js';
 import { GRAVITY, DRAG, applyDrag } from './physics.js';
+import { WORLD } from '../world/config.js';
+import {
+  WEB_SEGMENTS,
+  createWebStrand,
+  createWebSplatPool,
+  createWebMistPool,
+  createDetachedWebPool,
+} from './webVisuals.js';
 
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
 //   LMB / E  : fire tether (hop first on the ground). Hold to swing.
 //   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
+//             Look down and it goes to the exact point under the crosshair: roof, street or wall.
 //   Space / release : let go. The boost scales with timing: let go on the upswing.
 // The rope is a spring-damper with slack: zero force while slack, firm when taut.
 // Gravity drives the pendulum; W reels + pulls in on demand. The rope auto-reels only
@@ -32,25 +40,35 @@ export const SWING = {
   REEL: 0,                // m/s passive rest-length shortening
   REEL_W: 9,              // extra m/s while holding W
   PULL: 0,                // m/s^2 passive pull along the rope
-  PULL_W: 16,             // extra m/s^2 while holding W
+  PULL_W: 14,             // extra m/s^2 while holding W
   PULL_FADE_D: 16,        // pull fades out inside this distance to the anchor (m)
-  PUMP: 10,               // m/s^2 forward tangent pump (W)
-  STEER: 14,              // m/s^2 sideways (A/D)
+  PUMP: 12,               // m/s^2 nadir/tension-gated forward tangent pump (W)
+  STEER: 14,              // m/s^2 sideways (A/D), scaled by rope load
   LOOK_STEER: 0.9,        // rad/s the horizontal heading turns toward the camera's look direction
   LOOK_STEER_MAX: 1.9,    // rad: looking further back than this does not steer (no U-turns)
-  SPEED_CAP: 60,          // m/s; a faster dive eases down to this instead of being cut
+  SPEED_CAP: 52,          // m/s; a faster dive eases down to this instead of being cut
   CAP_EASE: 6,            // 1/s
-  GROUND_ASSIST: 18,      // m/s^2 upward nudge when swinging close to the street
-  GROUND_ASSIST_H: 6,
-  ARC_CLEAR: 5,           // m the bottom of the arc should keep above the street
-  SMART_REEL: 12,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
+  GROUND_ASSIST: 4,       // m/s^2 subtle cushion right above asphalt (SMART_REEL does the real work)
+  GROUND_ASSIST_H: 3.5,
+  ARC_CLEAR: 4.5,         // m the bottom of the arc should keep above the street
+  SMART_REEL: 15,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
   FACADE_RISE: 1.2,       // aimed facade hits are lifted to this * horizontal distance above the hand
   WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go to run along it or cling
   SUBSTEP: 1 / 120,
   // zip
-  ZIP_ACCEL: 85,
-  ZIP_STEER: 5,
+  ZIP_ACCEL: 44,          // m/s^2 base pull along the line (elastic yank, not rocket thrust)
+  ZIP_BURST: 1.35,        // initial elastic snap multiplier over ZIP_BURST_TIME
+  ZIP_BURST_TIME: 0.30,   // s of elastic snap right after latch
+  ZIP_MAX_SPEED: 30,      // m/s cruise speed cap for upward/level zips
+  ZIP_DOWN_MAX_SPEED: 34, // m/s speed cap for downward zips (gravity-assisted)
+  ZIP_GRAVITY: 0.55,      // share of GRAVITY still acting during zip (natural slight arc)
+  ZIP_BRAKE_DIST: 8,      // m from upward roof edge where zip eases down for a clean vault
+  ZIP_STEER: 4.5,
   ZIP_ARRIVE: 3.5,
+  ZIP_DOWN_DROP: 4,       // m below the feet a downward zip target must be
+  ZIP_DOWN_SLOPE: 0.36,   // drop / distance it needs (about 21 deg): the resting camera looks
+                          // slightly down, and a zip from there should still go to a roof edge
+  ZIP_DOWN_MIN: 6,        // m, closest downward target
   // launch / release
   HOP_V: 7.5,
   RELEASE_UP: 1.7,
@@ -59,11 +77,14 @@ export const SWING = {
   PERFECT: 0.75,          // release timing quality counted as a perfect release
   FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
   BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
-  FIRE_TIME: 0.08,        // s for the tether to shoot out
+  FIRE_TIME: 0.08,        // fallback visual travel time (s)
+  WEB_SPEED: 220,         // m/s web projectile flight speed before anchor latch
+  MIN_FIRE_TIME: 0.05,    // s minimum flight time for close shots
+  MAX_FIRE_TIME: 0.28,    // s maximum flight time for long cross-avenue shots
 };
 
-const S = 18; // rope segments
-const R = 4;  // rope radial sides
+const S = WEB_SEGMENTS; // rope segments
+const MAX_WRAPS = 3;
 
 export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter) {
   const P = SWING;
@@ -72,23 +93,39 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let mouseL = false, mouseR = false;
   let prevFire = false, prevZip = false, prevSpace = false;
   let attached = false, zipping = false, wrapped = false;
+  let latched = false, fireTime = P.FIRE_TIME, latchAge = 0;
   let hopWait = 0, attemptCd = 0, previewTimer = 0;
   let L = 0, age = 0, extend = 0, time = 0, tension = 0;
   let attachCount = 0, flipCount = 0, releaseCount = 0, lastReleaseSpeed = 0;
   let previewOK = false;
-  let needRepress = false, wallT = 0;
+  let needRepress = false, wallT = 0, stuckT = 0;
   let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
   let swingHand = 1;
   let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
   let pumping = false, steerInput = 0, skimIntensity = 0, twoHanded = false, catchImpact = 0, skimSparkAcc = 0;
-  let fadeActive = false, fadeAge = 0;
-  const fadeDur = 0.26;
-  const fadeVel = new THREE.Vector3();
+  let impactSpawned = false, muzzlePending = false, activeSplatId = -1, shotSeed = 0;
+  let lastPathLen = 10, lastPath2Len = 10;
+  const shotVel = new THREE.Vector3();
 
-  const anchor = new THREE.Vector3();       // active pivot (corner when wrapped)
-  const finalAnchor = new THREE.Vector3();  // where the tether is actually stuck
+  const anchor = new THREE.Vector3();        // active pivot (latest wrap corner when wrapped)
+  const finalAnchor = new THREE.Vector3();   // where the tether is actually stuck (physics point)
+  const anchorSurface = new THREE.Vector3(); // flush wall/roof contact point for radial web splat
+  const anchorNormal = new THREE.Vector3(0, 1, 0);
+  const wraps = Array.from({ length: MAX_WRAPS }, () => new THREE.Vector3());
+  const wrapSegLen = new Float32Array(MAX_WRAPS);
+  let wrapCount = 0;
+  let lastBlockY = 0;
+  const _poly = Array.from({ length: MAX_WRAPS + 2 }, () => new THREE.Vector3());
+  const _segLens = new Float32Array(MAX_WRAPS + 1);
   const preview = new THREE.Vector3();
+  const previewSurface = new THREE.Vector3();
+  const previewNormal = new THREE.Vector3(0, 1, 0);
   let anchorBox = null, previewBox = null;
+  const downTarget = new THREE.Vector3();    // what a downward zip would hit now
+  const downSurface = new THREE.Vector3();
+  const downNormal = new THREE.Vector3(0, 1, 0);
+  let downOK = false, downBox = null, downFloor = false;
+  let zipDown = false, zipFloor = false;     // the current zip goes down / lands feet first on a floor
   const ropeDir = new THREE.Vector3(0, 1, 0); // anchor -> hand, unit
 
   // scratch
@@ -115,56 +152,18 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   window.addEventListener('blur', () => { mouseL = false; mouseR = false; });
 
   // ---------------------------------------------------------------- visuals
-  const mkGeo = () => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((S + 1) * R * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    const idx = [];
-    for (let i = 0; i < S; i++) {
-      for (let k = 0; k < R; k++) {
-        const a = i * R + k, b = i * R + ((k + 1) % R), c = (i + 1) * R + k, d = (i + 1) * R + ((k + 1) % R);
-        idx.push(a, c, b, b, c, d);
-      }
-    }
-    g.setIndex(idx);
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e5);
-    return g;
-  };
-  const coreGeo = mkGeo(), glowGeo = mkGeo();
-  const core2Geo = mkGeo(), glow2Geo = mkGeo();
-  const fadeGeo = mkGeo();
-  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffd080, transparent: true, opacity: 0.95, toneMapped: false, side: THREE.DoubleSide });
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: 0xff5a00, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending,
-    depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
-  });
-  const fadeMat = new THREE.MeshBasicMaterial({
-    color: 0xffd080, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
-    depthWrite: false, toneMapped: false, side: THREE.DoubleSide,
-  });
-  let ropeCoreBase = [1, 0.78, 0.4];
-  let burstRgb = [1, 0.6, 0];
-  const core = new THREE.Mesh(coreGeo, coreMat);
-  const glow = new THREE.Mesh(glowGeo, glowMat);
-  const core2 = new THREE.Mesh(core2Geo, coreMat);
-  const glow2 = new THREE.Mesh(glow2Geo, glowMat);
-  const fadeMesh = new THREE.Mesh(fadeGeo, fadeMat);
-  core.frustumCulled = glow.frustumCulled = core2.frustumCulled = glow2.frustumCulled = fadeMesh.frustumCulled = false;
-  core.visible = glow.visible = core2.visible = glow2.visible = fadeMesh.visible = false;
-  scene.add(core, glow, core2, glow2, fadeMesh);
+  const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
+  const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
+  const webSplats = createWebSplatPool(scene, 7);
+  const webMist = createWebMistPool(scene, 84);
+  const detachedWebs = createDetachedWebPool(scene, 3, S);
 
-  const anchorGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(0.35, 10, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffa030, transparent: true, opacity: 0.9, toneMapped: false }),
-  );
-  anchorGlow.visible = false;
-  scene.add(anchorGlow);
-
-  // reticle on the anchor that would be picked
+  // reticle on the anchor that would be picked (subtle crisp white-silver ring)
   const reticle = new THREE.Mesh(
-    new THREE.RingGeometry(0.55, 0.7, 24),
+    new THREE.RingGeometry(0.56, 0.68, 28),
     new THREE.MeshBasicMaterial({
-      color: 0xffa040, transparent: true, opacity: 0.7, depthTest: false, depthWrite: false,
-      blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+      color: 0xeaf2ff, transparent: true, opacity: 0.52, depthTest: false, depthWrite: false,
+      blending: THREE.NormalBlending, toneMapped: false, side: THREE.DoubleSide,
     }),
   );
   reticle.renderOrder = 998;
@@ -172,30 +171,26 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   reticle.frustumCulled = false;
   scene.add(reticle);
 
-  // anchor burst particles
-  const N = 48;
+  // diamond on the spot a downward zip would hit (the ring above stays the swing anchor)
+  const downMark = new THREE.Mesh(new THREE.RingGeometry(0.70, 0.88, 4), reticle.material);
+  downMark.renderOrder = 998;
+  downMark.visible = false;
+  downMark.frustumCulled = false;
+  scene.add(downMark);
+
+  // street-skim asphalt dust/grit particles when carving close to the road
+  const N = 36;
   const bp = new Float32Array(N * 3), bc = new Float32Array(N * 3), bv = new Float32Array(N * 3), bl = new Float32Array(N);
   for (let i = 0; i < N; i++) bp[i * 3 + 1] = -1000;
   const bg = new THREE.BufferGeometry();
   bg.setAttribute('position', new THREE.BufferAttribute(bp, 3));
   bg.setAttribute('color', new THREE.BufferAttribute(bc, 3));
   const burst = new THREE.Points(bg, new THREE.PointsMaterial({
-    size: 0.3, vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    size: 0.24, vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false,
   }));
   burst.frustumCulled = false;
   scene.add(burst);
   let burstCursor = 0;
-  function emitBurst(p) {
-    for (let k = 0; k < 24; k++) {
-      const i = burstCursor++ % N;
-      bp[i * 3] = p.x; bp[i * 3 + 1] = p.y; bp[i * 3 + 2] = p.z;
-      let x = Math.random() - 0.5, y = Math.random() - 0.3, z = Math.random() - 0.5;
-      const l = Math.hypot(x, y, z) || 1;
-      const sp = (2 + Math.random() * 6) / l;
-      bv[i * 3] = x * sp; bv[i * 3 + 1] = y * sp; bv[i * 3 + 2] = z * sp;
-      bl[i] = 0.5 + Math.random() * 0.4;
-    }
-  }
 
   // ---------------------------------------------------------------- queries
   // Returns the blocking box between two points, or null. Hits on `ignoreBox` near the end are ignored.
@@ -207,6 +202,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const h = grid.raycast(from, _d, d - 0.3);
     if (!h) return null;
     if (h.box === ignoreBox && h.distance > d - 3.5) return null;
+    lastBlockY = h.point.y;
     return h.box;
   }
 
@@ -229,7 +225,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       }
       const dist = _p.distanceTo(hand);
       if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE && !blocked(hand, _p, hb)) {
-        out.copy(_p); previewBox = hb; return true;
+        out.copy(_p);
+        previewBox = hb;
+        previewNormal.copy(hit.normal);
+        previewSurface.copy(_p).addScaledVector(hit.normal, -0.2);
+        if (previewSurface.y > hb.max.y) previewSurface.y = hb.max.y;
+        return true;
       }
     }
     // 2) auto: top edge / corner of a building above and ahead
@@ -276,12 +277,59 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     for (let j = 0; j < nc; j++) {
       _p.set(candX[j], candY[j], candZ[j]);
-      if (!blocked(hand, _p, candB[j])) { out.copy(_p); previewBox = candB[j]; return true; }
+      if (!blocked(hand, _p, candB[j])) {
+        out.copy(_p);
+        previewBox = candB[j];
+        const b = candB[j];
+        // Compute outward parapet/roof normal for a flush web splat on the building edge
+        let nx = 0, ny = 0, nz = 0;
+        if (Math.abs(candX[j] - b.min.x) < 0.08) nx = -1;
+        else if (Math.abs(candX[j] - b.max.x) < 0.08) nx = 1;
+        if (Math.abs(candZ[j] - b.min.z) < 0.08) nz = -1;
+        else if (Math.abs(candZ[j] - b.max.z) < 0.08) nz = 1;
+        if (nx === 0 && nz === 0) ny = 1;
+        else ny = 0.35;
+        previewNormal.set(nx, ny, nz).normalize();
+        previewSurface.set(candX[j], b.max.y - (ny < 0.8 ? 0.15 : 0.0), candZ[j]);
+        return true;
+      }
     }
     return false;
   }
 
-  function attach(ctx, p, box, zip) {
+  // Downward zip: the exact point under the crosshair, when it is clearly below the hero.
+  // Fills downTarget / downBox / downFloor.
+  function pickDown(ctx) {
+    const pos = ctx.pos;
+    camera.getWorldDirection(_f);
+    if (_f.y >= 0) return false;
+    const range = P.MAX_RAY + 14;
+    const hit = grid.raycast(camera.position, _f, range);
+    const street = -camera.position.y / _f.y; // the street plane (y = 0) has no collider
+    if (hit && hit.distance <= street) {
+      if (hit.normal.y < -0.5) return false;
+      downFloor = hit.normal.y > 0.5;
+      downBox = hit.box;
+      downTarget.copy(hit.point).addScaledVector(hit.normal, downFloor ? 0.05 : 0.2);
+      downNormal.copy(hit.normal);
+      downSurface.copy(hit.point);
+    } else if (street > 0 && street <= range) {
+      downFloor = true;
+      downBox = null;
+      downTarget.copy(camera.position).addScaledVector(_f, street);
+      downTarget.y = 0.05;
+      downNormal.set(0, 1, 0);
+      downSurface.set(downTarget.x, 0.0, downTarget.z);
+      const { minX, maxX, minZ, maxZ } = WORLD.land; // the asphalt runs on past the arena
+      if (downTarget.x < minX || downTarget.x > maxX || downTarget.z < minZ || downTarget.z > maxZ) return false;
+    } else return false;
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    const dist = hand.distanceTo(downTarget), drop = pos.y - downTarget.y;
+    return dist >= P.ZIP_DOWN_MIN && dist <= P.MAX_RAY && drop >= P.ZIP_DOWN_DROP
+      && drop >= dist * P.ZIP_DOWN_SLOPE && !blocked(hand, downTarget, downBox);
+  }
+
+  function attach(ctx, p, box, zip, down = false) {
     let f;
     if (typeof ctx.facing === 'number') {
       f = ctx.facing;
@@ -303,19 +351,29 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     anchor.copy(p); finalAnchor.copy(p);
     anchorBox = box;
+    anchorSurface.copy(down ? downSurface : previewSurface);
+    anchorNormal.copy(down ? downNormal : previewNormal);
+    if (anchorSurface.distanceToSquared(finalAnchor) > 4.0) anchorSurface.copy(finalAnchor);
+    shotVel.copy(ctx.vel);
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
-    L = Math.max(P.MIN_ROPE, hand.distanceTo(anchor) * P.ROPE_SHORTEN);
-    attached = true; zipping = zip; wrapped = false;
-    age = 0; extend = 0; tension = 0; wallT = 0;
+    const initDist = hand.distanceTo(anchor);
+    L = Math.max(P.MIN_ROPE, initDist * P.ROPE_SHORTEN);
+    fireTime = THREE.MathUtils.clamp(initDist / P.WEB_SPEED, P.MIN_FIRE_TIME, P.MAX_FIRE_TIME);
+    attached = true; zipping = zip; wrapped = false; wrapCount = 0;
+    latched = false; latchAge = 0;
+    zipDown = down; zipFloor = down && downFloor;
+    age = 0; extend = 0; tension = 0; wallT = 0; stuckT = 0;
     attachCount++;
-    anchorGlow.position.copy(anchor);
-    emitBurst(anchor);
+    shotSeed = attachCount * 1.73 + 0.31;
+    impactSpawned = false;
+    muzzlePending = true;
+    if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
     missArmed = false;
     const cam = camera.matrixWorld.elements; // first column = camera right
     const anchorPan = (dx * cam[0] + dz * cam[2]) / hd;
-    audio?.fire?.(getCharId(), catchImpact, { zip, dist: hand.distanceTo(anchor), side: handSide(), anchorPan });
+    audio?.fire?.(getCharId(), catchImpact, { zip, dist: initDist, side: handSide(), anchorPan, latchTime: fireTime });
     if (ctx.climbing) ctx.stopClimb();
-    if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, 3);
+    if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, down ? P.HOP_V : 3); // clear the parapet first
   }
 
   // release timing: rising through the upswing is good, letting go while falling is not
@@ -329,22 +387,27 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const handSide = () => (swingHand === 1 ? -1 : 1);
 
   function release(ctx, boost) {
-    if (attached && extend > 0.2) {
-      for (let i = 0; i <= S; i++) fadeBase[i].copy(path[i]);
-      fadeVel.copy(ctx.vel).multiplyScalar(0.35);
-      fadeAge = 0;
-      fadeActive = true;
-      fadeMat.color.copy(coreMat.color);
+    if (attached && extend > 0.18) {
+      const charId = getCharId();
+      detachedWebs.spawn(path, ctx.vel, { charId, length: lastPathLen, dur: 0.54 });
+      if (zipping) detachedWebs.spawn(path2, ctx.vel, { charId, length: lastPath2Len, dur: 0.48 });
+    }
+    if (activeSplatId >= 0) {
+      webSplats.unpin(activeSplatId);
+      activeSplatId = -1;
     }
     const wasZip = zipping;
-    attached = false; zipping = false; wrapped = false;
+    const wasLatched = latched;
+    attached = false; zipping = false; wrapped = false; wrapCount = 0;
+    latched = false; latchAge = 0;
     tension = 0; releaseHint = 0;
     pumping = false; steerInput = 0; skimIntensity = 0; twoHanded = false; catchImpact = 0; skimSparkAcc = 0;
-    core.visible = glow.visible = core2.visible = glow2.visible = anchorGlow.visible = false;
+    strand1.setVisible(false);
+    strand2.setVisible(false);
     releaseCount++;
     const vel = ctx.vel;
     lastReleaseQuality = 0;
-    if (boost) {
+    if (boost && wasLatched) {
       const speed = vel.length();
       const sf = Math.min(1, speed / 40);
       const q = releaseQuality(vel);
@@ -374,31 +437,51 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     release(ctx, false);
     needRepress = true; // land first: a zip button still held must not yank straight off again
     if (!ctx.vaultOnto(box, finalAnchor)) return;
-    audio?.vault?.();
+    audio?.vault?.(getCharId());
   }
 
-  // rope line-of-sight; wrap once around a roof corner or release. Returns false to release.
+  // rope line-of-sight; wrap around vertical building edges or roof corners (up to MAX_WRAPS), or release.
   function checkRope() {
-    const hb = blocked(hand, anchor, wrapped ? null : anchorBox);
+    if (!latched) return true;
+    const hb = blocked(hand, anchor, wrapCount === 0 ? anchorBox : null);
     if (hb) {
-      if (wrapped) return false;
+      if (wrapCount >= MAX_WRAPS || zipDown) return false;
+      const sideY = THREE.MathUtils.clamp(lastBlockY, hb.min.y + 0.6, hb.max.y + 0.5);
+      const roofY = hb.max.y + 0.5;
+      const tryBoth = Math.abs(roofY - sideY) > 1.2;
       let bestCost = Infinity, bx = 0, by = 0, bz = 0;
-      for (let k = 0; k < 4; k++) {
-        _c.set(k & 1 ? hb.max.x + 0.6 : hb.min.x - 0.6, hb.max.y + 0.5, k & 2 ? hb.max.z + 0.6 : hb.min.z - 0.6);
-        const cost = hand.distanceTo(_c) + _c.distanceTo(finalAnchor);
+      const count = tryBoth ? 8 : 4;
+      for (let k = 0; k < count; k++) {
+        const cy = k < 4 ? sideY : roofY;
+        _c.set(
+          (k & 1) ? hb.max.x + 0.55 : hb.min.x - 0.55,
+          cy,
+          (k & 2) ? hb.max.z + 0.55 : hb.min.z - 0.55,
+        );
+        const seg = _c.distanceTo(anchor);
+        if (seg < 0.8) continue;
+        const cost = hand.distanceTo(_c) + seg;
         if (cost >= bestCost) continue;
-        if (blocked(hand, _c, null) || blocked(_c, finalAnchor, anchorBox)) continue;
+        if (blocked(hand, _c, null) || blocked(_c, anchor, wrapCount === 0 ? anchorBox : null)) continue;
         bestCost = cost; bx = _c.x; by = _c.y; bz = _c.z;
       }
       if (bestCost === Infinity) return false;
       _c.set(bx, by, bz);
-      L = Math.max(P.MIN_ROPE * 0.6, L - _c.distanceTo(finalAnchor));
+      const seg = _c.distanceTo(anchor);
+      wraps[wrapCount].copy(_c);
+      wrapSegLen[wrapCount] = seg;
+      wrapCount++;
+      L = Math.max(P.MIN_ROPE * 0.6, L - seg);
       anchor.copy(_c);
       wrapped = true;
-    } else if (wrapped && !blocked(hand, finalAnchor, anchorBox)) {
-      L += anchor.distanceTo(finalAnchor);
-      anchor.copy(finalAnchor);
-      wrapped = false;
+    } else if (wrapCount > 0) {
+      const prevPivot = wrapCount > 1 ? wraps[wrapCount - 2] : finalAnchor;
+      if (!blocked(hand, prevPivot, wrapCount === 1 ? anchorBox : null)) {
+        wrapCount--;
+        L += wrapSegLen[wrapCount];
+        anchor.copy(prevPivot);
+        wrapped = wrapCount > 0;
+      }
     }
     return true;
   }
@@ -406,26 +489,61 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // ---------------------------------------------------------------- physics
   function step(ctx, h, wDown, lat) {
     const pos = ctx.pos, vel = ctx.vel;
-    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    // zipping down onto a floor steers the feet to the target, so they clear the near edge of a roof
+    hand.set(pos.x, pos.y + (zipping && zipFloor ? 0 : P.BODY_HEIGHT), pos.z);
     rr.subVectors(hand, anchor);
     const d = rr.length();
     if (d < 1e-3) return false;
     nn.copy(rr).divideScalar(d); // anchor -> hand
     ropeDir.copy(nn);
     age += h;
-    let ramp = Math.min(1, age / P.TENSION_TIME);
+
+    // Web projectile is still flying toward the anchor: hero stays in ballistic free-fall until latch.
+    if (!latched) {
+      extend = Math.min(1, age / fireTime);
+      if (age >= fireTime) {
+        latched = true;
+        latchAge = 0;
+        extend = 1;
+        L = Math.max(P.MIN_ROPE, d * P.ROPE_SHORTEN);
+      } else {
+        vel.y -= GRAVITY * h;
+        applyDrag(vel, DRAG.SWING, h);
+        tension += (0 - tension) * Math.min(1, h * 20);
+        return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h);
+      }
+    }
+
+    latchAge += h;
+    let ramp = Math.min(1, latchAge / P.TENSION_TIME);
     ramp = ramp * ramp * (3 - 2 * ramp);
     let tv = 0;
 
     if (zipping) {
-      vel.addScaledVector(nn, -P.ZIP_ACCEL * ramp * h);
-      const vr = vel.dot(nn);
-      // damp sideways drift so you are yanked straight to the anchor
-      const k = Math.min(1, P.ZIP_STEER * h);
+      // Gravity stays active for a natural slight curve; elastic pull surges then cruises under a zip cap.
+      vel.y -= GRAVITY * P.ZIP_GRAVITY * h;
+      let targetSpd = zipDown ? P.ZIP_DOWN_MAX_SPEED : P.ZIP_MAX_SPEED;
+      if (!zipDown && d < P.ZIP_BRAKE_DIST) {
+        const bf = Math.max(0, (d - P.ZIP_ARRIVE) / Math.max(0.5, P.ZIP_BRAKE_DIST - P.ZIP_ARRIVE));
+        targetSpd = 18 + (targetSpd - 18) * bf;
+      }
+      const burst = 1 + (P.ZIP_BURST - 1) * Math.max(0, 1 - latchAge / P.ZIP_BURST_TIME);
+      const vr = vel.dot(nn); // negative when moving toward anchor
+      const vToward = -vr;
+      if (vToward < targetSpd) {
+        const headroom = Math.min(1, (targetSpd - vToward) / 6);
+        vel.addScaledVector(nn, -P.ZIP_ACCEL * burst * headroom * ramp * h);
+      } else {
+        const excess = vToward - targetSpd;
+        vel.addScaledVector(nn, Math.min(excess, 32 * h));
+      }
+      // Damp sideways drift so the body converges smoothly onto the target (firmer near arrival)
+      const closeBoost = d < 14 ? 1 + (1 - d / 14) * 1.5 : 1;
+      const k = Math.min(1, P.ZIP_STEER * closeBoost * ramp * h);
       vel.x -= (vel.x - nn.x * vr) * k;
       vel.y -= (vel.y - nn.y * vr) * k;
       vel.z -= (vel.z - nn.z * vr) * k;
-      tv = ramp;
+      tv = ramp * Math.min(1, 0.65 + 0.35 * (burst - 0.35));
     } else {
       vel.y -= GRAVITY * h;
       // reel: rest length shortens
@@ -442,6 +560,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         // damp relative to the reel, so reeling in is not resisted; a rope can never push
         const damper = Math.max(-spring, P.C * (vr + reel));
         vel.addScaledVector(nn, -(spring + damper) * ramp * h);
+        // Elastic limit: stop extreme dives from over-stretching past MAX_STRETCH
+        if (d > L + P.MAX_STRETCH && vr > 0) vel.addScaledVector(nn, -vr * 0.5 * ramp);
         // the catch redirects momentum along the arc instead of deleting it
         const vrd = vr - damper * ramp * h;
         const lost = vr * vr - vrd * vrd;
@@ -460,20 +580,23 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         vel.addScaledVector(nn, -pull * h);
         tv = Math.max(tv, 0.3 * ramp * f);
       }
-      if (wDown) { // pump along the direction of travel (tangent to the arc)
+      const lineLoad = Math.min(1, Math.max(tv, tension) * 1.5);
+      if (wDown) { // pump along the tangent, strongest near the bottom of the arc under load
         const vr = vel.dot(nn);
         _p.set(vel.x - nn.x * vr, vel.y - nn.y * vr, vel.z - nn.z * vr);
         const l = _p.length();
-        if (l > 1) vel.addScaledVector(_p, (P.PUMP * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
+        const nadir = Math.max(0, 1 - Math.abs(vel.y) / 22);
+        const pumpEff = (0.2 + 0.8 * nadir) * (0.25 + 0.75 * lineLoad);
+        if (l > 1) vel.addScaledVector(_p, (P.PUMP * pumpEff * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
       }
-      if (lat !== 0) { // steer along camera right (horizontal)
+      const steerLoad = 0.4 + 0.6 * lineLoad;
+      if (lat !== 0) { // steer along camera right (horizontal), scaled by rope load
         camera.getWorldDirection(_f);
         const fl = Math.hypot(_f.x, _f.z) || 1;
-        vel.x += (-_f.z / fl) * lat * P.STEER * h;
-        vel.z += (_f.x / fl) * lat * P.STEER * h;
+        vel.x += (-_f.z / fl) * lat * P.STEER * steerLoad * h;
+        vel.z += (_f.x / fl) * lat * P.STEER * steerLoad * h;
       }
-      // look-to-steer: bend the horizontal heading toward where the camera points.
-      // Rotates velocity (no energy added), rate-limited, and only once the rope bites.
+      // look-to-steer: bend the horizontal heading toward where the camera points when the line is loaded.
       const hv = Math.hypot(vel.x, vel.z);
       if (hv > 4) {
         camera.getWorldDirection(_f);
@@ -481,7 +604,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           let dA = Math.atan2(_f.x, _f.z) - Math.atan2(vel.x, vel.z);
           dA = Math.atan2(Math.sin(dA), Math.cos(dA));
           if (Math.abs(dA) < P.LOOK_STEER_MAX) {
-            const lim = P.LOOK_STEER * ramp * h;
+            const lim = P.LOOK_STEER * ramp * steerLoad * h;
             let r = dA > lim ? lim : dA < -lim ? -lim : dA;
             // A/D wins over the camera: never turn back against the held direction (right is -angle)
             if (r * lat > 0) r = 0;
@@ -492,16 +615,34 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           }
         }
       }
-      // keep clear of the street
+      // subtle safety cushion right above asphalt (SMART_REEL handles real arc clearance)
       if (pos.y < P.GROUND_ASSIST_H && vel.y < 0) vel.y += P.GROUND_ASSIST * (1 - pos.y / P.GROUND_ASSIST_H) * h;
     }
     // drag + cap
-    applyDrag(vel, DRAG.SLIM, h);
+    applyDrag(vel, DRAG.SWING, h);
     const sp = vel.length();
     if (sp > P.SPEED_CAP) vel.multiplyScalar((P.SPEED_CAP + (sp - P.SPEED_CAP) * Math.exp(-P.CAP_EASE * h)) / sp);
     tension += (tv - tension) * Math.min(1, h * 20);
 
     return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
+  }
+
+  // End of a downward zip. Momentum is kept: the landing (roll, skid or hard stop) and the wall
+  // cling are the same ones a fall at this speed gets. Returns true once the tether let go.
+  function arriveDown(ctx, contact, dt) {
+    const pos = ctx.pos, vel = ctx.vel;
+    _d.copy(finalAnchor).sub(pos);
+    if (!zipFloor) _d.y -= P.BODY_HEIGHT;
+    const d = _d.length(), close = d < P.ZIP_ARRIVE;
+    const landed = ctx.grounded && pos.y < finalAnchor.y + 1.5;
+    stuckT = (latched && latchAge > 0.35 && vel.lengthSq() < 4) ? stuckT + dt : 0;
+    const stuck = stuckT > 0.35; // genuinely snagged on a ledge, not momentarily zero at a jump reversal apex
+    const onWall = contact && close && !zipFloor;
+    if (!landed && !stuck && !onWall && !(latched && close && (d < 0.6 || vel.dot(_d) < 0))) return false;
+    needRepress = true; // a zip button still held must not yank straight off again
+    if (onWall) ctx.meetWall(true);
+    release(ctx, false);
+    return true;
   }
 
   // Returns true while the tether drives movement.
@@ -520,6 +661,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       hopWait = Math.max(0, hopWait - dt);
       attemptCd -= dt;
       previewTimer -= dt;
+      downOK = pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
       if (!fire && !zip) { needRepress = false; missArmed = false; }
       if (firePressed || zipPressed) missArmed = true;
@@ -527,10 +669,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         if (fire && !zip && ctx.grounded && !ctx.climbing) {
           if (firePressed) { ctx.vel.y = P.HOP_V; hopWait = 0.12; }
         } else if (hopWait <= 0 && attemptCd <= 0) {
-          if (pickAnchor(ctx, _e)) attach(ctx, _e, previewBox, zip);
+          if (zip && downOK) attach(ctx, downTarget, downBox, true, true);
+          else if (pickAnchor(ctx, _e)) attach(ctx, _e, previewBox, zip);
           else {
             attemptCd = 0.15;
-            if (missArmed) { missArmed = false; audio?.miss?.(getCharId()); }
+            if (missArmed) { missArmed = false; audio?.miss?.(getCharId(), { side: handSide() }); }
           }
         }
       }
@@ -547,7 +690,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     // rope integrity
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
-    if (!checkRope()) { release(ctx, true); return false; }
+    if (!checkRope()) { if (zipDown) needRepress = true; release(ctx, true); return false; }
 
     const wDown = !!keys.KeyW;
     const lat = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
@@ -555,6 +698,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const h = dt / n;
     let contact = false;
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat)) contact = true;
+
+    if (zipping && zipDown && arriveDown(ctx, contact, dt)) return false;
 
     // brushing a facade slides along it; staying on it turns into a wall-run or a cling
     const onWall = contact && !zipping;
@@ -601,50 +746,29 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // end conditions
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
     const dFinal = hand.distanceTo(finalAnchor);
-    if (zipping && dFinal < P.ZIP_ARRIVE) {
+    if (zipping && !zipDown && latched && dFinal < P.ZIP_ARRIVE) {
       if (anchorBox && finalAnchor.y > anchorBox.max.y - 3.5) vault(ctx); else release(ctx, true);
       return false;
     }
-    if (!zipping && age > 0.25 && ctx.grounded && ctx.vel.y <= 0.5) { release(ctx, false); return false; }
-    if (!zipping && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { release(ctx, true); return false; }
+    if (!zipping && age > Math.max(0.25, fireTime + 0.12) && ctx.grounded && ctx.vel.y <= 0.5) { release(ctx, false); return false; }
+    if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { release(ctx, true); return false; }
     return true;
   }
 
   // ---------------------------------------------------------------- render
-  const path = [], path2 = [], fadeBase = [], fadePath = [];
+  const path = [], path2 = [];
   for (let i = 0; i <= S; i++) {
     path.push(new THREE.Vector3());
     path2.push(new THREE.Vector3());
-    fadeBase.push(new THREE.Vector3());
-    fadePath.push(new THREE.Vector3());
-  }
-
-  function writeTube(geo, radius, flick, pts = path) {
-    const arr = geo.attributes.position.array;
-    for (let i = 0; i <= S; i++) {
-      const p = pts[i];
-      const a = pts[i > 0 ? i - 1 : 0], b = pts[i < S ? i + 1 : S];
-      let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
-      const tl = Math.hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
-      // u = t x helper (up, or x when nearly vertical)
-      let ux, uy, uz;
-      if (Math.abs(ty) < 0.95) { ux = -tz; uy = 0; uz = tx; } else { ux = 0; uy = tz; uz = -ty; }
-      const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
-      const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux;
-      const taper = 0.6 + 0.4 * Math.sin(Math.PI * (i / S));
-      const rad = radius * flick * taper;
-      for (let k = 0; k < R; k++) {
-        const ang = (k / R) * Math.PI * 2 + Math.PI / 4;
-        const c = Math.cos(ang) * rad, s = Math.sin(ang) * rad;
-        const o = (i * R + k) * 3;
-        arr[o] = p.x + ux * c + vx * s; arr[o + 1] = p.y + uy * c + vy * s; arr[o + 2] = p.z + uz * c + vz * s;
-      }
-    }
-    geo.attributes.position.needsUpdate = true;
   }
 
   function render(dt) {
-    // burst particles (only upload GPU buffers while sparks are alive)
+    // Realistic web splats, pressurized mist/droplets, and detached whipping silk trails
+    webSplats.update(dt);
+    webMist.update(dt);
+    detachedWebs.update(dt);
+
+    // Street-skim asphalt dust particles (only upload GPU buffers while alive)
     let anyBurst = false;
     for (let i = 0; i < N; i++) {
       if (bl[i] <= 0) {
@@ -658,8 +782,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       bl[i] -= dt;
       bv[i * 3 + 1] -= 9 * dt;
       bp[i * 3] += bv[i * 3] * dt; bp[i * 3 + 1] += bv[i * 3 + 1] * dt; bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
-      const f = Math.max(0, bl[i] / 0.7);
-      bc[i * 3] = f * burstRgb[0]; bc[i * 3 + 1] = f * f * burstRgb[1]; bc[i * 3 + 2] = f * burstRgb[2];
+      const f = Math.max(0, bl[i] / 0.45);
+      const tone = f * 0.65;
+      bc[i * 3] = tone * 0.92; bc[i * 3 + 1] = tone * 0.88; bc[i * 3 + 2] = tone * 0.84;
     }
     if (anyBurst) {
       bg.attributes.position.needsUpdate = true;
@@ -671,134 +796,165 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       reticle.visible = true;
       reticle.position.copy(preview);
       const dist = camera.position.distanceTo(preview);
-      const pulse = 1 + Math.sin(time * 8) * 0.08;
-      reticle.scale.setScalar(Math.max(0.5, dist * 0.035) * pulse);
+      const pulse = 1 + Math.sin(time * 7) * 0.06;
+      reticle.scale.setScalar(Math.max(0.45, dist * 0.032) * pulse);
       reticle.lookAt(camera.position);
     } else reticle.visible = false;
-
-    // detached whip-fade trail
-    if (fadeActive) {
-      fadeAge += dt;
-      if (fadeAge >= fadeDur) {
-        fadeActive = false;
-        fadeMesh.visible = false;
-      } else {
-        const u = fadeAge / fadeDur;
-        fadeVel.y -= 14 * dt;
-        _d.subVectors(fadeBase[S], fadeBase[0]);
-        let wx = -_d.z, wz = _d.x;
-        const wl = Math.hypot(wx, wz) || 1;
-        wx /= wl; wz /= wl;
-        for (let i = 0; i <= S; i++) {
-          const t = i / S;
-          const b = fadeBase[i];
-          const w = 1 - t;
-          b.x += fadeVel.x * dt * w;
-          b.y += fadeVel.y * dt * w - 2.2 * dt * Math.sin(Math.PI * t);
-          b.z += fadeVel.z * dt * w;
-          const whip = Math.sin(t * 10 - u * 18) * w * 0.45 * u;
-          fadePath[i].set(b.x + wx * whip, b.y + whip * 0.35, b.z + wz * whip);
-        }
-        writeTube(fadeGeo, 0.042 * (1 - u * 0.7), 1, fadePath);
-        fadeMat.opacity = (1 - u) * (1 - u) * 0.8;
-        fadeMesh.visible = true;
-      }
+    downMark.visible = !attached && downOK;
+    if (downMark.visible) {
+      downMark.position.copy(downTarget);
+      downMark.scale.setScalar(Math.max(0.45, camera.position.distanceTo(downTarget) * 0.032));
+      downMark.lookAt(camera.position);
     }
 
     if (!attached) return;
-    extend = Math.min(1, extend + dt / P.FIRE_TIME);
+    extend = latched ? 1 : Math.min(1, age / fireTime);
+    const charId = getCharId();
     const handObj = handObjs[swingHand] || handObjs[0];
     handObj.getWorldPosition(_s);
-    const st = getCharacterStyle(getCharId());
-    const hint = releaseHint * releaseHint; // ramps in late, peaks at the perfect window
-    const thickMul = Math.min(1.25, Math.max(0.85, st.webThick ?? 1));
 
-    // polyline: hand -> (wrap) -> final anchor
-    const hasWrap = wrapped;
-    const l1 = _s.distanceTo(anchor);
-    const l2 = hasWrap ? anchor.distanceTo(finalAnchor) : 0;
-    const total = (l1 + l2) * extend;
+    // Emit pressurized wrist nozzle mist on the first rendered frame after firing
+    if (muzzlePending) {
+      muzzlePending = false;
+      _d.subVectors(anchorSurface, _s);
+      webMist.emitMuzzle(_s, _d, shotVel, 12);
+      if (zipping) {
+        const otherHand = handObjs[1 - swingHand] || handObjs[0];
+        otherHand.getWorldPosition(_s2);
+        _d.subVectors(anchorSurface, _s2);
+        webMist.emitMuzzle(_s2, _d, shotVel, 10);
+      }
+    }
+
+    // Trigger flush surface web splat + silk splash at the exact latch moment
+    if (!impactSpawned && latched) {
+      impactSpawned = true;
+      activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
+        charId,
+        scale: zipping ? 1.15 : 0.95,
+        life: 4.6,
+        pinned: true,
+      });
+      webMist.emitImpact(anchorSurface, anchorNormal, 14);
+    }
+
+    const hint = releaseHint * releaseHint; // subtle silk specular catch in the optimal release window
+
+    // polyline: wrist nozzle -> wraps[wrapCount-1] -> ... -> wraps[0] -> flush surface anchor
+    const polyN = wrapCount + 2;
+    const endPt = anchorSurface;
+    _poly[0].copy(_s);
+    for (let w = 0; w < wrapCount; w++) _poly[w + 1].copy(wraps[wrapCount - 1 - w]);
+    _poly[polyN - 1].copy(endPt);
+    let fullLen = 0;
+    for (let w = 0; w < polyN - 1; w++) {
+      const sl = _poly[w].distanceTo(_poly[w + 1]);
+      _segLens[w] = sl;
+      fullLen += sl;
+    }
+    const total = fullLen * extend;
+    lastPathLen = Math.max(0.5, total);
+
     const slack = Math.max(0, L - hand.distanceTo(anchor));
-    const sag = Math.min(2.5, 0.08 + slack * 0.5) * (1 - tension * 0.9) * extend;
-    let perpX = -(finalAnchor.z - _s.z), perpZ = finalAnchor.x - _s.x;
+    const sag = Math.min(2.4, 0.06 + slack * 0.45) * (1 - tension * 0.92) * extend;
+    let perpX = -(endPt.z - _s.z), perpZ = endPt.x - _s.x;
     const perpL = Math.hypot(perpX, perpZ) || 1;
     perpX /= perpL; perpZ /= perpL;
 
+    // Brief elastic plucked-cable micro-vibration right as the web catches load after latch
+    const catchVib = latched && latchAge < 0.35
+      ? Math.exp(-latchAge * 13) * Math.sin(latchAge * 68) * (0.045 + catchImpact * 0.05)
+      : 0;
+
+    const samplePoly = (u, out) => {
+      let rem = u;
+      for (let w = 0; w < polyN - 1; w++) {
+        const sl = _segLens[w];
+        if (rem <= sl || w === polyN - 2) {
+          out.lerpVectors(_poly[w], _poly[w + 1], sl > 1e-4 ? Math.min(1, rem / sl) : 1);
+          return;
+        }
+        rem -= sl;
+      }
+    };
+
     for (let i = 0; i <= S; i++) {
       const t = i / S;
-      const u = t * total;
-      if (u <= l1 || !hasWrap) _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
-      else _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
+      samplePoly(t * total, _p);
       _p.y -= sag * 4 * t * (1 - t);
       const env = Math.sin(Math.PI * t);
-      const shootWave = age < 0.26 ? Math.exp(-age * 11) * Math.sin(t * 14 - age * 46) * env * 0.26 : 0;
-      const idleW = env * (0.045 * (1 - tension * 0.82) + 0.008);
-      const spiralAmt = st.webSpiral ? env * ((1 - tension) * 0.055 + (hint > 0.2 ? hint * 0.04 : 0)) : 0;
-      const elecAmt = (st.webElectric && (pumping || hint > 0.35)) ? env * (0.04 + hint * 0.04) : 0;
+      // Crisp traveling pressurized whip wave during shoot & initial catch
+      const shootWave = age < 0.24 ? Math.exp(-age * 13) * Math.sin(t * 15 - age * 52) * env * 0.19 : 0;
+      const pluck = Math.sin(Math.PI * 2 * t) * catchVib;
+      // Gentle wind flutter when slack; razor-straight when taut under load
+      const windFlutter = env * (0.032 * (1 - tension * 0.90) + 0.002);
 
-      _p.x += Math.sin(time * 31 + i * 1.7) * idleW + perpX * shootWave * 0.8
-        + (spiralAmt ? Math.cos(t * 18 - time * 14) * spiralAmt : 0)
-        + (elecAmt ? ((i & 1 ? 1 : -1) * Math.sin(time * 55 + i * 3.7)) * elecAmt : 0);
-      _p.y += shootWave * 0.45;
-      _p.z += Math.cos(time * 27 + i * 2.1) * idleW + perpZ * shootWave * 0.8
-        + (spiralAmt ? Math.sin(t * 18 - time * 14) * spiralAmt : 0)
-        + (elecAmt ? ((i & 1 ? -1 : 1) * Math.cos(time * 49 + i * 4.3)) * elecAmt : 0);
+      _p.x += Math.sin(time * 16 + t * 8.5 + shotSeed) * windFlutter + perpX * (shootWave * 0.75 + pluck);
+      _p.y += shootWave * 0.32 + pluck * 0.35;
+      _p.z += Math.cos(time * 14 + t * 7.2 + shotSeed) * windFlutter + perpZ * (shootWave * 0.75 + pluck);
       path[i].copy(_p);
     }
-    const flick = 0.85 + Math.sin(time * 40) * 0.15;
-    writeTube(coreGeo, (0.035 + tension * 0.015 + hint * 0.02) * thickMul, 1);
-    writeTube(glowGeo, (0.1 + hint * 0.08) * thickMul, flick * (0.8 + tension * 0.6));
-    glowMat.opacity = 0.4 + hint * 0.35;
-    coreMat.color.setRGB(
-      Math.min(1, ropeCoreBase[0] + tension * 0.15 + hint * 0.3),
-      Math.min(1, ropeCoreBase[1] + tension * 0.2 + hint * 0.4),
-      Math.min(1, ropeCoreBase[2] + tension * 0.35 + hint * 0.6),
-    );
-    core.visible = glow.visible = true;
+
+    strand1.update({
+      pts: path,
+      length: lastPathLen,
+      extend,
+      tension,
+      sheenBoost: hint * 0.65,
+      opacity: 0.96,
+      time,
+      charId,
+      anchorNormal,
+      seed: shotSeed,
+    });
 
     if (zipping) {
       const otherHand = handObjs[1 - swingHand] || handObjs[0];
       otherHand.getWorldPosition(_s2);
-      const l1b = _s2.distanceTo(anchor);
-      const total2 = (l1b + l2) * extend;
+      _poly[0].copy(_s2);
+      // Slight lateral offset at the surface splat so twin zip lines grip side-by-side naturally
+      _bc.set(endPt.x + perpX * 0.16, endPt.y, endPt.z + perpZ * 0.16);
+      _poly[polyN - 1].copy(_bc);
+      let fullLen2 = 0;
+      for (let w = 0; w < polyN - 1; w++) {
+        const sl = _poly[w].distanceTo(_poly[w + 1]);
+        _segLens[w] = sl;
+        fullLen2 += sl;
+      }
+      const total2 = fullLen2 * extend;
+      lastPath2Len = Math.max(0.5, total2);
       for (let i = 0; i <= S; i++) {
         const t = i / S;
-        const u = t * total2;
-        if (u <= l1b || !hasWrap) _p.lerpVectors(_s2, anchor, l1b > 0 ? Math.min(1, u / l1b) : 1);
-        else _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1b) / (l2 || 1)));
+        samplePoly(t * total2, _p);
         _p.y -= sag * 4 * t * (1 - t);
         const env = Math.sin(Math.PI * t);
-        const shootWave = age < 0.26 ? Math.exp(-age * 11) * Math.sin(t * 14 - age * 46) * env * 0.26 : 0;
-        const idleW = env * (0.045 * (1 - tension * 0.82) + 0.008);
-        _p.x += Math.sin(time * 33 + i * 1.9) * idleW - perpX * shootWave * 0.8;
-        _p.y += shootWave * 0.4;
-        _p.z += Math.cos(time * 29 + i * 2.3) * idleW - perpZ * shootWave * 0.8;
+        const shootWave = age < 0.24 ? Math.exp(-age * 13) * Math.sin(t * 15 - age * 52 + 1.2) * env * 0.18 : 0;
+        const windFlutter = env * (0.028 * (1 - tension * 0.90) + 0.002);
+        _p.x += Math.sin(time * 17 + t * 8.1 + shotSeed + 2.0) * windFlutter - perpX * shootWave * 0.75;
+        _p.y += shootWave * 0.30;
+        _p.z += Math.cos(time * 15 + t * 6.9 + shotSeed + 2.0) * windFlutter - perpZ * shootWave * 0.75;
         path2[i].copy(_p);
       }
-      writeTube(core2Geo, (0.032 + tension * 0.012) * thickMul, 1, path2);
-      writeTube(glow2Geo, 0.09 * thickMul, flick * (0.8 + tension * 0.5), path2);
-      core2.visible = glow2.visible = true;
+      strand2.update({
+        pts: path2,
+        length: lastPath2Len,
+        extend,
+        tension,
+        sheenBoost: 0,
+        opacity: 0.94,
+        time,
+        charId,
+        anchorNormal,
+        seed: shotSeed + 3.1,
+      });
     } else {
-      core2.visible = glow2.visible = false;
+      strand2.setVisible(false);
     }
-
-    anchorGlow.position.copy(finalAnchor);
-    anchorGlow.visible = extend >= 1;
-    anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
   }
 
   function setPalette(palette) {
-    if (!palette) return;
-    if (palette.ropeCore) {
-      ropeCoreBase = palette.ropeCore;
-      fadeMat.color.setRGB(ropeCoreBase[0], ropeCoreBase[1], ropeCoreBase[2]);
-    }
-    if (palette.ropeGlow != null) glowMat.color.setHex(palette.ropeGlow);
-    if (palette.anchorGlow != null) {
-      anchorGlow.material.color.setHex(palette.anchorGlow);
-      reticle.material.color.setHex(palette.anchorGlow);
-    }
-    if (palette.emberRgb) burstRgb = palette.emberRgb;
+    // Web silk stays realistic spider silk across all player slots; keep hook for compatibility.
+    void palette;
   }
 
   return {
@@ -812,7 +968,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       prevZip = !!(keys.KeyQ || mouseR);
       prevSpace = !!keys.Space;
       if (!prevFire && !prevZip) needRepress = false;
-      previewOK = false;
+      previewOK = downOK = false;
       previewTimer = 0;
     },
     setPalette,
@@ -827,6 +983,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get tension() { return tension; },
     get ropeDir() { return ropeDir; },
     get wrapped() { return wrapped; },
+    get wrapCount() { return wrapCount; },
+    get latched() { return attached && latched; },
+    get fireTime() { return fireTime; },
     get anchor() { return anchor; },
     get nextAnchor() { return !attached && previewOK ? preview : null; }, // what a web would grab now
     get finalAnchor() { return finalAnchor; },

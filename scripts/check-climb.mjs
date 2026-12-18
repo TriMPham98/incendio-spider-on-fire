@@ -109,4 +109,25 @@ check('W over the roof edge (final height, m)', climb({ keys: ['KeyW'], y: 76 })
 check('W+D over the roof edge (final height, m)', climb({ keys: ['KeyW', 'KeyD'], y: 76, time: 3 }).y, 79.9, 80.1);
 check('S down to the street (final height, m)', climb({ keys: ['KeyS'], y: 3, time: 3 }).y, 0, 0.05);
 
+// Sprinting straight into a building redirects forward momentum into an upward vertical wall-run.
+{
+  for (const t in listeners) listeners[t].length = 0;
+  const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0));
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), { addEventListener }, { colliders: [wall] });
+  const pos = player.object.position, vel = player.velocity;
+  pos.set(0, 0, 10);
+  key('keydown', 'KeyW');
+  key('keydown', 'ShiftLeft');
+  let maxY = 0, sawRunUp = false;
+  for (let i = 0; i < 200; i++) {
+    player.update(1 / 60);
+    maxY = Math.max(maxY, pos.y);
+    if (player.getNetworkState().mv === 8) sawRunUp = true; // MOVE.RUN_UP
+  }
+  key('keyup', 'KeyW');
+  key('keyup', 'ShiftLeft');
+  check('sprint into wall triggers vertical wall-run (MOVE.RUN_UP)', sawRunUp ? 1 : 0, 1, 1);
+  check('vertical wall-run climbs facade height (m)', maxY, 8, 35);
+}
+
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

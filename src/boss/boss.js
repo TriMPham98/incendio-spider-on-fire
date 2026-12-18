@@ -6,7 +6,16 @@ import {
 } from './bossLogic.js';
 import { createBossHud } from './bossHud.js';
 import { getCharacterStyle } from '../player/attackData.js';
+import { hitStopFor } from '../player/hitStop.js';
 import { onAudioReady } from '../audio/bus.js';
+import {
+  createSilkTubeGeometry,
+  createSilkMaterial,
+  writeSilkTube,
+  createWebSplatPool,
+  createWebMistPool,
+  getWebSilkStyle,
+} from '../player/webVisuals.js';
 
 // ===========================================================================
 // Kingpin boss: the skinned model (driven by a hidden box rig, like the heroes),
@@ -234,7 +243,7 @@ function applyPose(rig, P) {
 }
 
 // ===========================================================================
-export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) {
+export function createBoss({ scene, camera, player, multiplayer, onHitMarker, onHitStop }) {
   let aimLock = false; // aim is on Kingpin during the fight, drives the reticle
   const hud = createBossHud();
   const sfx = createBossAudio();
@@ -264,7 +273,30 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
   skin.set('kingpin');
   const pose = blankPose();
   const poseT = blankPose();
+  const shown = blankPose(); // pose plus flinch
   let hurtGlow = 0;
+
+  // A blow knocks his trunk and head away from it and a spring brings them back, on top of
+  // whatever he is doing. Never changes his attacks.
+  const flinch = { back: 0, backV: 0, side: 0, sideV: 0 };
+  function recoil(power, x, z) {
+    const s = Math.sin(root.rotation.y), c = Math.cos(root.rotation.y);
+    const dx = x - ARENA.x, dz = z - ARENA.z, d = Math.hypot(dx, dz) || 1;
+    flinch.backV += 7 * power * (dx * s + dz * c) / d;
+    flinch.sideV += 7 * power * ((dx * c - dz * s) / d + (Math.random() - 0.5) * 0.8);
+  }
+  function applyFlinch(dt) {
+    for (const k of ['back', 'side']) {
+      flinch[`${k}V`] -= (170 * flinch[k] + 15 * flinch[`${k}V`]) * dt;
+      flinch[k] = THREE.MathUtils.clamp(flinch[k] + flinch[`${k}V`] * dt, -0.6, 0.6);
+    }
+    Object.assign(shown, pose);
+    shown.lean -= flinch.back;
+    shown.headX -= flinch.back * 0.9;
+    shown.twist += flinch.side;
+    shown.lArmZ -= Math.abs(flinch.back) * 0.5;
+    shown.rArmZ += Math.abs(flinch.back) * 0.5;
+  }
 
   // ------------------------------------------------------------ shield
   const shield = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), shieldMaterial());
@@ -360,21 +392,30 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
     b.t = 0; b.life = life; b.size = size;
   }
 
-  const boltGeo = new THREE.SphereGeometry(0.28, 10, 8);
-  const bolts = []; // { mesh, trail, from, to, t, dur, onHit }
+  const BOLT_SEGS = 8;
+  const boltGeo = new THREE.IcosahedronGeometry(0.095, 1);
+  boltGeo.scale(0.85, 0.85, 1.85); // aerodynamic stretched liquid-silk bolus
+  const boltSplats = createWebSplatPool(scene, 4);
+  const boltMist = createWebMistPool(scene, 48);
+  const boltPts = Array.from({ length: BOLT_SEGS + 1 }, () => new THREE.Vector3());
+  const bolts = []; // { mesh, trail, trailMat, from, to, t, dur, charId, onHit }
   function takeBolt() {
     let b = bolts.find((x) => !x.mesh.visible);
     if (!b) {
-      const trailGeo = new THREE.BufferGeometry();
-      trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const trailGeo = createSilkTubeGeometry(BOLT_SEGS, 5);
+      const trailMat = createSilkMaterial({ isWisp: false, depthWrite: false });
+      const headMat = new THREE.MeshStandardMaterial({
+        color: 0xf0f4f8, roughness: 0.36, metalness: 0.02,
+      });
+      const trail = new THREE.Mesh(trailGeo, trailMat);
+      trail.frustumCulled = false;
       b = {
-        mesh: new THREE.Mesh(boltGeo, glowMat(0xffa040, 1)),
-        trail: new THREE.Line(trailGeo, new THREE.LineBasicMaterial({
-          color: 0xff6a1a, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
-        })),
+        mesh: new THREE.Mesh(boltGeo, headMat),
+        trail,
+        trailMat,
         from: new THREE.Vector3(), to: new THREE.Vector3(),
+        charId: 'peter',
       };
-      b.trail.frustumCulled = false;
       scene.add(b.mesh, b.trail);
       bolts.push(b);
     }
@@ -439,6 +480,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
     shake = Math.max(shake, 0.35);
     hud.damageFlash(0.55 + amount / 60);
     sfx.hurt();
+    onHitStop?.(0.07);
     const dx = heroPos.x - fromX, dz = heroPos.z - fromZ;
     const d = Math.hypot(dx, dz) || 1;
     player.knock((dx / d) * push, lift, (dz / d) * push);
@@ -461,10 +503,15 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
     _v.copy(CHEST).sub(camera.position);
     const camDist = _v.length();
     const lock = camDist < BOLT_RANGE && _v.normalize().dot(_dir) > Math.cos(LOCK_ANGLE);
-    const style = getCharacterStyle(player.character);
+    const charId = player.character;
+    const silk = getWebSilkStyle(charId);
     const b = takeBolt();
-    b.mesh.material.color.setHex(style.primaryHex);
-    b.trail.material.color.setHex(style.webGlowHex);
+    b.charId = charId;
+    b.mesh.material.color.setRGB(silk.baseColor[0], silk.baseColor[1], silk.baseColor[2]);
+    b.trailMat.uniforms.uBaseColor.value.set(silk.baseColor[0], silk.baseColor[1], silk.baseColor[2]);
+    b.trailMat.uniforms.uSheenColor.value.set(silk.sheenColor[0], silk.sheenColor[1], silk.sheenColor[2]);
+    b.trailMat.uniforms.uRoughness.value = silk.roughness;
+    b.trailMat.uniforms.uTwist.value = silk.twist;
     b.from.copy(_from);
     b.onHit = null;
     if (lock) {
@@ -474,13 +521,16 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
       const r = shielded ? SHIELD_R.x : BOSS_HIT.radius * 0.7;
       b.to.copy(CHEST).addScaledVector(_w, r);
       b.to.y += (Math.random() - 0.5) * 1.2;
+      const hitNormal = _w.clone();
       b.onHit = () => {
+        boltSplats.spawn(b.to, hitNormal, { charId, scale: 0.8, life: 2.2, pinned: false });
+        boltMist.emitImpact(b.to, hitNormal, 10);
         const s = current?.st;
         if (s === 'stunned') {
           sendHit(BOLT_DMG);
           hurtGlow = 1;
+          recoil(0.35, b.to.x, b.to.z);
           onHitMarker?.();
-          blast(b.to.x, b.to.y, b.to.z, 1.4, 0xffb050, 0.3);
           sfx.clank();
         } else if (s === 'shielded' || s === 'intro' || s === 'recover') {
           shield.material.uniforms.uHit.value = 0.6;
@@ -494,6 +544,8 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
     } else {
       b.to.copy(camera.position).addScaledVector(_dir, 60);
     }
+    _v.subVectors(b.to, b.from);
+    boltMist.emitMuzzle(b.from, _v, null, 8);
     b.t = 0;
     b.dur = Math.max(0.05, b.from.distanceTo(b.to) / BOLT_SPEED);
     sfx.zap();
@@ -516,7 +568,9 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
         if (st === 'stunned') {
           sendHit(DIVE_DMG);
           hurtGlow = 1;
+          recoil(1, heroPos.x, heroPos.z);
           onHitMarker?.();
+          onHitStop?.(0.1);
           hud.toast('DIVE SLAM!', 0.9);
         }
       }
@@ -758,7 +812,8 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
       .pop() ?? null; // the freshest attack drives the pose
     const rate = bossPose(poseT, s, tm, act, time);
     for (const k of POSE_KEYS) pose[k] = damp(pose[k], poseT[k], dt, rate);
-    applyPose(rig, pose);
+    applyFlinch(dt);
+    applyPose(rig, shown);
     const down = st === 'stunned' || st === 'defeated'; // on his knees: feet trail free
     rig.contact.feet.fill(down ? 0 : 1);
     for (const h of rig.contact.hands) h.shape = act ? 'fist' : 'relax';
@@ -803,18 +858,29 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
       checkDive(st, dt);
     }
 
-    // bolts and blasts
+    // bolts (realistic web-globule shots) and blasts
+    boltSplats.update(dt);
+    boltMist.update(dt);
     for (const b of bolts) {
       if (!b.mesh.visible) continue;
       b.t += dt;
       const u = Math.min(1, b.t / b.dur);
       b.mesh.position.lerpVectors(b.from, b.to, u);
-      const tail = Math.max(0, u - 0.25);
-      const arr = b.trail.geometry.attributes.position.array;
-      _v.lerpVectors(b.from, b.to, tail);
-      arr[0] = _v.x; arr[1] = _v.y; arr[2] = _v.z;
-      arr[3] = b.mesh.position.x; arr[4] = b.mesh.position.y; arr[5] = b.mesh.position.z;
-      b.trail.geometry.attributes.position.needsUpdate = true;
+      b.mesh.lookAt(b.to);
+      const tail = Math.max(0, u - 0.28);
+      for (let i = 0; i <= BOLT_SEGS; i++) {
+        const f = i / BOLT_SEGS;
+        boltPts[i].lerpVectors(b.from, b.to, tail + (u - tail) * f);
+        // Subtle organic aerodynamic flutter along the trailing silk filament
+        const w = Math.sin(f * Math.PI) * 0.04;
+        boltPts[i].y += Math.sin(f * 9 - b.t * 45) * w;
+      }
+      const tailLen = boltPts[0].distanceTo(boltPts[BOLT_SEGS]);
+      const silk = getWebSilkStyle(b.charId);
+      writeSilkTube(b.trail.geometry, boltPts, BOLT_SEGS, 5, silk.radius * 1.15, (f) => 0.15 + 0.85 * Math.pow(f, 0.65));
+      b.trailMat.uniforms.uLength.value = Math.max(0.3, tailLen);
+      b.trailMat.uniforms.uTension.value = 0.8;
+      b.trailMat.uniforms.uOpacity.value = 0.92;
       if (u >= 1) {
         b.mesh.visible = b.trail.visible = false;
         b.onHit?.();
@@ -892,6 +958,9 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
     if (st === 'stunned') {
       sendHit(dmg);
       hurtGlow = 1;
+      const stop = hitStopFor(attack);
+      onHitStop?.(stop);
+      recoil(isPull ? -0.6 : Math.min(1, stop / 0.1), heroPos.x, heroPos.z); // a web yank drags him forward
       onHitMarker?.();
       const blastR = attack.kind === 'special' ? 4.2 : attack.kind === 'air' ? 3.2 : 1.9;
       blast(px, py, pz, blastR, style.primaryHex, attack.kind === 'special' ? 0.52 : 0.32);
@@ -904,6 +973,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker }) 
       }
     } else if (st === 'shielded' || st === 'intro' || st === 'recover') {
       shield.material.uniforms.uHit.value = 0.78;
+      onHitStop?.(hitStopFor(attack) * 0.5); // it stops the fist, but nothing gives
       blast(px, py, pz, 1.3, 0x7fe0ff, 0.28);
       if (time - lastShieldToast > 3) {
         lastShieldToast = time;

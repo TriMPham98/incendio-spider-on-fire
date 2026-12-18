@@ -233,7 +233,7 @@ export function createCombat({
         if (_aimFwd.lengthSq() > 1e-4) _aimFwd.normalize();
       }
       if (kind === 'special') audio?.attackSpecial?.(style.audioProfile);
-      else audio?.attackWhoosh?.(style.audioProfile, spec.comboIndex ?? 0);
+      else audio?.attackWhoosh?.(style.audioProfile, spec.comboIndex ?? 0, kind);
     }
 
     attackFacing = Math.atan2(_aimFwd.x, _aimFwd.z);
@@ -393,7 +393,7 @@ export function createCombat({
       const wallHit = grid.raycast(_origin, _to, spec.range * 0.85);
       if (wallHit) {
         vfx.burst(wallHit.point, charId, 16, 7, 2.5);
-        audio?.attackHit?.(0.55, style.audioProfile);
+        audio?.attackHit?.(0.55, style.audioProfile, { surface: 'wall' });
       }
     }
   }

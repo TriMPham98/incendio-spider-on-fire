@@ -5,12 +5,14 @@ import { onAudioReady, setMuted as busSetMuted, isMuted as busIsMuted, setDuck }
 //
 // Continuous layers (driven every frame by update()):
 //   body  - low air pressure (70-240 Hz): swells on dives and at the G-loaded bottom of a swing
-//   rush  - silky stereo mid rush (500-1500 Hz, L/R decorrelated) that leans with carves
+//   rush  - silky stereo mid rush (450-1250 Hz, L/R decorrelated) that leans with carves
 //   skim  - tight close-pass surge when threading low over the street
-//   line  - character-tinted rope strain under tension (replaces the old sawtooth creak)
+//   line  - character-tinted rope strain under tension
 //   reel  - dual-strand zip reel while yanking toward an anchor
+//   slide - asphalt/facade grit friction during high-speed slides and hard wall-cling skids
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const jitter = (amt = 0.05) => 1 + (Math.random() * 2 - 1) * amt;
 
 const WIND = {
@@ -18,10 +20,11 @@ const WIND = {
   RUSH: 0.33,     // peak gain of each stereo rush band
   SKIM: 0.6,      // peak gain of the street-skim surge
   REEL: 0.6,      // zip reel level
+  SLIDE: 0.24,    // ground slide / wall skid friction bed
   DUCK_DB: 5,     // how far the city bed sinks at full swing speed
 };
 
-// The wind dips briefly under each web shot so the thwip reads at any speed.
+// The wind dips briefly under each web shot (and air jumps) so transients read at any speed.
 // Shots chained closer than CHAIN_T dip less, so fast swinging doesn't pump.
 const SHOT_DUCK = { AIR: 10, BODY: 5, CHAIN: 0.6, CHAIN_T: 0.8, HOLD: 0.17, TAU: 0.11 }; // dB, dB, scale, s, s, s
 const dbGain = (db) => Math.pow(10, -db / 20);
@@ -30,21 +33,33 @@ const dbGain = (db) => Math.pow(10, -db / 20);
 const LINE = {
   incendio: { f: 720, q: 4, g: 0.32 },
   peter: { f: 1150, q: 6, g: 0.3 },
-  noir: { f: 200, q: 5, g: 0.6, groan: true },   // heavy cable groan
-  gwen: { f: 2600, q: 14, g: 0.24 },              // silk hum
-  miles: { f: 3300, q: 2.5, g: 0.2, crackle: true }, // faint bio-electric crackle
+  noir: { f: 200, q: 5, g: 0.6, groan: true },        // heavy cable groan
+  gwen: { f: 2600, q: 14, g: 0.24 },                  // silk hum
+  miles: { f: 3300, q: 2.5, g: 0.2, crackle: true },  // faint bio-electric crackle
 };
-const PITCH = { gwen: 1.25, noir: 0.78, miles: 1.08, peter: 1.14 };
+
+// Soles: thud and tap pitch, level, and how sharp the tap is.
+const SOLE = {
+  incendio: { thud: 88, tap: 1300, g: 1.0, hard: 0.52 },
+  peter: { thud: 98, tap: 1500, g: 0.86, hard: 0.44 },  // thin athletic suit soles
+  miles: { thud: 84, tap: 1080, g: 1.0, hard: 0.48 },   // grippy rubber sneakers
+  gwen: { thud: 126, tap: 2100, g: 0.68, hard: 0.36 },  // pointe slippers, light on the toes
+  noir: { thud: 68, tap: 1780, g: 1.18, hard: 0.95 },   // heavy leather heels
+};
+
+const PITCH = { incendio: 1.0, gwen: 1.22, noir: 0.78, miles: 1.06, peter: 1.12 };
 
 export function createAudio() {
   let ctx = null;
-  let master, wetIn, noiseBuf, airBuf;
-  let airBus, bodyBus; // wind layers, dipped under web shots
+  let master, wetIn, noiseBuf, whiteBuf, airBuf, satCurve;
+  let airBus, bodyBus; // wind layers, dipped under web shots & air jumps
   let windSpeed = 0, lastDuck = -10, lastWhip = -1;
-  let body, rush, skim, line, reel;
+  let body, rush, skim, line, reel, slide;
   let pendingFire = null;
   let lineProfile = null;
   let zipT = 0, nadirCd = 0, lastNadir = 0, crackleT = 0, crackleMul = 1;
+
+  const ready = () => Boolean(ctx && ctx.state === 'running');
 
   function pinkInto(d, len) {
     let b0 = 0, b1 = 0, b2 = 0;
@@ -62,6 +77,24 @@ export function createAudio() {
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     pinkInto(buf.getChannelData(0), len);
     return buf;
+  }
+
+  function makeWhite() {
+    const len = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.45;
+    return buf;
+  }
+
+  function makeSatCurve() {
+    const n = 512;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      curve[i] = Math.tanh(x * 1.85);
+    }
+    return curve;
   }
 
   // Long stereo pink noise with independent L/R channels and a crossfaded loop point (no seam).
@@ -123,7 +156,9 @@ export function createAudio() {
     wetIn = gain(1);
     wetIn.connect(bus.canyonSend);
     noiseBuf = makeNoise();
+    whiteBuf = makeWhite();
     airBuf = makeAir(7.3);
+    satCurve = makeSatCurve();
 
     // body: low air pressure
     {
@@ -177,6 +212,19 @@ export function createAudio() {
       g.connect(airBus);
       reel = { f1, f2, g };
     }
+    // slide: concrete / facade friction scrape on high-speed slides and hard wall skids
+    {
+      const src = loop(noiseBuf, 1.03);
+      const f = filter('bandpass', 950, 1.4);
+      const grit = filter('highpass', 1900, 0.7);
+      const gritG = gain(0.28);
+      wobble(f.detune, 140, 2.3, 5.1);
+      const g = gain();
+      src.connect(f).connect(g);
+      src.connect(grit).connect(gritG).connect(g);
+      g.connect(master);
+      slide = { f, g };
+    }
 
     if (pendingFire) { fire(...pendingFire); pendingFire = null; }
   }
@@ -190,11 +238,12 @@ export function createAudio() {
   }
 
   // output for a one-shot placed left/right, optionally gliding to a second position
-  function panned(from, to = from, dur = 0) {
+  function panned(from, to = from, dur = 0, at = 0) {
     if (!ctx.createStereoPanner) return master;
     const p = ctx.createStereoPanner();
-    p.pan.setValueAtTime(from, ctx.currentTime);
-    if (dur > 0) p.pan.linearRampToValueAtTime(to, ctx.currentTime + dur);
+    const t = ctx.currentTime + at;
+    p.pan.setValueAtTime(clamp(from, -0.85, 0.85), t);
+    if (dur > 0) p.pan.linearRampToValueAtTime(clamp(to, -0.85, 0.85), t + dur);
     p.connect(master);
     return p;
   }
@@ -204,6 +253,7 @@ export function createAudio() {
   function duckWind(scale, hold, tau) {
     const t = ctx.currentTime;
     const k = scale * clamp01(windSpeed / 25);
+    if (k <= 0.01) return;
     for (const [node, db] of [[airBus, SHOT_DUCK.AIR], [bodyBus, SHOT_DUCK.BODY]]) {
       node.gain.cancelScheduledValues(t);
       node.gain.setTargetAtTime(dbGain(db * k), t, 0.004);
@@ -212,40 +262,129 @@ export function createAudio() {
   }
 
   // attack (s) overrides the default soft swell (a quarter of dur) for sounds that need a hard edge
-  function noiseShot(dur, f0, f1, vol, q = 1.2, at = 0, wet = 0, type = 'bandpass', attack = 0, out = master) {
+  function noiseShot(dur, f0, f1, vol, q = 1.2, at = 0, wet = 0, type = 'bandpass', attack = 0, out = master, useWhite = false) {
+    const buf = useWhite ? whiteBuf : noiseBuf;
     const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
+    src.buffer = buf;
     const f = ctx.createBiquadFilter();
     f.type = type; f.Q.value = q;
     const t = ctx.currentTime + at;
-    f.frequency.setValueAtTime(f0, t);
-    f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const sf0 = Math.max(25, f0);
+    const sf1 = Math.max(25, f1);
+    f.frequency.setValueAtTime(sf0, t);
+    f.frequency.exponentialRampToValueAtTime(sf1, t + dur);
     const g = ctx.createGain();
+    const peak = Math.max(0.0002, vol);
     g.gain.setValueAtTime(0.0001, t);
     if (attack > 0) {
-      g.gain.linearRampToValueAtTime(vol, t + attack);
-      g.gain.exponentialRampToValueAtTime(vol * 0.02, t + dur);
-      g.gain.linearRampToValueAtTime(0, t + dur + 0.01);
+      const a = Math.min(attack, dur * 0.45);
+      g.gain.linearRampToValueAtTime(peak, t + a);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * 0.015), t + dur);
+      g.gain.linearRampToValueAtTime(0, t + dur + 0.008);
     } else {
-      g.gain.exponentialRampToValueAtTime(vol, t + dur * 0.25);
+      g.gain.exponentialRampToValueAtTime(peak, t + dur * 0.25);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      g.gain.linearRampToValueAtTime(0, t + dur + 0.008);
     }
     src.connect(f).connect(g).connect(out);
     sendWet(g, wet);
-    src.start(t, Math.random(), dur + 0.05);
+    const maxOff = Math.max(0, buf.duration - dur - 0.08);
+    src.start(t, Math.random() * maxOff, dur + 0.04);
   }
 
-  function tone(type, f0, f1, vol, attack, dur, at = 0, wet = 0, out = master) {
+  function tone(type, f0, f1, vol, attack, dur, at = 0, wet = 0, out = master, filterCfg = null) {
     const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
     o.type = type;
-    o.frequency.setValueAtTime(f0, t);
-    o.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.8);
+    o.frequency.setValueAtTime(Math.max(20, f0), t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + Math.max(0.005, dur * 0.82));
+    const peak = Math.max(0.0002, vol);
+    const a = Math.max(0.002, Math.min(attack, dur * 0.45));
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol, t + attack);
+    g.gain.linearRampToValueAtTime(peak, t + a);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(out);
+    g.gain.linearRampToValueAtTime(0, t + dur + 0.006);
+    let head = o;
+    if (filterCfg) {
+      const flt = ctx.createBiquadFilter();
+      flt.type = filterCfg.type || 'lowpass';
+      flt.frequency.setValueAtTime(Math.max(40, filterCfg.f0 ?? filterCfg.f ?? 1200), t);
+      if (filterCfg.f1) flt.frequency.exponentialRampToValueAtTime(Math.max(40, filterCfg.f1), t + dur);
+      flt.Q.value = filterCfg.q ?? 1.0;
+      head.connect(flt);
+      head = flt;
+    }
+    head.connect(g).connect(out);
     sendWet(g, wet);
     o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  // Warm punchy body thump with gentle harmonic saturation (no brittle click or flat sine)
+  function bodyThud(f0, f1, vol, dur, at = 0, wet = 0, out = master) {
+    const t = ctx.currentTime + at;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(Math.max(30, f0), t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(24, f1), t + dur * 0.78);
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = satCurve;
+    const g = ctx.createGain();
+    const peak = Math.max(0.0002, vol);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(peak, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.gain.linearRampToValueAtTime(0, t + dur + 0.006);
+    o.connect(shaper).connect(g).connect(out);
+    sendWet(g, wet);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  // --------------------------------------------------- Character Texture Primitives
+
+  // Miles: organic bio-electric Venom crackle (short high-Q white-noise sparks + filtered micro-arc)
+  function crackleBurst(count, span, vol, at = 0, out = master, wet = 0) {
+    for (let i = 0; i < count; i++) {
+      const dt = at + (i / Math.max(1, count)) * span + Math.random() * 0.018;
+      const fStart = (2200 + Math.random() * 2000);
+      const fEnd = fStart * (0.45 + Math.random() * 0.25);
+      const d = 0.014 + Math.random() * 0.02;
+      noiseShot(d, fStart, fEnd, vol * jitter(0.22), 3.6 + Math.random() * 2.5, dt, wet * 0.4, 'bandpass', 0.0015, out, true);
+    }
+    // Tight resonant arc snap (bandpassed sawtooth — sounds electric, never like an 8-bit laser)
+    tone('sawtooth', 880 * jitter(0.12), 210 * jitter(0.1), vol * 0.34, 0.004, Math.min(0.13, span + 0.04), at, wet * 0.5, out, {
+      type: 'bandpass', f0: 2100, f1: 720, q: 2.2,
+    });
+  }
+
+  // Incendio: pressurized flame whoosh + tiny crackling ember pops
+  function emberBurst(count, span, vol, at = 0, out = master, wet = 0) {
+    noiseShot(span + 0.08, 320 * jitter(0.08), 1650 * jitter(0.1), vol * 0.75, 1.3, at, wet, 'bandpass', 0.012, out, false);
+    for (let i = 0; i < count; i++) {
+      const dt = at + 0.01 + Math.random() * span;
+      const f = 2400 + Math.random() * 2000;
+      noiseShot(0.012 + Math.random() * 0.014, f, f * 0.65, vol * 0.36 * jitter(0.25), 5.0, dt, 0, 'bandpass', 0.0012, out, true);
+    }
+  }
+
+  // Gwen: airy satin/silk ribbon flutter + delicate breathy overtone (never coin-pickup chimes)
+  function silkFlutter(dur, f0, f1, vol, at = 0, out = master, wet = 0) {
+    noiseShot(dur, f0, f1, vol, 2.8, at, wet, 'bandpass', Math.min(0.018, dur * 0.14), out, true);
+    noiseShot(dur * 0.85, f0 * 1.45, Math.min(4400, f1 * 1.2), vol * 0.42, 4.2, at + 0.014, wet * 0.7, 'bandpass', 0.015, out, true);
+    // Soft breathy resonant whisper — lowpassed triangle tucked well underneath the silk air
+    tone('triangle', 640 * jitter(0.06), 880 * jitter(0.06), vol * 0.12, 0.025, dur * 0.75, at + 0.01, wet * 0.5, out, {
+      type: 'lowpass', f0: 1500, f1: 2200, q: 0.7,
+    });
+  }
+
+  // Noir: heavy leather trenchcoat snap + damped low-mid weight
+  function leatherSnap(vol, at = 0, out = master, wet = 0) {
+    noiseShot(0.09, 980 * jitter(0.08), 260, vol * 0.85, 1.1, at, wet, 'bandpass', 0.004, out, false);
+    noiseShot(0.042, 2200 * jitter(0.08), 750, vol * 0.48, 1.6, at, wet * 0.5, 'bandpass', 0.002, out, true);
+    bodyThud(118 * jitter(0.06), 46, vol * 0.36, 0.14, at, wet * 0.4, out);
+  }
+
+  // Athletic suit/air displacement for leaps, rolls, mantles, swings
+  function clothWhoosh(dur, f0, f1, vol, at = 0, out = master, wet = 0) {
+    noiseShot(dur, f0, f1, vol, 1.15, at, wet, 'bandpass', Math.min(0.018, dur * 0.15), out, false);
   }
 
   // short elastic stretch/friction burst in the character's rope band
@@ -254,468 +393,615 @@ export function createAudio() {
     const a = clamp01(amount);
     if (a < 0.05) return;
     noiseShot(0.2 + a * 0.12, L.f * 0.8, L.f * 1.35, L.g * Math.sqrt(L.q) * 0.35 * a, L.q * 0.6, at);
-    if (L.groan) tone('triangle', 92, 64, 0.12 * a, 0.03, 0.32, at);
-    if (L.crackle) for (let i = 0; i < 3; i++) noiseShot(0.025, 4200, 2600, 0.08 * a, 3, at + 0.02 + Math.random() * 0.12);
+    if (L.groan) tone('triangle', 92, 64, 0.12 * a, 0.03, 0.32, at, 0, master, { type: 'lowpass', f: 340 });
+    if (L.crackle) crackleBurst(3, 0.12, 0.12 * a, at + 0.015, master, 0);
   }
 
-  function wristClick(pitch, vol, out) {
-    noiseShot(0.012, 3200, 2200, vol, 1, 0, 0, 'bandpass', 0.002, out);
-    tone('triangle', 2400 * pitch, 1800 * pitch, vol * 0.35, 0.002, 0.012, 0, 0, out);
+  // Mechanical wrist-shooter trigger / pressurized valve micro-snap ("TH-")
+  function wristClick(profile, pitch, vol, out, at = 0) {
+    const isNoir = profile === 'noir';
+    const isGwen = profile === 'gwen';
+    // Crisp pressurized pinhole transient (white noise cuts clearly before the whip swells)
+    noiseShot(0.015, (isNoir ? 2400 : isGwen ? 4100 : 3500) * jitter(0.06), isNoir ? 1200 : 1900, vol * 1.55, 1.7, at, 0, 'bandpass', 0.0015, out, true);
+    // Tiny metallic valve/latch body click
+    tone('triangle', (isNoir ? 1450 : 2550) * pitch * jitter(0.05), (isNoir ? 780 : 1480) * pitch, vol * 0.55, 0.0015, 0.014, at, 0, out, {
+      type: 'lowpass', f: 3800,
+    });
+    if (profile === 'peter') {
+      // Classic twin-stage mechanical trigger micro-double-click
+      noiseShot(0.01, 4000 * jitter(0.05), 2600, vol * 0.85, 2.4, at + 0.007, 0, 'bandpass', 0.001, out, true);
+    } else if (isNoir) {
+      // Heavy dockside grapple ratchet click
+      tone('triangle', 520 * jitter(0.06), 240, vol * 0.7, 0.002, 0.022, at, 0, out, { type: 'lowpass', f: 1100 });
+    }
   }
 
-  // Three-part THWIP: wrist click -> line whip -> anchor latch when the tether lands (SWING.FIRE_TIME).
-  // opts.zip swaps the whip for a dual-strand reel launch; opts.dist (m) pushes far latches back into
-  // the canyon; opts.side (-1 left, 1 right) is the firing hand; opts.anchorPan (-1..1) is where it lands.
+  // Core pressurized web-shot whip voice (reused by fire(), webPull cast, Peter air jump & Web Blossom)
+  function thwipWhip(profile, pitch, lvl, out, at = 0, opts = {}) {
+    const { scale = 1.0, short = false, wet = 0.08 } = opts;
+    const hi = (f) => Math.min(f, 4200);
+    lastWhip = (lastWhip + 1 + Math.floor(Math.random() * 2)) % 3; // never the same resonance twice
+    const qBase = [1.8, 2.15, 2.55][lastWhip];
+    const dur = (short ? 0.075 : 0.115) * jitter(0.07);
+    const v = lvl * scale;
+
+    // 1. Primary pressurized web-fluid sweep (pink noise body + clean headroom)
+    noiseShot(dur, 920 * pitch, hi(3450 * pitch * jitter(0.08)), 1.65 * v, qBase, at, wet, 'bandpass', 0.005, out, false);
+    // 2. Crisp "-IP!" upper formant snap (white noise, staggered +11 ms for the iconic two-syllable THW-IP!)
+    noiseShot(dur * 0.48, hi(1750 * pitch), hi(4100 * pitch * jitter(0.06)), 0.52 * v, 3.0, at + 0.011, wet * 0.5, 'bandpass', 0.0025, out, true);
+    // 3. Elastic tension carrier: rises sharply then bends down slightly at cutoff
+    {
+      const t = ctx.currentTime + at;
+      const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
+      o.type = 'triangle';
+      const fStart = 460 * pitch * jitter(0.05);
+      const fPeak = Math.min(2400, 1920 * pitch * jitter(0.06));
+      o.frequency.setValueAtTime(fStart, t);
+      o.frequency.exponentialRampToValueAtTime(fPeak, t + dur * 0.58);
+      o.frequency.exponentialRampToValueAtTime(fPeak * 0.68, t + dur * 0.92);
+      lp.type = 'lowpass'; lp.frequency.value = 3200;
+      const peakG = 0.22 * v;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peakG, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.92);
+      g.gain.linearRampToValueAtTime(0, t + dur);
+      o.connect(lp).connect(g).connect(out);
+      sendWet(g, wet * 0.4);
+      o.start(t); o.stop(t + dur + 0.02);
+    }
+    // 4. Low-mid pneumatic chest weight + descending tail under the latch
+    noiseShot(dur * 0.78, 340 * pitch, 860 * pitch, 0.32 * v, 1.2, at, 0, 'bandpass', 0.006, out, false);
+    if (!short) {
+      noiseShot(0.085, hi(3300 * pitch), 1750 * pitch, 0.24 * v, 1.8, at + 0.055, wet * 0.4, 'bandpass', 0.008, out, false);
+    }
+
+    // 5. Subtle character signature riding the whip
+    if (profile === 'miles') {
+      crackleBurst(2, 0.06, 0.17 * v, at + 0.012, out, wet * 0.4);
+    } else if (profile === 'gwen') {
+      noiseShot(dur * 0.9, 2100, 4200, 0.24 * v, 4.5, at + 0.008, wet * 0.6, 'bandpass', 0.006, out, true);
+    } else if (profile === 'noir') {
+      noiseShot(dur * 1.05, 520, 1450, 0.42 * v, 1.5, at + 0.004, wet * 0.5, 'bandpass', 0.005, out, false);
+      bodyThud(155 * jitter(0.06), 72, 0.14 * v, 0.09, at + 0.006, 0, out);
+    } else if (profile === 'incendio') {
+      noiseShot(0.018, 3100 * jitter(0.15), 1800, 0.22 * v, 4.2, at + 0.018, 0, 'bandpass', 0.0015, out, true);
+    }
+  }
+
+  // ----------------------------------------------------------------- Web Shots
+
+  // Three-part THWIP: wrist valve click -> pressurized line whip -> anchor latch (SWING.FIRE_TIME).
+  // opts.zip swaps the whip for a staggered twin-wrist zip launch; opts.dist (m) pushes far latches
+  // into the stereo canyon; opts.side (-1 left, 1 right) is the firing hand; opts.anchorPan (-1..1).
   function fire(profile = 'incendio', heavyCatch = 0, opts = {}) {
     if (!ctx) { pendingFire = [profile, heavyCatch, opts]; return; }
-    if (ctx.state !== 'running') return;
-    const { zip = false, dist = 25, side = 0, anchorPan = 0 } = opts;
+    if (!ready()) return;
+    const { zip = false, dist = 25, side = 0, anchorPan = 0, latchTime = 0.08 } = opts;
     const t = ctx.currentTime;
     const chained = t - lastDuck < SHOT_DUCK.CHAIN_T;
-    const pitch = (PITCH[profile] || 1) * jitter(0.07) * (chained ? 1.03 : 1);
-    const LATCH = 0.08;
+    const basePitch = PITCH[profile] || 1;
+    const pitch = clamp(basePitch * jitter(0.065) * (chained ? 1.03 : 1), basePitch * 0.9, basePitch * 1.1);
+    const LATCH = clamp(latchTime, 0.04, 0.32);
     const LEAD = 0.005; // let the wind start dipping before the whip lands
 
     duckWind(chained ? SHOT_DUCK.CHAIN : 1, SHOT_DUCK.HOLD, SHOT_DUCK.TAU);
     lastDuck = t;
 
-    // 1 + 2. wrist click and the line leaving the shooter, travelling from the hand toward centre
     const hand = zip ? 0 : side;
-    const out = panned(hand * 0.5 + (Math.random() - 0.5) * 0.1, hand * 0.2, 0.12);
-    const lvl = jitter(0.1);
-    const hi = (f) => Math.min(f, 4200);
-    wristClick(pitch, 0.16, out);
+    const lvl = jitter(0.09) * (chained ? 0.9 : 1);
+
+    // 1 + 2. Wrist click & line whip
     if (zip) {
-      noiseShot(0.22, 650 * pitch, hi(3400 * pitch), 1.5 * lvl, 2.2, LEAD, 0, 'bandpass', 0.008, out);
-      noiseShot(0.2, 950 * pitch, hi(4000 * pitch), 1.0 * lvl, 2.6, 0.025, 0, 'bandpass', 0.008, out);
+      // Staggered dual-wrist zip thwip (L & R subtly separated in stereo, pulling to center)
+      const outL = panned(-0.32, -0.06, 0.18);
+      const outR = panned(0.32, 0.06, 0.18, 0.022);
+      wristClick(profile, pitch, 0.22, outL, 0);
+      wristClick(profile, pitch * 1.04, 0.19, outR, 0.022);
+      const hi = (f) => Math.min(f, 4200);
+      noiseShot(0.2, 680 * pitch, hi(3450 * pitch), 1.35 * lvl, 2.2, LEAD, 0.06, 'bandpass', 0.007, outL, false);
+      noiseShot(0.18, 980 * pitch, hi(4000 * pitch), 0.95 * lvl, 2.6, 0.026, 0.06, 'bandpass', 0.007, outR, false);
+      noiseShot(0.08, hi(1900 * pitch), hi(4100 * pitch), 0.4 * lvl, 3.0, LEAD + 0.012, 0, 'bandpass', 0.003, outL, true);
+      tone('triangle', 520 * pitch, 2000 * pitch, 0.18 * lvl, 0.006, 0.14, LEAD, 0, outL, { type: 'lowpass', f: 3400 });
     } else {
-      lastWhip = (lastWhip + 1 + Math.floor(Math.random() * 2)) % 3; // never the same shape twice running
-      const dur = 0.12 * jitter(0.08);
-      noiseShot(dur, 1100 * pitch, hi(3600 * pitch * jitter(0.1)), 2.8 * lvl, [1.7, 2, 2.4][lastWhip], LEAD, 0.08, 'bandpass', 0.006, out);
-      noiseShot(0.09, 380, 900, 0.2, 1.2, LEAD, 0, 'bandpass', 0.01, out);
-      tone('triangle', 520 * pitch, 1800 * pitch, 0.26 * lvl, 0.005, 0.1, LEAD, 0, out);
+      const out = panned(hand * 0.48 + (Math.random() - 0.5) * 0.1, hand * 0.16, 0.12);
+      wristClick(profile, pitch, 0.24, out, 0);
+      thwipWhip(profile, pitch, lvl, out, LEAD, { scale: 1.0, wet: 0.09 });
     }
 
-    // 3. anchor latch: the web slapping onto brick/steel. Far ones lose their edge and ring in the canyon.
+    // 3. Tactile anchor latch: sticky thwack + facade thud + taut cord catch + canyon bloom
     const far = clamp01((dist - 10) / 70);
-    const lv = (zip ? 1.15 : 1) * (1 - 0.4 * far);
-    const wet = 0.16 + 0.22 * far;
-    const spot = panned(Math.max(-0.6, Math.min(0.6, anchorPan * 0.6 + hand * 0.1)));
-    noiseShot(0.075, 1100 * (1 - 0.45 * far) * jitter(0.1), 260, 0.8 * lv, 1.3, LATCH, wet, 'bandpass', 0.004, spot);
-    tone('sine', 210 * jitter(0.1), 88, 0.28 * lv, 0.004, 0.1, LATCH, wet, spot);
+    const lv = (zip ? 1.15 : 1) * (1 - 0.38 * far);
+    const wet = 0.16 + 0.24 * far;
+    const spot = panned(clamp(anchorPan * 0.6 + hand * 0.12, -0.65, 0.65), undefined, 0, LATCH);
+    // Facade thud
+    noiseShot(0.075, 1150 * (1 - 0.42 * far) * jitter(0.1), 250, 0.78 * lv, 1.3, LATCH, wet, 'bandpass', 0.0035, spot, false);
+    // Taut cord catch pluck
+    tone('sine', 225 * jitter(0.1), 88, 0.27 * lv, 0.003, 0.095, LATCH, wet, spot);
+    // Close-range sticky web tack / contact slap (rolls off smoothly past ~55 m)
     const tack = 1 - far / 0.7;
-    if (tack > 0) noiseShot(0.03, 1900 * jitter(0.05), 1000, 0.6 * tack, 2.5, LATCH, 0, 'bandpass', 0.002, spot);
+    if (tack > 0) {
+      noiseShot(0.026, 2150 * jitter(0.07), 920, 0.44 * tack * lv, 2.4, LATCH, 0.04, 'bandpass', 0.0018, spot, true);
+    }
+    // Distant low canyon bloom (far latches feel spacious & heavy instead of thin)
+    if (far > 0.15) {
+      tone('sine', 96 * jitter(0.06), 56, 0.18 * far, 0.006, 0.15, LATCH + 0.004, wet * 0.9, spot);
+    }
 
     if (heavyCatch > 0.25) {
       const k = Math.min(1, heavyCatch);
-      tone('sine', 115, 48, k * 0.35, 0.012, 0.18, LATCH);
+      bodyThud(118, 46, k * 0.38, 0.18, LATCH, 0.12, spot);
       strain(profile, k, LATCH);
     }
   }
 
-  // Fire pressed with nothing in reach: click and a falling puff of air, no latch.
-  function miss(profile = 'incendio') {
-    if (!ctx || ctx.state !== 'running') return;
+  // Fire pressed with nothing in reach: mechanical click + downward puff of air, no latch.
+  function miss(profile = 'incendio', opts = {}) {
+    if (!ready()) return;
     const pitch = (PITCH[profile] || 1) * jitter(0.07);
-    wristClick(pitch, 0.16, master);
-    noiseShot(0.1, 1600 * pitch, 650, 0.7, 1.2, 0.005, 0, 'bandpass', 0.005);
-    tone('triangle', 900 * pitch, 460, 0.1, 0.004, 0.08, 0.005);
+    const out = opts.side ? panned(opts.side * 0.4) : master;
+    wristClick(profile, pitch, 0.19, out, 0);
+    noiseShot(0.095, 1550 * pitch, 560, 0.56, 1.25, 0.006, 0, 'bandpass', 0.004, out, false);
+    tone('triangle', 820 * pitch, 410, 0.08, 0.004, 0.07, 0.006, 0, out, { type: 'lowpass', f: 1800 });
   }
 
-  // Zip arrival vault over a roof edge: boot scuff + body landing + cloth flick.
-  function vault() {
-    if (!ctx || ctx.state !== 'running') return;
-    noiseShot(0.07, 1500, 480, 0.26, 1.0, 0, 0.08);
-    tone('sine', 150, 68, 0.34, 0.006, 0.13, 0.012, 0.1);
-    noiseShot(0.12, 2400, 4600, 0.1, 2.0, 0.04);
+  // Zip arrival vault over a roof edge: boot scuff + athletic push-off + cloth flick.
+  function vault(profile = 'incendio') {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const p = jitter(0.07);
+    noiseShot(0.065, S.tap * 1.15 * p, 460, 0.28 * S.g, 1.1, 0, 0.08, 'bandpass', 0.003, master, false);
+    bodyThud(S.thud * 1.55 * p, S.thud * 0.72 * p, 0.3 * S.g, 0.12, 0.01, 0.09, master);
+    clothWhoosh(0.15, 780, 2400, 0.22, 0.032, master, 0.05);
   }
 
+  // Swing detach snap + organic character kinetic flourish on Perfect Release
   function release(profile = 'incendio', quality = 0, speed = 0, side = 0) {
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ready()) return;
     const t = ctx.currentTime;
-    // Crisp web-detach snap, with a small dip in the wind unless a shot just made one
     if (t - lastDuck > 0.3) duckWind(0.4, 0.05, 0.1);
-    const out = panned(side * 0.3);
-    const k = 0.7 + 0.3 * clamp01(speed / 40);
-    noiseShot(0.07, 2200 * jitter(0.08), 700, 0.85 * k, 1.6, 0, 0, 'bandpass', 0.003, out);
-    tone('triangle', 700 * jitter(0.06), 300, 0.18 * k, 0.004, 0.08, 0, 0, out);
+    const out = panned(side * 0.32);
+    const k = 0.72 + 0.28 * clamp01(speed / 40);
+    // Crisp taut-line detach snip
+    noiseShot(0.055, 2550 * jitter(0.08), 780, 0.52 * k, 1.7, 0, 0.04, 'bandpass', 0.002, out, true);
+    noiseShot(0.075, 1650 * jitter(0.08), 520, 0.5 * k, 1.4, 0.004, 0.05, 'bandpass', 0.003, out, false);
+    tone('triangle', 740 * jitter(0.06), 270, 0.16 * k, 0.003, 0.075, 0, 0, out, { type: 'lowpass', f: 2200 });
 
-    // Perfect Release triumph flourish
+    // Perfect Release kinetic boost flourish (organic air surge + character texture, no raw chimes)
     if (quality >= 0.72 && speed > 15) {
-      if (profile === 'miles') {
-        const ch = ctx.createOscillator(), cg = ctx.createGain();
-        ch.type = 'triangle';
-        ch.frequency.setValueAtTime(540, t);
-        ch.frequency.exponentialRampToValueAtTime(1620, t + 0.12);
-        cg.gain.setValueAtTime(0.0001, t);
-        cg.gain.exponentialRampToValueAtTime(0.13, t + 0.012);
-        cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
-        ch.connect(cg).connect(master);
-        ch.start(t); ch.stop(t + 0.17);
+      const wideL = panned(-0.35, -0.55, 0.24);
+      const wideR = panned(0.35, 0.55, 0.24);
+      // Shared aerodynamic boost whoosh
+      clothWhoosh(0.24, 520, 2400, 0.34, 0.01, wideL, 0.12);
+      clothWhoosh(0.24, 620, 2700, 0.32, 0.016, wideR, 0.12);
 
-        const z = ctx.createOscillator(), zg = ctx.createGain();
-        z.type = 'sawtooth';
-        z.frequency.setValueAtTime(1550, t);
-        z.frequency.exponentialRampToValueAtTime(340, t + 0.11);
-        zg.gain.setValueAtTime(0.0001, t);
-        zg.gain.exponentialRampToValueAtTime(0.075, t + 0.01);
-        zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-        z.connect(zg).connect(master);
-        z.start(t); z.stop(t + 0.13);
+      if (profile === 'miles') {
+        bodyThud(145, 58, 0.26, 0.14, 0.008, 0.1, master);
+        crackleBurst(4, 0.15, 0.26, 0.012, wideR, 0.1);
       } else if (profile === 'gwen') {
-        noiseShot(0.22, 1100, 3800, 0.24, 2.0);
-        for (const f of [880, 1320]) {
-          const ch = ctx.createOscillator(), cg = ctx.createGain();
-          ch.type = 'sine';
-          ch.frequency.setValueAtTime(f, t);
-          ch.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.18);
-          cg.gain.setValueAtTime(0.0001, t);
-          cg.gain.exponentialRampToValueAtTime(0.06, t + 0.015);
-          cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-          ch.connect(cg).connect(master);
-          ch.start(t); ch.stop(t + 0.22);
-        }
+        silkFlutter(0.26, 950, 3900, 0.32, 0.008, wideL, 0.14);
+        silkFlutter(0.24, 1250, 4200, 0.28, 0.025, wideR, 0.14);
       } else if (profile === 'noir') {
-        noiseShot(0.18, 900, 220, 0.34, 1.0);
-        const br = ctx.createOscillator(), bg = ctx.createGain();
-        br.type = 'sawtooth';
-        br.frequency.setValueAtTime(145, t);
-        br.frequency.exponentialRampToValueAtTime(96, t + 0.18);
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass'; lp.frequency.value = 520;
-        bg.gain.setValueAtTime(0.0001, t);
-        bg.gain.exponentialRampToValueAtTime(0.16, t + 0.014);
-        bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-        br.connect(lp).connect(bg).connect(master);
-        br.start(t); br.stop(t + 0.22);
+        leatherSnap(0.42, 0.006, master, 0.14);
+        tone('sawtooth', 132, 92, 0.16, 0.018, 0.24, 0.01, 0.12, master, { type: 'lowpass', f0: 420, f1: 260, q: 1.2 });
       } else if (profile === 'peter') {
-        noiseShot(0.2, 850, 3400, 0.28, 1.8);
-        for (const f of [587.33, 880]) {
-          const ch = ctx.createOscillator(), cg = ctx.createGain();
-          ch.type = 'triangle';
-          ch.frequency.setValueAtTime(f, t);
-          ch.frequency.exponentialRampToValueAtTime(f * 1.12, t + 0.17);
-          cg.gain.setValueAtTime(0.0001, t);
-          cg.gain.exponentialRampToValueAtTime(0.08, t + 0.014);
-          cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
-          ch.connect(cg).connect(master);
-          ch.start(t); ch.stop(t + 0.21);
+        // Clean slipstream burst + warm subtle heroic fifth tucked behind the wind
+        for (const [f, pan] of [[440, -0.25], [659.25, 0.25]]) {
+          tone('triangle', f * 0.96, f * 1.06, 0.055, 0.02, 0.2, 0.012, 0.1, panned(pan), { type: 'lowpass', f: 1400 });
         }
       } else {
-        noiseShot(0.22, 650, 2900, 0.28, 1.4);
-        for (const f of [523, 784]) {
-          const o5 = ctx.createOscillator(), g5 = ctx.createGain();
-          o5.type = 'triangle';
-          o5.frequency.setValueAtTime(f, t);
-          o5.frequency.exponentialRampToValueAtTime(f * 1.08, t + 0.18);
-          g5.gain.setValueAtTime(0.0001, t);
-          g5.gain.exponentialRampToValueAtTime(0.07, t + 0.016);
-          g5.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-          o5.connect(g5).connect(master);
-          o5.start(t); o5.stop(t + 0.22);
-        }
+        emberBurst(4, 0.18, 0.34, 0.01, master, 0.14);
+        bodyThud(140, 62, 0.22, 0.15, 0.008, 0.1, master);
       }
     }
   }
 
-  function thump(strength) {
-    if (!ctx) return;
-    const s = Math.min(1, Math.max(0.15, strength));
-    const t = ctx.currentTime;
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(110, t);
-    o.frequency.exponentialRampToValueAtTime(38, t + 0.22);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.9 * s, t + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
-    o.connect(g).connect(master);
-    sendWet(g, 0.14);
-    o.start(t); o.stop(t + 0.32);
-    noiseShot(0.14, 700, 120, 0.4 * s, 0.8, 0, 0.14);
-  }
+  // ------------------------------------------------------- Landings & Parkour
 
-  function attackWhoosh(profile = 'incendio', combo = 0) {
-    if (!ctx) return;
-    const pitch = profile === 'gwen' ? 1.38 : profile === 'noir' ? 0.68 : profile === 'miles' ? 1.08 : profile === 'peter' ? 1.18 : 0.95;
-    const step = 1 + combo * 0.14;
-    noiseShot(0.16, 480 * pitch * step, 1950 * pitch * step, 0.36, 1.8);
-    if (profile === 'miles') {
-      // Subtle Venom bio-electric crackle on swing
-      const t = ctx.currentTime;
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(1400 * step, t);
-      o.frequency.exponentialRampToValueAtTime(320, t + 0.08);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.06, t + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
-      o.connect(g).connect(master);
-      o.start(t); o.stop(t + 0.1);
+  // Character-grounded landings: style = 'soft' | 'normal' | 'roll' | 'hard'
+  function land(profile = 'incendio', impact = 10, style = 'normal') {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const p = jitter(0.08);
+    const v = S.g * jitter(0.1);
+
+    if (style === 'soft') {
+      const k = clamp01((impact - 1.5) / 6);
+      const lv = (0.35 + 0.55 * k) * v;
+      // Staggered two-foot settle (L then R, 22 ms apart)
+      for (let i = 0; i < 2; i++) {
+        const at = i * 0.022;
+        const out = panned(i === 0 ? -0.14 : 0.14, undefined, 0, at);
+        const m = i === 0 ? 1 : 0.72;
+        tone('sine', S.thud * 1.45 * p, S.thud * 0.58 * p, 0.19 * lv * m, 0.003, 0.075, at, 0.04, out);
+        noiseShot(0.036, S.tap * 1.35 * p, S.tap * 0.55 * p, 0.15 * S.hard * lv * m, 1.0, at, 0.05, 'bandpass', 0.002, out, true);
+      }
+      return;
     }
-  }
 
-  function attackHit(strength = 0.8, profile = 'incendio') {
-    if (!ctx) return;
-    const s = Math.min(1.2, Math.max(0.25, strength));
-    const t = ctx.currentTime;
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = profile === 'noir' ? 'triangle' : 'sine';
-    const baseF = profile === 'noir' ? 130 : profile === 'gwen' ? 210 : 165;
-    o.frequency.setValueAtTime(baseF, t);
-    o.frequency.exponentialRampToValueAtTime(42, t + 0.15);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.68 * s, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-    o.connect(g).connect(master);
-    o.start(t); o.stop(t + 0.22);
-
-    noiseShot(0.11, profile === 'gwen' ? 2400 : 1200, 220, 0.42 * s, 1.1);
-
-    if (profile === 'miles') {
-      const z = ctx.createOscillator(), zg = ctx.createGain();
-      z.type = 'square';
-      z.frequency.setValueAtTime(2200, t);
-      z.frequency.exponentialRampToValueAtTime(260, t + 0.11);
-      zg.gain.setValueAtTime(0.0001, t);
-      zg.gain.exponentialRampToValueAtTime(0.11 * s, t + 0.01);
-      zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-      z.connect(zg).connect(master);
-      z.start(t); z.stop(t + 0.13);
-    } else if (profile === 'gwen') {
-      const c = ctx.createOscillator(), cg = ctx.createGain();
-      c.type = 'sine';
-      c.frequency.setValueAtTime(1180, t);
-      c.frequency.exponentialRampToValueAtTime(1760, t + 0.09);
-      cg.gain.setValueAtTime(0.0001, t);
-      cg.gain.exponentialRampToValueAtTime(0.08 * s, t + 0.01);
-      cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
-      c.connect(cg).connect(master);
-      c.start(t); c.stop(t + 0.15);
-    } else if (profile === 'peter') {
-      // Crisp comic-book snap punch overtone
-      const p = ctx.createOscillator(), pg = ctx.createGain();
-      p.type = 'triangle';
-      p.frequency.setValueAtTime(540, t);
-      p.frequency.exponentialRampToValueAtTime(160, t + 0.085);
-      pg.gain.setValueAtTime(0.0001, t);
-      pg.gain.exponentialRampToValueAtTime(0.14 * s, t + 0.008);
-      pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
-      p.connect(pg).connect(master);
-      p.start(t); p.stop(t + 0.11);
+    if (style === 'roll') {
+      // Initial foot plant -> dynamic shoulder tuck cloth roll -> asphalt hand/boot scuff exit
+      const k = clamp01(impact / 28);
+      const lv = (0.65 + 0.35 * k) * v;
+      bodyThud(S.thud * 1.4 * p, S.thud * 0.48 * p, 0.44 * lv, 0.16, 0, 0.1, master);
+      noiseShot(0.05, S.tap * 1.4 * p, 420, 0.28 * S.hard * lv, 1.0, 0, 0.08, 'bandpass', 0.002, master, true);
+      // Shoulder/back rolling sweep across stereo
+      const rollOut = panned(-0.28, 0.28, 0.24, 0.035);
+      clothWhoosh(0.24, 520, 1450, 0.44 * lv, 0.035, rollOut, 0.08);
+      noiseShot(0.14, 1300 * p, 480, 0.22 * lv, 1.1, 0.075, 0.06, 'bandpass', 0.012, rollOut, false);
+      // Push-off palm & sneaker exit out of the roll
+      noiseShot(0.045, 1650 * p, 620, 0.2 * lv, 1.2, 0.185, 0.05, 'bandpass', 0.003, panned(0.2, 0.2, 0, 0.185), true);
+      tone('sine', S.thud * 1.6 * p, S.thud * 0.7 * p, 0.16 * lv, 0.004, 0.07, 0.19, 0.04, master);
+      return;
     }
+
+    if (style === 'hard') {
+      // Heavy 3-point superhero landing: ground shock + concrete grit spray + palm slap
+      const k = clamp01(impact / 36);
+      const lv = (0.72 + 0.35 * k) * Math.min(1.2, S.g);
+      bodyThud(104 * p, 33, 0.76 * lv, 0.32, 0, 0.22, master);
+      // Staggered dual-sole crunch + palm slap onto concrete
+      noiseShot(0.06, S.tap * 1.6 * p, 360, 0.38 * lv, 0.9, 0, 0.16, 'bandpass', 0.002, panned(-0.18), true);
+      noiseShot(0.075, 1800 * p, 420, 0.34 * lv, 1.1, 0.022, 0.14, 'bandpass', 0.0025, panned(0.22, 0.22, 0, 0.022), true);
+      // Debris / asphalt grit scatter
+      noiseShot(0.2, 920 * p, 160, 0.48 * lv, 0.85, 0.005, 0.2, 'bandpass', 0.005, master, false);
+      for (let i = 0; i < 3; i++) {
+        noiseShot(0.018, 2600 + Math.random() * 1400, 1200, 0.12 * lv, 3.5, 0.03 + i * 0.028, 0.06, 'bandpass', 0.0015, panned((Math.random() - 0.5) * 0.6), true);
+      }
+      return;
+    }
+
+    // 'normal': crisp two-foot athletic landing
+    const k = clamp01(impact / 22);
+    const lv = (0.5 + 0.5 * k) * v;
+    bodyThud(S.thud * 1.42 * p, S.thud * 0.52 * p, 0.42 * lv, 0.17, 0, 0.1, master);
+    noiseShot(0.045, S.tap * 1.45 * p, 440, 0.26 * S.hard * lv, 0.95, 0, 0.08, 'bandpass', 0.002, panned(-0.14), true);
+    noiseShot(0.055, S.tap * 1.2 * p, 380, 0.2 * S.hard * lv, 0.95, 0.016, 0.06, 'bandpass', 0.0025, panned(0.14, 0.14, 0, 0.016), true);
+    clothWhoosh(0.11, 750, 320, 0.16 * lv, 0.008, master, 0.04);
   }
 
-  function webPull(profile = 'incendio', phase = 'cast') {
-    if (!ctx) return;
-    const t = ctx.currentTime;
-    if (phase === 'cast') {
-      const hi = profile === 'gwen' ? 3800 : profile === 'noir' ? 1900 : 2800;
-      noiseShot(0.18, 600, hi, 0.45, 2.0);
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(520, t);
-      o.frequency.exponentialRampToValueAtTime(1750, t + 0.08);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.14, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-      o.connect(g).connect(master);
-      o.start(t); o.stop(t + 0.13);
+  // Wall contact: type = 'cling' (sticky grab/brace) | 'wallrun' (glancing stride onto facade)
+  function wallImpact(profile = 'incendio', strength = 0.4, type = 'cling') {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const s = clamp(strength, 0.12, 1.0);
+    const p = jitter(0.09);
+
+    if (type === 'wallrun') {
+      // Glancing sole plant onto vertical facade + forward suit whoosh
+      noiseShot(0.045, S.tap * 1.65 * p, 560, 0.28 * S.hard * (0.5 + 0.5 * s), 1.1, 0, 0.09, 'bandpass', 0.002, master, true);
+      tone('sine', S.thud * 1.85 * p, S.thud * 0.85 * p, 0.24 * (0.45 + 0.55 * s), 0.003, 0.09, 0, 0.07, master);
+      clothWhoosh(0.14, 650, 1850, 0.2 * (0.4 + 0.6 * s), 0.008, master, 0.06);
+      return;
+    }
+
+    // 'cling': subtle sticky palm/foot grip even at low speed; heavy brace slam at high speed
+    const palmL = panned(-0.22);
+    const palmR = panned(0.22, 0.22, 0, 0.018);
+    noiseShot(0.045, 1650 * p, 520, (0.14 + 0.24 * s), 1.0, 0, 0.08, 'bandpass', 0.002, palmL, true);
+    noiseShot(0.05, 1450 * p, 440, (0.12 + 0.22 * s), 1.0, 0.018, 0.08, 'bandpass', 0.0025, palmR, true);
+    if (s > 0.25) {
+      bodyThud(112 * p, 42, 0.62 * s, 0.24, 0, 0.16, master);
+      noiseShot(0.14, 820 * p, 170, 0.36 * s, 0.9, 0.004, 0.14, 'bandpass', 0.004, master, false);
     } else {
-      noiseShot(0.22, 1800, 340, 0.5, 1.3);
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'sawtooth';
-      o.frequency.setValueAtTime(profile === 'noir' ? 180 : 280, t);
-      o.frequency.exponentialRampToValueAtTime(profile === 'noir' ? 70 : 120, t + 0.18);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.22, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
-      o.connect(g).connect(master);
-      o.start(t); o.stop(t + 0.24);
+      tone('sine', S.thud * 1.9 * p, S.thud * 0.85 * p, 0.14, 0.003, 0.07, 0, 0.04, master);
     }
   }
 
+  // Ledge mantle / roof pull-up: hand plant + upward cloth pull + boot hop
+  function mantle(profile = 'incendio') {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const p = jitter(0.08);
+    noiseShot(0.04, 1550 * p, 480, 0.2 * S.g, 1.0, 0, 0.05, 'bandpass', 0.002, panned(-0.18), true);
+    noiseShot(0.04, 1380 * p, 420, 0.18 * S.g, 1.0, 0.025, 0.05, 'bandpass', 0.002, panned(0.18, 0.18, 0, 0.025), true);
+    clothWhoosh(0.18, 480, 1550, 0.26, 0.03, master, 0.05);
+    tone('sine', S.thud * 1.6 * p, S.thud * 0.72 * p, 0.16 * S.g, 0.004, 0.08, 0.11, 0.04, master);
+  }
+
+  // Backwards-compatible generic thump (now routes cleanly with guard & saturation)
+  function thump(strength, profile = 'incendio') {
+    if (!ready()) return;
+    const s = clamp(strength, 0.15, 1.0);
+    const S = SOLE[profile] || SOLE.incendio;
+    bodyThud(110 * jitter(0.07), 38, 0.72 * s, 0.26, 0, 0.14, master);
+    noiseShot(0.13, 720 * jitter(0.08), 140, 0.36 * s * S.g, 0.85, 0, 0.14, 'bandpass', 0.004, master, false);
+  }
+
+  // One foot coming down. effort 0..1 (walk to sprint), side -1 left / 1 right.
+  function footstep(profile = 'incendio', effort = 0.5, side = 0, onWall = false) {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const v = S.g * (0.45 + 0.55 * effort) * jitter(0.18);
+    const p = jitter(0.08) * (onWall ? 1.25 : 1);
+    const out = panned(side * 0.12);
+    tone('sine', S.thud * 1.5 * p, S.thud * 0.6 * p, 0.2 * v, 0.004, 0.085, 0, 0.05, out);
+    noiseShot(0.045, S.tap * 1.5 * p, S.tap * 0.6 * p, 0.2 * S.hard * v, 0.9, 0, 0.08, 'bandpass', 0.002, out, true);
+    noiseShot(0.09, 900 * p, 420 * p, 0.09 * v, 0.7, 0.012, 0, 'bandpass', 0, out, false); // sole rolling through
+  }
+
+  // A palm (or a lighter toe) taking hold of a facade.
+  function wallPat(profile = 'incendio', hand = true, side = 0) {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const v = (hand ? 1 : 0.6) * jitter(0.2), p = jitter(0.1);
+    const out = panned(side * 0.15);
+    noiseShot(0.048, (hand ? 1550 : 980) * p, 420 * p, 0.12 * v, 0.85, 0, 0.06, 'bandpass', 0.0025, out, true);
+    tone('sine', S.thud * 2 * p, S.thud * p, 0.07 * v, 0.004, 0.06, 0, 0, out);
+  }
+
+  // ------------------------------------------------------------------ Combat
+
+  // Fast-attack aerodynamic strike whoosh with combo escalation, stereo sweep & character motion
+  function attackWhoosh(profile = 'incendio', combo = 0, kind = 'melee') {
+    if (!ready()) return;
+    const baseP = PITCH[profile] || 1;
+    const p = baseP * jitter(0.06);
+    const step = 1 + combo * 0.13;
+    const isAir = kind === 'air';
+    const isHeavy = combo >= 2 || isAir;
+    const dir = combo % 2 === 0 ? 1 : -1;
+    const out = panned(-0.32 * dir, 0.36 * dir, isHeavy ? 0.19 : 0.14);
+
+    if (isAir) {
+      // Descending aerial dive-cut whoosh
+      noiseShot(0.24, 1850 * p, 420 * p, 0.56, 1.5, 0, 0.1, 'bandpass', 0.012, out, false);
+      noiseShot(0.18, 2900 * p, 950 * p, 0.24, 2.2, 0.015, 0.06, 'bandpass', 0.01, out, true);
+    } else {
+      const dur = 0.13 + combo * 0.032;
+      noiseShot(dur, 440 * p * step, Math.min(3600, 1950 * p * step), 0.48 + combo * 0.09, 1.7, 0, 0.07, 'bandpass', 0.011, out, false);
+      noiseShot(dur * 0.65, 1200 * p * step, Math.min(4100, 2900 * p * step), 0.22 + combo * 0.05, 2.4, 0.012, 0.05, 'bandpass', 0.006, out, true);
+    }
+
+    // Character kinetic signature on the swing
+    if (profile === 'miles') {
+      crackleBurst(isHeavy ? 4 : 2, isHeavy ? 0.11 : 0.07, isHeavy ? 0.24 : 0.16, 0.01, out, 0.06);
+    } else if (profile === 'gwen') {
+      silkFlutter(0.16 + combo * 0.03, 1200 * step, Math.min(4300, 3400 * step), 0.26, 0.008, out, 0.08);
+    } else if (profile === 'noir') {
+      noiseShot(0.16 + combo * 0.03, 280 * step, 960 * step, 0.44, 1.15, 0.006, 0.08, 'bandpass', 0.012, out, false);
+      if (isHeavy) bodyThud(125, 55, 0.22, 0.14, 0.01, 0.06, out);
+    } else if (profile === 'peter') {
+      noiseShot(0.08, 1700 * step, 3200, 0.18, 2.2, 0.012, 0.04, 'bandpass', 0.004, out, true);
+    } else {
+      emberBurst(isHeavy ? 3 : 2, 0.1, 0.26, 0.01, out, 0.06);
+    }
+  }
+
+  // Layered martial-arts hit impact: transient crack + meaty slap + saturated sub punch + character flair
+  function attackHit(strength = 0.8, profile = 'incendio', opts = {}) {
+    if (!ready()) return;
+    const s = clamp(strength, 0.25, 1.25);
+    const p = jitter(0.08);
+    const isWall = opts.surface === 'wall';
+    const wet = isWall ? 0.12 : 0.14 + 0.08 * clamp01(s - 0.5);
+    const out = panned((Math.random() - 0.5) * 0.18);
+
+    // 1. Instant impact crack (white noise, 1.5 ms attack)
+    noiseShot(0.034, (isWall ? 2900 : 2300) * p, 680, 0.48 * s, 1.5, 0, wet * 0.6, 'bandpass', 0.0015, out, true);
+    // 2. Meaty mid-body crunch / concrete slap
+    noiseShot(0.095, (profile === 'gwen' ? 1650 : 1050) * p, 220, 0.56 * s, 1.05, 0.002, wet, 'bandpass', 0.003, out, false);
+    // 3. Chest-thumping saturated sub punch
+    const baseF = profile === 'noir' ? 118 : profile === 'gwen' ? 185 : 150;
+    bodyThud(baseF * p, isWall ? 54 : 38, (isWall ? 0.42 : 0.68) * s, isWall ? 0.12 : 0.19, 0, wet, out);
+
+    // 4. Character signature impact accent (all cleanly filtered — no harsh Atari waves)
+    if (profile === 'miles') {
+      crackleBurst(4, 0.1, 0.34 * s, 0.004, out, wet);
+    } else if (profile === 'gwen') {
+      // Crisp whip-crack silk snap + high airy kinetic ring
+      noiseShot(0.04, 3400 * p, 1400, 0.34 * s, 2.8, 0.002, wet, 'bandpass', 0.0015, out, true);
+      tone('triangle', 1120 * p, 1580 * p, 0.075 * s, 0.005, 0.11, 0.004, wet * 0.7, out, { type: 'lowpass', f: 2400 });
+    } else if (profile === 'noir') {
+      // Heavy 1930s leather-knuckle haymaker weight
+      leatherSnap(0.55 * s, 0.002, out, wet);
+    } else if (profile === 'peter') {
+      // Snappy comic-book punch crack overtone
+      tone('triangle', 540 * p, 155, 0.18 * s, 0.003, 0.09, 0.002, wet * 0.5, out, { type: 'lowpass', f: 1600 });
+    } else {
+      emberBurst(3, 0.1, 0.38 * s, 0.004, out, wet);
+    }
+  }
+
+  // Combat Web Pull: 'cast' uses real twin-strand THWIP; 'pull' uses taut elastic cord yank (no raw buzz!)
+  function webPull(profile = 'incendio', phase = 'cast') {
+    if (!ready()) return;
+    const baseP = PITCH[profile] || 1;
+    const pitch = baseP * jitter(0.06);
+
+    if (phase === 'cast') {
+      const outL = panned(-0.28, -0.04, 0.12);
+      const outR = panned(0.28, 0.04, 0.12, 0.018);
+      wristClick(profile, pitch, 0.22, outL, 0);
+      wristClick(profile, pitch * 1.03, 0.18, outR, 0.018);
+      thwipWhip(profile, pitch, 0.9, outL, 0.005, { scale: 0.92, wet: 0.1 });
+      // Latch snap at the end of the cast
+      noiseShot(0.04, 1900 * pitch, 650, 0.34, 2.0, 0.075, 0.12, 'bandpass', 0.002, master, true);
+      tone('sine', 240 * jitter(0.08), 96, 0.22, 0.003, 0.08, 0.075, 0.1, master);
+    } else {
+      // Taut cord yank: rising rope-strain tension -> sharp whip-back snap + deep kinetic tug
+      strain(profile, 0.9, 0);
+      noiseShot(0.16, 480 * pitch, 1950 * pitch, 0.56, 1.8, 0, 0.12, 'bandpass', 0.008, master, false);
+      noiseShot(0.065, 2400 * pitch, 820, 0.44, 2.2, 0.025, 0.1, 'bandpass', 0.002, master, true);
+      bodyThud(profile === 'noir' ? 128 : 165, 52, 0.44, 0.18, 0.012, 0.14, master);
+      if (profile === 'miles') crackleBurst(3, 0.11, 0.24, 0.015, master, 0.08);
+      else if (profile === 'gwen') silkFlutter(0.18, 1300, 3600, 0.3, 0.01, master, 0.1);
+      else if (profile === 'noir') leatherSnap(0.45, 0.01, master, 0.12);
+    }
+  }
+
+  // Signature Special Attacks: wide stereo cinematic payoffs with canyon slapback
   function attackSpecial(profile = 'incendio') {
-    if (!ctx) return;
-    const t = ctx.currentTime;
-    const sub = ctx.createOscillator(), sg = ctx.createGain();
-    sub.type = 'sine';
-    sub.frequency.setValueAtTime(140, t);
-    sub.frequency.exponentialRampToValueAtTime(34, t + 0.42);
-    sg.gain.setValueAtTime(0.0001, t);
-    sg.gain.exponentialRampToValueAtTime(0.75, t + 0.02);
-    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
-    sub.connect(sg).connect(master);
-    sendWet(sg, 0.12);
-    sub.start(t); sub.stop(t + 0.5);
+    if (!ready()) return;
+    duckWind(0.75, 0.26, 0.15);
+    const p = jitter(0.05);
+    const left = panned(-0.48, -0.65, 0.38);
+    const right = panned(0.48, 0.65, 0.38);
+
+    // Universal sub-bass shockwave foundation
+    bodyThud(145 * p, 32, 0.78, 0.46, 0, 0.24, master);
 
     if (profile === 'miles') {
-      noiseShot(0.38, 2800, 420, 0.55, 1.5, 0, 0.14);
-      const z = ctx.createOscillator(), zg = ctx.createGain();
-      z.type = 'sawtooth';
-      z.frequency.setValueAtTime(980, t);
-      z.frequency.exponentialRampToValueAtTime(160, t + 0.35);
-      zg.gain.setValueAtTime(0.0001, t);
-      zg.gain.exponentialRampToValueAtTime(0.18, t + 0.015);
-      zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
-      z.connect(zg).connect(master);
-      z.start(t); z.stop(t + 0.38);
+      // Venom Blast: sharp charge snap -> wide stereo bio-electric detonation
+      noiseShot(0.36, 2600, 360, 0.64, 1.3, 0.01, 0.22, 'bandpass', 0.006, master, false);
+      crackleBurst(7, 0.28, 0.42, 0.005, left, 0.18);
+      crackleBurst(7, 0.28, 0.42, 0.018, right, 0.18);
+      tone('sawtooth', 620, 110, 0.2, 0.01, 0.34, 0.01, 0.18, master, {
+        type: 'bandpass', f0: 1800, f1: 360, q: 1.8,
+      });
     } else if (profile === 'gwen') {
-      noiseShot(0.42, 900, 4200, 0.48, 2.2, 0, 0.14);
-      for (const f of [660, 990, 1320]) {
-        const o = ctx.createOscillator(), g = ctx.createGain();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(f, t);
-        o.frequency.exponentialRampToValueAtTime(f * 1.35, t + 0.3);
-        g.gain.setValueAtTime(0.0001, t);
-        g.gain.exponentialRampToValueAtTime(0.06, t + 0.03);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
-        o.connect(g).connect(master);
-        o.start(t); o.stop(t + 0.38);
+      // Web-Cyclone: swirling stereo silk vortex crossing L <-> R + airy harmonic bloom
+      const swirlA = panned(-0.7, 0.7, 0.38);
+      const swirlB = panned(0.7, -0.7, 0.38, 0.04);
+      silkFlutter(0.42, 750, 4100, 0.48, 0, swirlA, 0.22);
+      silkFlutter(0.38, 1100, 4300, 0.44, 0.04, swirlB, 0.22);
+      noiseShot(0.32, 600, 2600, 0.36, 1.4, 0.02, 0.18, 'bandpass', 0.02, master, false);
+      for (const [f, pan] of [[523.25, -0.4], [783.99, 0.4]]) {
+        tone('triangle', f, f * 1.22, 0.075, 0.03, 0.34, 0.02, 0.18, panned(pan), { type: 'lowpass', f: 1800 });
       }
     } else if (profile === 'noir') {
-      noiseShot(0.32, 950, 140, 0.62, 0.85, 0, 0.14);
-      const brass = ctx.createOscillator(), bg = ctx.createGain();
-      brass.type = 'sawtooth';
-      brass.frequency.setValueAtTime(110, t);
-      brass.frequency.exponentialRampToValueAtTime(82, t + 0.35);
-      const f = ctx.createBiquadFilter();
-      f.type = 'lowpass'; f.frequency.value = 520;
-      bg.gain.setValueAtTime(0.0001, t);
-      bg.gain.exponentialRampToValueAtTime(0.24, t + 0.025);
-      bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
-      brass.connect(f).connect(bg).connect(master);
-      brass.start(t); brass.stop(t + 0.42);
-    } else if (profile === 'peter') {
-      // Rapid-fire Web Blossom thwip burst
-      for (let i = 0; i < 3; i++) {
-        const dt = i * 0.065;
-        const o = ctx.createOscillator(), g = ctx.createGain();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(620 + i * 160, t + dt);
-        o.frequency.exponentialRampToValueAtTime(1900 + i * 220, t + dt + 0.075);
-        g.gain.setValueAtTime(0.0001, t + dt);
-        g.gain.exponentialRampToValueAtTime(0.12, t + dt + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 0.12);
-        o.connect(g).connect(master);
-        o.start(t + dt); o.stop(t + dt + 0.13);
+      // Shadow Lariat: heavy leather lariat whip + dark 1930s film-noir low brass swell
+      leatherSnap(0.72, 0, left, 0.2);
+      leatherSnap(0.65, 0.055, right, 0.2);
+      noiseShot(0.36, 980, 140, 0.64, 0.9, 0.01, 0.24, 'bandpass', 0.01, master, false);
+      // Warm detuned lowpass brass pair (cinematic noir sting, not harsh buzz)
+      for (const [f0, f1, pan] of [[110, 82, -0.3], [110.8, 82.6, 0.3]]) {
+        tone('sawtooth', f0, f1, 0.16, 0.028, 0.44, 0.015, 0.2, panned(pan), {
+          type: 'lowpass', f0: 560, f1: 240, q: 1.4,
+        });
       }
-      noiseShot(0.38, 900, 3400, 0.5, 1.8, 0, 0.14);
+    } else if (profile === 'peter') {
+      // Web Blossom: rapid-fire 5-shot 360-degree stereo THWIP barrage!
+      const pans = [-0.55, 0.55, -0.38, 0.38, 0];
+      const baseP = PITCH.peter;
+      for (let i = 0; i < pans.length; i++) {
+        const dt = i * 0.058;
+        const out = panned(pans[i], pans[i] * 0.35, 0.09, dt);
+        const pp = baseP * (0.96 + i * 0.035) * jitter(0.04);
+        wristClick('peter', pp, 0.19, out, dt);
+        thwipWhip('peter', pp, 0.78, out, dt + 0.004, { scale: 0.85, short: true, wet: 0.14 });
+      }
+      clothWhoosh(0.36, 520, 2600, 0.38, 0.01, master, 0.18);
     } else {
-      noiseShot(0.4, 1600, 260, 0.58, 1.0, 0, 0.14);
+      // Incendio Solar Nova: blazing thermal roar + wide stereo ember explosion
+      noiseShot(0.42, 1650, 220, 0.68, 0.95, 0.006, 0.24, 'bandpass', 0.008, master, false);
+      emberBurst(7, 0.3, 0.48, 0.008, left, 0.18);
+      emberBurst(7, 0.3, 0.48, 0.02, right, 0.18);
     }
   }
 
-  // Character-unique procedural jump SFX: kind = 'ground' | 'chain' | 'air' | 'wall'
-  function jump(profile = 'incendio', kind = 'ground') {
-    if (!ctx) return;
-    const t = ctx.currentTime;
+  // ------------------------------------------------------------------- Jumps
+
+  // Tactile, character-distinct jump SFX:
+  // kind = 'ground' | 'chain' | 'wall' | 'air'
+  // opts = { chainLevel = 1, fromClimb = false }
+  function jump(profile = 'incendio', kind = 'ground', opts = {}) {
+    if (!ready()) return;
+    const { chainLevel = 1, fromClimb = false } = opts;
     const isAir = kind === 'air';
     const isWall = kind === 'wall';
     const isChain = kind === 'chain';
+    const S = SOLE[profile] || SOLE.incendio;
+    const baseP = PITCH[profile] || 1;
+    const p = jitter(0.065);
+    const chainBoost = isChain ? (chainLevel >= 2 ? 1.14 : 1.06) : 1.0;
+
+    // 1. Physical surface push-off for ground, chain, and wall kicks
+    if (!isAir) {
+      const pushWet = isWall ? 0.13 : isChain ? 0.09 : 0.06;
+      const surfacePitch = p * (isWall ? 1.24 : chainBoost);
+      // Crisp sole push-off transient (2-3 ms attack, grounded in character's footwear!)
+      noiseShot(0.042, S.tap * 1.45 * surfacePitch, S.tap * 0.52 * surfacePitch, 0.26 * S.hard * S.g * (isWall ? 1.2 : 1), 1.0, 0, pushWet, 'bandpass', 0.002, master, true);
+      bodyThud(S.thud * 1.55 * surfacePitch, S.thud * 0.68 * surfacePitch, 0.28 * S.g * (isWall ? 1.15 : 1), 0.1, 0, pushWet, master);
+      // Upward athletic cloth/air displacement
+      clothWhoosh(isChain ? 0.18 : 0.14, 420 * baseP, Math.min(3400, 1950 * baseP * chainBoost), isChain ? 0.34 : 0.25, 0.008, master, pushWet * 0.8);
+
+      // Extra lateral rebound snap when kicking off a high-speed wall-run
+      if (isWall && !fromClimb) {
+        noiseShot(0.08, 1200 * p, 2900 * p, 0.24, 1.6, 0.006, 0.12, 'bandpass', 0.004, master, true);
+      }
+
+      // Character flavor on ground / chain / wall leaps (subtle on ground, fuller on chain/wall)
+      const flair = isChain ? (chainLevel >= 2 ? 1.0 : 0.72) : isWall ? 0.8 : 0.42;
+      if (profile === 'miles') {
+        // Grippy sneaker squeak-pop on push-off + subtle Venom spark on chain/wall
+        noiseShot(0.032, 2300 * p, 3100 * p, 0.14 * flair, 4.5, 0.003, 0.04, 'bandpass', 0.002, master, true);
+        if (isChain || isWall) crackleBurst(chainLevel >= 2 ? 4 : 2, 0.09, 0.22 * flair, 0.01, master, 0.08);
+      } else if (profile === 'gwen') {
+        silkFlutter(isChain ? 0.22 : 0.15, 1100 * chainBoost, Math.min(4100, 3100 * chainBoost), 0.26 * flair, 0.008, master, 0.1);
+      } else if (profile === 'noir') {
+        // Coat-billow upward whip + heavy leather heel push
+        noiseShot(0.15, 360 * p, 1250 * p * chainBoost, 0.32 * flair, 1.1, 0.008, 0.1, 'bandpass', 0.008, master, false);
+        if (isWall || isChain) leatherSnap(0.32 * flair, 0.004, master, 0.1);
+      } else if (profile === 'peter') {
+        // Crisp acrobatic tuck snap; slight mechanical wrist flick on wall/chain
+        if (isWall || isChain) {
+          wristClick('peter', baseP * p * chainBoost, 0.14 * flair, master, 0.004);
+          noiseShot(0.08, 1200 * p, 3100 * p, 0.22 * flair, 2.0, 0.01, 0.08, 'bandpass', 0.004, master, true);
+        }
+      } else {
+        // Incendio: quick warm ember pop on spring
+        if (isChain || isWall) emberBurst(chainLevel >= 2 ? 4 : 2, 0.11, 0.28 * flair, 0.008, master, 0.08);
+      }
+      return;
+    }
+
+    // 2. Signature Air Jumps (Venom Leap / Swan Pirouette / Shadow Vault / Web-Zip Flip / Solar Boost)
+    // Lightly duck high-speed wind so mid-swing air jumps punch through cleanly
+    duckWind(0.45, 0.13, 0.1);
+
+    const outL = panned(-0.34, -0.1, 0.22);
+    const outR = panned(0.34, 0.1, 0.22);
 
     if (profile === 'miles') {
-      // Snappy Brooklyn parkour sneaker-pop + bio-electric Venom crackle on air/chain
-      noiseShot(isAir ? 0.24 : 0.14, 550, isAir ? 3200 : 1850, isAir ? 0.42 : 0.24, 1.6);
-      const pop = ctx.createOscillator(), pg = ctx.createGain();
-      pop.type = 'triangle';
-      pop.frequency.setValueAtTime(isWall ? 220 : 170, t);
-      pop.frequency.exponentialRampToValueAtTime(isAir ? 640 : 380, t + 0.085);
-      pg.gain.setValueAtTime(0.0001, t);
-      pg.gain.exponentialRampToValueAtTime(isAir ? 0.22 : 0.13, t + 0.012);
-      pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
-      pop.connect(pg).connect(master);
-      pop.start(t); pop.stop(t + 0.12);
-
-      if (isAir || isChain || isWall) {
-        const z = ctx.createOscillator(), zg = ctx.createGain();
-        z.type = 'sawtooth';
-        z.frequency.setValueAtTime(isAir ? 1680 : 1150, t);
-        z.frequency.exponentialRampToValueAtTime(280, t + (isAir ? 0.16 : 0.09));
-        zg.gain.setValueAtTime(0.0001, t);
-        zg.gain.exponentialRampToValueAtTime(isAir ? 0.11 : 0.055, t + 0.01);
-        zg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.17 : 0.1));
-        z.connect(zg).connect(master);
-        z.start(t); z.stop(t + 0.18);
-      }
+      // Venom Leap: punchy bio-electric coil pop + upward burst + snappy Venom crackle
+      bodyThud(162 * p, 56, 0.42, 0.16, 0, 0.14, master);
+      clothWhoosh(0.22, 520, 2900, 0.44, 0.006, master, 0.12);
+      crackleBurst(5, 0.14, 0.34, 0.006, outL, 0.12);
+      crackleBurst(4, 0.13, 0.3, 0.02, outR, 0.12);
     } else if (profile === 'gwen') {
-      // Airy silk ribbon sweep + shimmering ballerina harmonic chimes
-      noiseShot(isAir ? 0.3 : 0.16, 950, isAir ? 4200 : 2800, isAir ? 0.34 : 0.2, 2.2);
-      const notes = isAir ? [659.25, 987.77, 1318.5] : (isChain || isWall) ? [587.33, 880] : [523.25];
-      for (let i = 0; i < notes.length; i++) {
-        const f = notes[i];
-        const o = ctx.createOscillator(), g = ctx.createGain();
-        o.type = 'sine';
-        const t0 = t + i * 0.025;
-        o.frequency.setValueAtTime(f, t0);
-        o.frequency.exponentialRampToValueAtTime(f * (isAir ? 1.26 : 1.12), t0 + (isAir ? 0.22 : 0.12));
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(isAir ? 0.065 : 0.04, t0 + 0.018);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + (isAir ? 0.26 : 0.14));
-        o.connect(g).connect(master);
-        o.start(t0); o.stop(t0 + 0.28);
-      }
+      // Swan Pirouette: sweeping stereo silk ribbon pirouette + delicate airy shimmer
+      const spinA = panned(-0.55, 0.55, 0.28);
+      const spinB = panned(0.55, -0.55, 0.26, 0.03);
+      silkFlutter(0.28, 920 * p, 4100, 0.38, 0, spinA, 0.16);
+      silkFlutter(0.24, 1350 * p, 4300, 0.3, 0.03, spinB, 0.16);
+      bodyThud(175 * p, 88, 0.18, 0.11, 0, 0.08, master);
     } else if (profile === 'noir') {
-      // Heavy leather coat-snap + gritty pulp bass thrum
-      noiseShot(isAir ? 0.26 : 0.15, 780, 180, isAir ? 0.45 : 0.28, 0.9);
-      const sub = ctx.createOscillator(), sg = ctx.createGain();
-      sub.type = 'triangle';
-      sub.frequency.setValueAtTime(isAir ? 145 : 120, t);
-      sub.frequency.exponentialRampToValueAtTime(48, t + (isAir ? 0.22 : 0.13));
-      sg.gain.setValueAtTime(0.0001, t);
-      sg.gain.exponentialRampToValueAtTime(isAir ? 0.36 : 0.2, t + 0.012);
-      sg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.24 : 0.15));
-      sub.connect(sg).connect(master);
-      sub.start(t); sub.stop(t + 0.26);
-
-      if (isAir || isWall) {
-        // Gritty metallic grapple/boot snap
-        const br = ctx.createOscillator(), bg = ctx.createGain();
-        br.type = 'sawtooth';
-        br.frequency.setValueAtTime(160, t);
-        br.frequency.exponentialRampToValueAtTime(92, t + 0.18);
-        const lp = ctx.createBiquadFilter();
-        lp.type = 'lowpass'; lp.frequency.value = 540;
-        bg.gain.setValueAtTime(0.0001, t);
-        bg.gain.exponentialRampToValueAtTime(0.14, t + 0.015);
-        bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-        br.connect(lp).connect(bg).connect(master);
-        br.start(t); br.stop(t + 0.22);
-      }
+      // Shadow Vault: grapple-ratchet yank + dramatic upward trenchcoat whip + dark pulp thrum
+      wristClick('noir', PITCH.noir * p, 0.24, outL, 0);
+      bodyThud(138 * p, 46, 0.48, 0.22, 0.006, 0.16, master);
+      noiseShot(0.24, 340 * p, 1650 * p, 0.48, 1.15, 0.008, 0.14, 'bandpass', 0.008, master, false);
+      leatherSnap(0.46, 0.012, outR, 0.14);
+      tone('sawtooth', 142 * p, 84 * p, 0.11, 0.018, 0.22, 0.01, 0.12, master, {
+        type: 'lowpass', f0: 440, f1: 220, q: 1.1,
+      });
     } else if (profile === 'peter') {
-      // Crisp athletic leap + classic mechanical web-shooter "thwip" on air/wall jumps
-      noiseShot(isAir ? 0.24 : 0.14, 720, isAir ? 3600 : 2200, isAir ? 0.4 : 0.22, 1.9);
-      const th = ctx.createOscillator(), tg = ctx.createGain();
-      th.type = 'triangle';
-      th.frequency.setValueAtTime(isAir ? 460 : 210, t);
-      th.frequency.exponentialRampToValueAtTime(isAir ? 1680 : 480, t + (isAir ? 0.09 : 0.08));
-      tg.gain.setValueAtTime(0.0001, t);
-      tg.gain.exponentialRampToValueAtTime(isAir ? 0.18 : 0.12, t + 0.012);
-      tg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.14 : 0.11));
-      th.connect(tg).connect(master);
-      th.start(t); th.stop(t + 0.15);
+      // Web-Zip Flip: authentic twin-wrist mini-THWIP boost + agile tuck whoosh!
+      const pp = PITCH.peter * p;
+      wristClick('peter', pp, 0.22, outL, 0);
+      wristClick('peter', pp * 1.04, 0.18, outR, 0.016);
+      thwipWhip('peter', pp, 0.82, outL, 0.005, { scale: 0.85, short: true, wet: 0.12 });
+      thwipWhip('peter', pp * 1.05, 0.68, outR, 0.02, { scale: 0.72, short: true, wet: 0.1 });
+      bodyThud(155 * p, 68, 0.26, 0.12, 0.008, 0.1, master);
+      clothWhoosh(0.2, 620, 2600, 0.34, 0.015, master, 0.1);
     } else {
-      // Incendio: fiery ember ignition whoosh
-      noiseShot(isAir ? 0.26 : 0.15, 480, isAir ? 2600 : 1500, isAir ? 0.4 : 0.24, 1.3);
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(150, t);
-      o.frequency.exponentialRampToValueAtTime(isAir ? 420 : 280, t + 0.11);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(isAir ? 0.24 : 0.14, t + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
-      o.connect(g).connect(master);
-      o.start(t); o.stop(t + 0.16);
+      // Incendio Solar Boost: gauntlet thruster ignition whoomph + crackling embers
+      bodyThud(172 * p, 54, 0.44, 0.18, 0, 0.14, master);
+      emberBurst(5, 0.16, 0.44, 0.005, outL, 0.14);
+      emberBurst(4, 0.15, 0.38, 0.018, outR, 0.12);
     }
   }
 
-  // Per-frame wind / line mix. st: { speed, vel, grounded, swinging, zipping, tension,
-  // skim, steer, yawRate, profile } (speed m/s, tension/skim 0..1, steer -1..1, yawRate rad/s).
+  // ------------------------------------------------------- Per-Frame Continuous Mix
+
+  // Per-frame wind / line / slide mix.
+  // st: { speed, vel, grounded, swinging, zipping, tension, skim, steer, yawRate, profile, sliding, wallSkid }
   function update(dt, st) {
     if (!ctx || !body) return;
     const t = ctx.currentTime;
-    const { speed = 0, vel, grounded = true, swinging = false, zipping = false, tension = 0, skim: skimI = 0,
-      steer = 0, yawRate = 0, profile = 'incendio' } = st;
+    const {
+      speed = 0, vel, grounded = true, swinging = false, zipping = false, tension = 0, skim: skimI = 0,
+      steer = 0, yawRate = 0, profile = 'incendio', sliding: slideI = 0, wallSkid = 0,
+    } = st;
     const vy = vel ? vel.y : 0;
     const s = clamp01(speed / 50);
     windSpeed = speed;
@@ -736,7 +1022,7 @@ export function createAudio() {
     // rush, leaning into the outside ear on carves (turning right puts the wind on the left)
     const rushLv = gate * (Math.pow(s, 1.4) * (1 - 0.55 * apex) + (airborne ? 0.05 : 0));
     const center = (450 + 800 * s) * (1 - 0.25 * apex);
-    const carve = Math.max(-1, Math.min(1, steer * 0.6 - yawRate * 0.15));
+    const carve = clamp(steer * 0.6 - yawRate * 0.15, -1, 1);
     rush.g.gain.setTargetAtTime(rushLv * WIND.RUSH, t, 0.12);
     rush.fL.frequency.setTargetAtTime(center, t, 0.15);
     rush.fR.frequency.setTargetAtTime(center * 1.13, t, 0.15);
@@ -774,6 +1060,11 @@ export function createAudio() {
     reel.f1.frequency.setTargetAtTime(520 + 1500 * zk + speed * 10, t, 0.06);
     reel.f2.frequency.setTargetAtTime((520 + 1500 * zk + speed * 10) * 1.5, t, 0.06);
 
+    // concrete/facade slide friction
+    const skid = clamp01(Math.max(slideI, wallSkid));
+    slide.g.gain.setTargetAtTime(skid * WIND.SLIDE, t, skid > 0.05 ? 0.04 : 0.09);
+    slide.f.frequency.setTargetAtTime(700 + skid * 1100, t, 0.07);
+
     // fast swinging pushes the city bed down so the air reads clearly
     setDuck('swing', airborne ? clamp01((speed - 28) / 14) * WIND.DUCK_DB : 0);
   }
@@ -783,7 +1074,12 @@ export function createAudio() {
     miss,
     vault,
     release,
+    land,
+    wallImpact,
+    mantle,
     thump,
+    footstep,
+    wallPat,
     attackWhoosh,
     attackHit,
     webPull,

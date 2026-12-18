@@ -1,13 +1,14 @@
 // One air model for every airborne state: free flight, swinging, attacking.
 // Pure functions on {x, y, z} vectors, zero allocation (checked by scripts/check-air.mjs).
 
-export const GRAVITY = 26; // m/s^2
+export const GRAVITY = 24; // m/s^2
 
 // Quadratic drag coefficient (1/m) by posture. Terminal fall speed is sqrt(GRAVITY / k).
 export const DRAG = {
-  SLIM: 0.0008,   // swinging, or diving (Shift): 180 m/s, so a fall never tops out in this city
-  NEUTRAL: 0.004, // 81 m/s
-  SPREAD: 0.012,  // arms and legs out (Space held in a fall), attacks: 47 m/s
+  SLIM: 0.0008,   // diving (Shift): ~173 m/s, so a fall never tops out in this city
+  SWING: 0.0014,  // swinging: ~131 m/s, natural air resistance trims top swing speed
+  NEUTRAL: 0.004, // ~77 m/s
+  SPREAD: 0.012,  // arms and legs out (Space held in a fall), attacks: ~45 m/s
 };
 
 export const AIR = {

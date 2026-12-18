@@ -192,7 +192,7 @@ export function createJump({
     if (chain >= 1) {
       _burstPos.set(pos.x, pos.y + 0.12, pos.z);
       vfx.jumpBurst?.(_burstPos, charId, 'chain');
-      audio.jump?.(charId, 'chain');
+      audio.jump?.(charId, 'chain', { chainLevel: chain });
       onFovKick?.(profile.fovKickGround + chain * 1.1);
     } else {
       audio.jump?.(charId, 'ground');
@@ -244,7 +244,7 @@ export function createJump({
     }
 
     startTrick(profile.wallTrick, !fromClimb);
-    audio.jump?.(charId, 'wall');
+    audio.jump?.(charId, 'wall', { fromClimb });
     onFovKick?.(profile.fovKickGround + 2.0);
     onShake?.(0.05);
     return true;

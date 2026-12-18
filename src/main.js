@@ -16,6 +16,7 @@ import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
+import { createHitStop, hitStopFor } from './player/hitStop.js';
 import { setMuted as setAudioMuted, setDuck } from './audio/bus.js';
 
 const titleScreen = document.getElementById('title-screen');
@@ -54,6 +55,7 @@ const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'In
 
 const combatHud = createCombatHud();
 const reticle = createReticle();
+const hitStop = createHitStop();
 
 function revealHud() {
   if (menuBtn) menuBtn.classList.add('visible');
@@ -213,7 +215,7 @@ multiplayer = createMultiplayer({
   onStatusChange: renderMultiplayerStatus,
 });
 const playerTracker = createPlayerTracker({ camera, player, multiplayer });
-const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit() });
+const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit(), onHitStop: hitStop.add });
 
 // Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
 const _combatTargets = [];
@@ -259,6 +261,7 @@ player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged
     boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
   } else if (target.kind === 'player' && multiplayer.online) {
     reticle.hit();
+    hitStop.add(hitStopFor(attack));
     multiplayer.send({
       type: 'combat',
       targetId: target.id,
@@ -307,12 +310,13 @@ const _audioState = { pos: player.object.position, right: _audioRight, vel: play
 const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
   timer.update(); const dt = Math.min(timer.getDelta(), 0.05);
+  const gameDt = hitStop.step(dt);
   environment.update(dt);
   city.update(dt);
   pointMeme.update(dt);
   if (started) {
     updateLooks();
-    player.update(dt);
+    player.update(gameDt);
   }
   _audioRight.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
   _audioState.grounded = player.grounded;
@@ -320,7 +324,7 @@ renderer.setAnimationLoop(() => {
   cityAudio.update(dt, _audioState);
   multiplayer.update(dt);
   playerTracker.update(dt);
-  boss.update(dt, started);
+  boss.update(gameDt, started);
   const bossSt = boss.state;
   reticle.update(dt, {
     visible: started && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
@@ -328,7 +332,7 @@ renderer.setAnimationLoop(() => {
     lock: player.combat.hasLock || boss.aimLock,
   });
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
-  pipeline.render(dt);
+  pipeline.render(dt, { speedBlur: started ? player.speedBlur : 0 });
 });
 
 window.addEventListener('resize', () => {

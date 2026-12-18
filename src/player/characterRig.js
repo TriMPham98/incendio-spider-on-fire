@@ -4,6 +4,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { createHand } from './handPoses.js';
 import { createBodyContacts } from './bodyContacts.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
+import '../render/volumeSkinning.js';
 
 // ===========================================================================
 // Skinned characters driven by the procedural box rig in hero.js.

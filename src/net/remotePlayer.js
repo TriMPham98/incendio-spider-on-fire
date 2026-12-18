@@ -2,31 +2,19 @@ import * as THREE from 'three';
 import { buildHero, animate, lerpAngle, MOVE, ROLL_TIME } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
-import { getAttack, getCharacterStyle } from '../player/attackData.js';
+import { getAttack } from '../player/attackData.js';
 import { getJumpTrick } from '../player/jumpData.js';
+import {
+  WEB_SEGMENTS,
+  createWebStrand,
+  createWebSplatPool,
+  createWebMistPool,
+  createDetachedWebPool,
+} from '../player/webVisuals.js';
 import { WORLD } from '../world/config.js';
 import { getPlayerPalette } from './palettes.js';
 
-const S = 18; // rope segments
-const R = 4;  // rope radial sides
-
-function createRopeGeometry() {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array((S + 1) * R * 3), 3).setUsage(THREE.DynamicDrawUsage));
-  const idx = [];
-  for (let i = 0; i < S; i++) {
-    for (let k = 0; k < R; k++) {
-      const a = i * R + k;
-      const b = i * R + ((k + 1) % R);
-      const c = (i + 1) * R + k;
-      const d = (i + 1) * R + ((k + 1) % R);
-      idx.push(a, c, b, b, c, d);
-    }
-  }
-  g.setIndex(idx);
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e5);
-  return g;
-}
+const S = WEB_SEGMENTS; // rope segments
 
 function createNameTag(initialName, cssColor) {
   const canvas = document.createElement('canvas');
@@ -207,129 +195,38 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
 
   const attackVfx = createAttackVfx(scene);
 
-  // Remote tether visuals (core + glow + secondary zip strand + anchor + spark burst)
-  const coreGeo = createRopeGeometry();
-  const glowGeo = createRopeGeometry();
-  const core2Geo = createRopeGeometry();
-  const glow2Geo = createRopeGeometry();
-  const coreMat = new THREE.MeshBasicMaterial({
-    color: 0xffd080,
-    transparent: true,
-    opacity: 0.95,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  });
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: palette.ropeGlow,
-    transparent: true,
-    opacity: 0.4,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-    side: THREE.DoubleSide,
-  });
-  const core = new THREE.Mesh(coreGeo, coreMat);
-  const glow = new THREE.Mesh(glowGeo, glowMat);
-  const core2 = new THREE.Mesh(core2Geo, coreMat);
-  const glow2 = new THREE.Mesh(glow2Geo, glowMat);
-  core.frustumCulled = glow.frustumCulled = core2.frustumCulled = glow2.frustumCulled = false;
-  core.visible = glow.visible = core2.visible = glow2.visible = false;
-  scene.add(core, glow, core2, glow2);
-
-  const anchorGeo = new THREE.SphereGeometry(0.35, 10, 8);
-  const anchorMat = new THREE.MeshBasicMaterial({
-    color: palette.anchorGlow,
-    transparent: true,
-    opacity: 0.9,
-    toneMapped: false,
-  });
-  const anchorGlow = new THREE.Mesh(anchorGeo, anchorMat);
-  anchorGlow.visible = false;
-  scene.add(anchorGlow);
-
-  // Anchor spark burst
-  const N = 32;
-  const bp = new Float32Array(N * 3);
-  const bc = new Float32Array(N * 3);
-  const bv = new Float32Array(N * 3);
-  const bl = new Float32Array(N);
-  for (let i = 0; i < N; i++) bp[i * 3 + 1] = -1000;
-  const burstGeo = new THREE.BufferGeometry();
-  burstGeo.setAttribute('position', new THREE.BufferAttribute(bp, 3));
-  burstGeo.setAttribute('color', new THREE.BufferAttribute(bc, 3));
-  const burstMat = new THREE.PointsMaterial({
-    size: 0.28,
-    vertexColors: true,
-    transparent: true,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const burstPts = new THREE.Points(burstGeo, burstMat);
-  burstPts.frustumCulled = false;
-  scene.add(burstPts);
-  let burstCursor = 0;
-
-  function emitBurst(p) {
-    for (let k = 0; k < 18; k++) {
-      const i = burstCursor++ % N;
-      bp[i * 3] = p.x; bp[i * 3 + 1] = p.y; bp[i * 3 + 2] = p.z;
-      const x = Math.random() - 0.5;
-      const y = Math.random() - 0.3;
-      const z = Math.random() - 0.5;
-      const l = Math.hypot(x, y, z) || 1;
-      const sp = (2 + Math.random() * 5.5) / l;
-      bv[i * 3] = x * sp; bv[i * 3 + 1] = y * sp; bv[i * 3 + 2] = z * sp;
-      bl[i] = 0.45 + Math.random() * 0.35;
-    }
-  }
+  // Remote realistic spider-silk web visuals
+  const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
+  const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
+  const webSplats = createWebSplatPool(scene, 4);
+  const webMist = createWebMistPool(scene, 48);
+  const detachedWebs = createDetachedWebPool(scene, 2, S);
 
   const path = [];
-  for (let i = 0; i <= S; i++) path.push(new THREE.Vector3());
+  const path2 = [];
+  for (let i = 0; i <= S; i++) {
+    path.push(new THREE.Vector3());
+    path2.push(new THREE.Vector3());
+  }
   const _s = new THREE.Vector3();
   const _p = new THREE.Vector3();
+  const _d = new THREE.Vector3();
+  const _an = new THREE.Vector3(0, 1, 0);
+  let activeSplatId = -1;
+  let impactSpawned = false;
+  let muzzlePending = false;
+  let remoteFireTime = 0.08;
+  let lastPathLen = 10;
+  let shotSeed = 0;
 
-  function writeTube(geo, radius, flick) {
-    const arr = geo.attributes.position.array;
-    for (let i = 0; i <= S; i++) {
-      const p = path[i];
-      const a = path[i > 0 ? i - 1 : 0];
-      const b = path[i < S ? i + 1 : S];
-      let tx = b.x - a.x;
-      let ty = b.y - a.y;
-      let tz = b.z - a.z;
-      const tl = Math.hypot(tx, ty, tz) || 1;
-      tx /= tl; ty /= tl; tz /= tl;
-      let ux, uy, uz;
-      if (Math.abs(ty) < 0.95) { ux = -tz; uy = 0; uz = tx; }
-      else { ux = 0; uy = tz; uz = -ty; }
-      const ul = Math.hypot(ux, uy, uz) || 1;
-      ux /= ul; uy /= ul; uz /= ul;
-      const vx = ty * uz - tz * uy;
-      const vy = tz * ux - tx * uz;
-      const vz = tx * uy - ty * ux;
-      const taper = 0.6 + 0.4 * Math.sin(Math.PI * (i / S));
-      const rad = radius * flick * taper;
-      for (let k = 0; k < R; k++) {
-        const ang = (k / R) * Math.PI * 2 + Math.PI / 4;
-        const c = Math.cos(ang) * rad;
-        const s = Math.sin(ang) * rad;
-        const o = (i * R + k) * 3;
-        arr[o] = p.x + ux * c + vx * s;
-        arr[o + 1] = p.y + uy * c + vy * s;
-        arr[o + 2] = p.z + uz * c + vz * s;
-      }
-    }
-    geo.attributes.position.needsUpdate = true;
-  }
-
-  function updateStrand(handObj, cGeo, gGeo, thick, flick, phaseOffset) {
+  function updateStrand(handObj, strand, pts, phaseOffset, seedOffset) {
     handObj.getWorldPosition(_s);
     const l1 = _s.distanceTo(anchor);
     const l2 = wrapped ? anchor.distanceTo(finalAnchor) : 0;
     const total = (l1 + l2) * extend;
-    const sag = 0.25 * (1 - tension * 0.85) * extend;
-    const shootFade = swingAge < 0.26 ? 1 - swingAge / 0.26 : 0;
-    const tautAmp = 0.045 * (1 - tension * 0.82) + 0.008;
+    const sag = 0.22 * (1 - tension * 0.88) * extend;
+    const shootFade = swingAge < 0.24 ? 1 - swingAge / 0.24 : 0;
+    const tautAmp = 0.032 * (1 - tension * 0.90) + 0.002;
     for (let i = 0; i <= S; i++) {
       const t = i / S;
       const u = t * total;
@@ -341,14 +238,28 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       const env = Math.sin(Math.PI * t);
       _p.y -= sag * 4 * t * (1 - t);
       const w = env * tautAmp;
-      const sw = shootFade * shootFade * 0.18 * env;
-      _p.x += Math.sin(time * 31 + i * 1.7 + phaseOffset) * w + Math.sin(t * 15 - swingAge * 36 + phaseOffset) * sw;
-      _p.y += Math.sin(t * 12 - swingAge * 32 + phaseOffset) * sw * 0.45;
-      _p.z += Math.cos(time * 27 + i * 2.1 + phaseOffset) * w + Math.cos(t * 15 - swingAge * 36 + phaseOffset) * sw;
-      path[i].copy(_p);
+      const sw = shootFade * shootFade * 0.16 * env;
+      _p.x += Math.sin(time * 16 + t * 8.5 + phaseOffset) * w + Math.sin(t * 15 - swingAge * 44 + phaseOffset) * sw;
+      _p.y += Math.sin(t * 12 - swingAge * 38 + phaseOffset) * sw * 0.35;
+      _p.z += Math.cos(time * 14 + t * 7.2 + phaseOffset) * w + Math.cos(t * 15 - swingAge * 44 + phaseOffset) * sw;
+      pts[i].copy(_p);
     }
-    writeTube(cGeo, (0.035 + tension * 0.015) * thick, 1);
-    writeTube(gGeo, 0.1 * thick, flick * (0.8 + tension * 0.6));
+    _an.subVectors(_s, finalAnchor);
+    if (_an.lengthSq() > 1e-4) _an.normalize();
+    else _an.set(0, 1, 0);
+    strand.update({
+      pts,
+      length: Math.max(0.5, total),
+      extend,
+      tension,
+      sheenBoost: 0,
+      opacity: 0.95,
+      time,
+      charId: skin.wanted,
+      anchorNormal: _an,
+      seed: shotSeed + seedOffset,
+    });
+    return total;
   }
 
   // Interpolation / networked state
@@ -463,21 +374,34 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       skim = s.sk || 0;
       swingVariant = s.sv || 0;
       if (typeof s.ac === 'number' && s.ac !== lastAttachCount) {
+        if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
+        shotSeed = s.ac * 1.73 + 0.31;
+        const dEst = curPos.distanceTo(finalAnchor);
+        remoteFireTime = THREE.MathUtils.clamp(dEst / 220, 0.05, 0.28);
         if (lastAttachCount !== -1) {
           extend = 0;
           swingAge = 0;
-          emitBurst(finalAnchor);
+          impactSpawned = false;
+          muzzlePending = true;
         } else {
           extend = 1;
+          impactSpawned = true;
+          muzzlePending = false;
         }
         lastAttachCount = s.ac;
       }
     } else {
+      if (extend > 0.2 && lastPathLen > 0.5) {
+        detachedWebs.spawn(path, vel, { charId: skin.wanted, length: lastPathLen, dur: 0.48 });
+      }
+      if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
       extend = 0;
       twoHanded = false;
       pumping = false;
       skim = 0;
       swingAge = 0;
+      impactSpawned = false;
+      muzzlePending = false;
       if (typeof s.ac === 'number') lastAttachCount = s.ac;
     }
   }
@@ -628,65 +552,49 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       locatorRing.scale.set(rp, rp, 1);
     }
 
-    // Update burst particles (skip GPU upload when idle)
-    const brgb = palette.emberRgb;
-    let anyBurst = false;
-    for (let i = 0; i < N; i++) {
-      if (bl[i] <= 0) {
-        if (bc[i * 3] !== 0 || bc[i * 3 + 1] !== 0 || bc[i * 3 + 2] !== 0) {
-          bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0;
-          anyBurst = true;
-        }
-        continue;
-      }
-      anyBurst = true;
-      bl[i] -= dt;
-      bv[i * 3 + 1] -= 9 * dt;
-      bp[i * 3] += bv[i * 3] * dt;
-      bp[i * 3 + 1] += bv[i * 3 + 1] * dt;
-      bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
-      const f = Math.max(0, bl[i] / 0.7);
-      bc[i * 3] = f * brgb[0];
-      bc[i * 3 + 1] = f * f * brgb[1];
-      bc[i * 3 + 2] = f * brgb[2];
-    }
-    if (anyBurst) {
-      burstGeo.attributes.position.needsUpdate = true;
-      burstGeo.attributes.color.needsUpdate = true;
-    }
+    // Update realistic remote spider-silk web effects
+    webSplats.update(dt);
+    webMist.update(dt);
+    detachedWebs.update(dt);
 
-    // Update remote ember tether
     if (swinging) {
-      extend = Math.min(1, extend + dt / 0.08);
-      const flick = 0.85 + Math.sin(time * 40) * 0.15;
-      const webThick = getCharacterStyle(skin.wanted).webThick ?? 1.0;
-      const thick = 1 + (webThick - 1) * 0.5;
+      extend = Math.min(1, extend + dt / remoteFireTime);
       const primaryHand = rig.gauntlets[swingHand] || rig.gauntlets[1];
-      updateStrand(primaryHand, coreGeo, glowGeo, thick, flick, 0);
-      coreMat.color.setRGB(
-        Math.min(1, palette.ropeCore[0] + tension * 0.15),
-        Math.min(1, palette.ropeCore[1] + tension * 0.2),
-        Math.min(1, palette.ropeCore[2] + tension * 0.35),
-      );
-      core.visible = glow.visible = true;
+      if (muzzlePending) {
+        muzzlePending = false;
+        primaryHand.getWorldPosition(_s);
+        _d.subVectors(finalAnchor, _s);
+        webMist.emitMuzzle(_s, _d, vel, 10);
+      }
+      if (!impactSpawned && extend >= 1) {
+        impactSpawned = true;
+        _an.subVectors(curPos, finalAnchor);
+        if (_an.lengthSq() > 1e-4) _an.normalize();
+        else _an.set(0, 1, 0);
+        activeSplatId = webSplats.spawn(finalAnchor, _an, {
+          charId: skin.wanted,
+          scale: zipping ? 1.1 : 0.9,
+          life: 4.0,
+          pinned: true,
+        });
+        webMist.emitImpact(finalAnchor, _an, 12);
+      }
+      lastPathLen = updateStrand(primaryHand, strand1, path, 0, 0);
       if (zipping) {
         const offHand = rig.gauntlets[1 - swingHand] || rig.gauntlets[0];
-        updateStrand(offHand, core2Geo, glow2Geo, thick * 0.9, flick, 1.8);
-        core2.visible = glow2.visible = true;
+        updateStrand(offHand, strand2, path2, 1.8, 3.1);
       } else {
-        core2.visible = glow2.visible = false;
+        strand2.setVisible(false);
       }
-      anchorGlow.position.copy(finalAnchor);
-      anchorGlow.visible = extend >= 1;
-      anchorGlow.scale.setScalar(0.8 + Math.sin(time * 25) * 0.2);
     } else {
-      core.visible = glow.visible = core2.visible = glow2.visible = anchorGlow.visible = false;
+      strand1.setVisible(false);
+      strand2.setVisible(false);
     }
   }
 
   function dispose() {
     skin.dispose(); // the skinned model shares geometry/materials with the cached source
-    scene.remove(root, core, glow, core2, glow2, anchorGlow, burstPts);
+    scene.remove(root);
     root.traverse((obj) => {
       if (obj.isMesh) {
         obj.geometry?.dispose?.();
@@ -694,16 +602,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         else obj.material?.dispose?.();
       }
     });
-    coreGeo.dispose();
-    glowGeo.dispose();
-    core2Geo.dispose();
-    glow2Geo.dispose();
-    coreMat.dispose();
-    glowMat.dispose();
-    anchorGeo.dispose();
-    anchorMat.dispose();
-    burstGeo.dispose();
-    burstMat.dispose();
+    strand1.dispose();
+    strand2.dispose();
+    webSplats.dispose();
+    webMist.dispose();
+    detachedWebs.dispose();
     beaconGeo.dispose();
     beaconMat.dispose();
     ringGeo.dispose();

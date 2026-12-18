@@ -150,7 +150,7 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const TAU = Math.PI * 2;
 
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7 };
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -269,7 +269,7 @@ export function animate(rig, dt, s) {
 
   const move = s.attack ? MOVE.NONE : (s.move ?? MOVE.NONE);
   const mu = clamp(s.moveU ?? 0, 0, 1);
-  const wallRun = move === MOVE.RUN_LEFT || move === MOVE.RUN_RIGHT;
+  const wallRun = move === MOVE.RUN_LEFT || move === MOVE.RUN_RIGHT || move === MOVE.RUN_UP;
   const flip = move === MOVE.ROLL ? mu * TAU + 0.001 : (s.flip || 0);
 
   // landing absorb: knees and hips soak up a hard touchdown
@@ -938,7 +938,7 @@ export function animate(rig, dt, s) {
     if (s.climbing) {
       rollT = bodyRoll;
     } else if (wallRun) {
-      rollT = move === MOVE.RUN_LEFT ? 0.42 : -0.42; // feet to the wall, head out
+      rollT = move === MOVE.RUN_LEFT ? 0.42 : move === MOVE.RUN_RIGHT ? -0.42 : 0; // feet to the wall, head out (upright for vertical wall-run)
     } else if (s.swinging && s.anchor && g.parent) {
       // hang from the hands: tip sideways so the body lines up with the rope + carving bank
       const p = g.parent.position;
