@@ -65,7 +65,8 @@ function solveLimb(limb, target, hint) {
 
 /**
  * Call with the rig at the origin. `legs`/`arms`: [{ upper, lower, end }] for box sides 0, 1.
- * `volumes`: [{ bone, to, match(bone) }] parts of the trunk the hands must stay out of.
+ * `volumes`: [{ bone, to, below, match(bone) }] parts of the trunk the hands must stay out of,
+ * from `below` metres under `bone` up to `to`.
  */
 export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hipRoot }) {
   const g = rig.group;
@@ -98,15 +99,21 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       + leg.lower.getWorldPosition(v).distanceTo(leg.end.getWorldPosition(t));
     leg.lock = new THREE.Vector3();
     leg.planted = false;
+    leg.step = -1; // 0..1 through a settling step
+    leg.from = new THREE.Vector3();
+    leg.yaw = 0; // world heading of a standing foot
+    leg.fromYaw = 0;
+    leg.home = new THREE.Vector3();
   }
 
   // ---- trunk volumes: elliptical slices along a bone, measured from the mesh
   const vols = [];
-  for (const { bone, to, match } of volumes) {
+  for (const { bone, to, match, below = 0 } of volumes) {
     const a = bone.getWorldPosition(new THREE.Vector3()), b = to.getWorldPosition(new THREE.Vector3());
     const axis = b.sub(a);
-    const len = axis.length();
+    const len = axis.length() + below;
     axis.normalize();
+    a.addScaledVector(axis, -below);
     const xA = new THREE.Vector3(1, 0, 0).addScaledVector(axis, -axis.x).normalize();
     const zA = new THREE.Vector3().crossVectors(xA, axis).normalize();
     const bins = Array.from({ length: BINS }, () => ({ x: [], z: [] }));
@@ -126,7 +133,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const slices = bins.map((q) => { const x = span(q.x), z = span(q.z); return x && z ? { cx: x[0], rx: x[1], cz: z[0], rz: z[1] } : null; });
     const inv = bone.getWorldQuaternion(new THREE.Quaternion()).invert();
     for (const d of [axis, xA, zA]) d.applyQuaternion(inv);
-    vols.push({ bone, len, axis, xA, zA, slices, p: new THREE.Vector3(), a: new THREE.Vector3(), x: new THREE.Vector3(), z: new THREE.Vector3() });
+    vols.push({ bone, len, below, axis, xA, zA, slices, p: new THREE.Vector3(), a: new THREE.Vector3(), x: new THREE.Vector3(), z: new THREE.Vector3() });
   }
 
   // ---- arms
@@ -136,7 +143,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const reach = arm.lower.getWorldPosition(new THREE.Vector3()).distanceTo(arm.end.getWorldPosition(v));
     arm.palmLen = reach * 0.32; // wrist to the middle of the palm
     arm.tipLen = reach * 0.62;
-    arm.probes = hand.joints.filter((j) => j.finger >= 0).map((j) => j.bone);
+    arm.probes = hand.joints.map((j) => j.bone);
     arm.lock = new THREE.Vector3();
     arm.planted = false;
     arm.push = new THREE.Vector3();
@@ -169,6 +176,39 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     target.addScaledVector(t, w);
   }
 
+  // Standing: each foot stays exactly where it is planted. One that ended up out of place
+  // (a stop mid-stride, a turn on the spot) is picked up and stepped home, one at a time.
+  function standFoot(i, c, dt, S, low) {
+    const leg = legs[i], other = legs[1 - i];
+    const side = i === 0 ? -1 : 1;
+    const [width, stagger, toeR, toeL] = c.stance;
+    const homeYaw = Math.atan2(fwd.x, fwd.z) + side * (i === 0 ? toeR : toeL);
+    leg.home.copy(rootPos).addScaledVector(right, side * (width + 0.12 * c.crouch) * S).addScaledVector(fwd, (-side * (stagger + 0.12 * c.crouch) - 0.03) * S);
+    if (!leg.standing) {
+      leg.standing = true;
+      leg.step = -1;
+      // a foot still in the air comes straight down in place
+      if (leg.planted && low < 0.05 * S) { leg.yaw = Math.atan2(fwd.x, fwd.z); } else { leg.lock.copy(leg.home); leg.yaw = homeYaw; }
+      leg.planted = true;
+    }
+    const turn = Math.atan2(Math.sin(homeYaw - leg.yaw), Math.cos(homeYaw - leg.yaw));
+    const off = Math.hypot(leg.home.x - leg.lock.x, leg.home.z - leg.lock.z);
+    if (off > 0.7 * S) { leg.lock.copy(leg.home); leg.yaw = homeYaw; leg.step = -1; } // moved by something else
+    else if (leg.step < 0 && c.settle && c.stand > 0.6 && other.step < 0 && (off > 0.05 * S || Math.abs(turn) > 0.35)) {
+      leg.step = 0;
+      leg.from.copy(leg.lock);
+      leg.fromYaw = leg.yaw;
+    }
+    if (leg.step < 0) return 0;
+    leg.step = Math.min(1, leg.step + dt / 0.3);
+    const e = leg.step * leg.step * (3 - 2 * leg.step);
+    leg.lock.lerpVectors(leg.from, leg.home, e);
+    leg.yaw = leg.fromYaw + Math.atan2(Math.sin(homeYaw - leg.fromYaw), Math.cos(homeYaw - leg.fromYaw)) * e;
+    const up01 = Math.sin(Math.PI * leg.step);
+    if (leg.step >= 1) leg.step = -1;
+    return up01 * (0.03 + 0.12 * leg.from.distanceTo(leg.home)) * S;
+  }
+
   function feetOnGround(c, dt, S) {
     const floor = rootPos.y;
     let need = 0;
@@ -177,7 +217,16 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       let w = c.feet[i];
       // flatten the sole toward the ground, then find where the ankle has to be
       quat(leg.end, q);
-      if (w > 0) { q.slerp(_wq.multiplyQuaternions(yawQ, leg.flat), w * (c.flat[i] ?? 1)); setWorldQuat(leg.end, q); }
+      let lift = 0;
+      const standing = c.stance && c.stand > 0.05;
+      if (standing) lift = standFoot(i, c, dt, S, soleLow(leg) - floor);
+      else { leg.standing = false; leg.step = -1; }
+      if (w > 0) {
+        _wq.multiplyQuaternions(yawQ, leg.flat);
+        if (standing) _wq.slerp(_dq.setFromAxisAngle(up, leg.yaw).multiply(leg.flat), c.stand);
+        q.slerp(_wq, w * (c.flat[i] ?? 1));
+        setWorldQuat(leg.end, q);
+      }
       const low = soleLow(leg) - floor;
       const target = leg.target ??= new THREE.Vector3();
       pos(leg.end, target);
@@ -189,7 +238,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       if (w > 0) target.y -= low > 0 ? low * w : 0;
       const clear = c.clear[i] * S * (1 - w);
       if (low < clear) target.y += clear - low;
-      hold(leg, target, w > 0.05, w, 0.3 * S, up);
+      if (standing) {
+        target.x += (leg.lock.x - target.x) * c.stand;
+        target.z += (leg.lock.z - target.z) * c.stand;
+        target.y += lift;
+      } else hold(leg, target, w > 0.05, w, 0.3 * S, up);
       leg.w = w;
       if (w > 0.3) {
         const flat = Math.hypot(target.x - hip.x, target.z - hip.z);
@@ -202,7 +255,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     drop += (need - drop) * (1 - Math.exp(-dt * 25));
     if (drop > 1e-4) hipRoot.lower(drop / S);
     for (const leg of legs) {
-      hint.copy(fwd);
+      // knees over the toes, opening wide in a deep crouch
+      hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + 6 * c.crouch));
       solveLimb(leg, leg.target, hint);
       setWorldQuat(leg.end, leg.q);
     }
@@ -225,11 +279,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     }
   }
 
-  function refreshVolumes() {
+  function refreshVolumes(S) {
     for (const o of vols) {
       quat(o.bone, q);
       pos(o.bone, o.p);
       o.a.copy(o.axis).applyQuaternion(q);
+      o.p.addScaledVector(o.a, -o.below * S);
       o.x.copy(o.xA).applyQuaternion(q);
       o.z.copy(o.zA).applyQuaternion(q);
     }
@@ -290,15 +345,15 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
 
   function handOffBody(arm, S) {
     push.set(0, 0, 0);
-    for (let pass = 0; pass < 2; pass++) {
-      if (arm.probes.length) for (const b of arm.probes) pushOut(pos(b, v), 0.026, S);
+    for (let pass = 0; pass < 3; pass++) {
+      if (arm.probes.length) for (const b of arm.probes) pushOut(pos(b, v), 0.034, S);
       else {
         quat(arm.end, q);
         _B.copy(arm.hand.along).applyQuaternion(q);
         pushOut(pos(arm.end, v).addScaledVector(_B, arm.tipLen * S), 0.035, S);
         pushOut(pos(arm.end, v).addScaledVector(_B, arm.palmLen * S), 0.045, S);
       }
-      pushOut(pos(arm.end, v), 0.035, S);
+      pushOut(pos(arm.end, v), 0.045, S);
       pushOut(v.lerpVectors(pos(arm.lower, _B), pos(arm.end, _A), 0.55), 0.04, S);
     }
     const l = push.length();
@@ -330,7 +385,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
         drop = 0;
         if (c.mode === 'wall') { into.copy(fwd); feetOnWall(c, S); } else legs[0].planted = legs[1].planted = false;
       }
-      refreshVolumes();
+      refreshVolumes(S);
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
         if (h.kind && h.w > 0.01) handOnSurface(arms[i], i, h, S);

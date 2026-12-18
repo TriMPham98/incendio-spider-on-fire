@@ -118,17 +118,21 @@ export function buildHero(palette = null) {
     gauntlets: [armL.gauntlet, armR.gauntlet],
     glowMats: [ember, amber],
     contact: restContact(),
+    breath: 0, // about -1..1, deeper when winded
   };
 }
 
 // What the skinned body should touch this frame, read by bodyContacts.js. Index 0 is the
 // box rig's left (the model's right), 1 its right.
 //   mode: 'ground' | 'wall' | null; w: how far the wall pose has blended in
+//   stance: where the feet belong at rest (STANCES.feet), stand: 0..1 how much they do,
+//   settle: whether a misplaced foot may step there now;
+//   crouch: 0..1 soaking up a landing
 //   feet: 0..1 planted; flat: 0..1 sole levelled; footLift: 0..1 peeled off the wall; clear: metres a swinging foot must stay up
 //   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | null surface under the palm
 function restContact() {
   const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false });
-  return { mode: 'ground', w: 0, feet: [1, 1], flat: [1, 1], footLift: [0, 0], clear: [0, 0], hands: [hand(), hand()] };
+  return { mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, w: 0, feet: [1, 1], flat: [1, 1], footLift: [0, 0], clear: [0, 0], hands: [hand(), hand()] };
 }
 
 export function applyHeroPalette(rig, palette) {
@@ -222,6 +226,21 @@ function wrapAngle(a) {
 
 const strideAngle = (amp, sprint) => 0.45 + amp * 0.65 + sprint * 0.1; // leg swing either side of vertical
 
+// How each hero stands. feet: [half width, stagger, right toe-out, left toe-out] (m, rad);
+// arm: [swing, in(+)/out(-), twist, elbow]; hip: how far the weight settles onto one leg;
+// hold: seconds between weight shifts; soft: metres the knees give; breath: rate, depth.
+const STANCES = {
+  incendio: { feet: [0.13, 0.03, 0.12, 0.12], soft: 0.025, lean: 0.03, headX: 0, hip: 0.7, hold: 6, glance: 0.5, arm: [0.05, 0.08, 0, -0.28], breath: [1.7, 1] },
+  // loose and restless, on the balls of his feet
+  miles: { feet: [0.115, 0.06, 0.1, 0.22], soft: 0.04, lean: 0.05, headX: 0.02, hip: 0.9, hold: 4, glance: 0.7, bounce: 0.003, arm: [0.04, 0.02, 0.1, -0.38], breath: [1.9, 1] },
+  // a dancer's carriage: tall, narrow, turned out, hip cocked
+  gwen: { feet: [0.095, 0.07, 0.15, 0.4], soft: 0.012, lean: -0.03, headX: -0.02, hip: 1.15, hold: 6, glance: 0.55, arm: [0.1, -0.02, 0.1, -0.3], breath: [1.6, 0.8] },
+  // wide, heavy and still under the brim
+  noir: { feet: [0.17, 0.05, 0.2, 0.2], soft: 0.03, lean: 0.1, headX: 0.1, hip: 0.55, hold: 9, glance: 0.4, arm: [0, 0, 0.1, -0.35], breath: [1.2, 1.2] },
+  // slouched on one leg, seen it all
+  peter: { feet: [0.13, 0.05, 0.12, 0.3], soft: 0.025, lean: 0.07, headX: 0.04, hip: 1.1, hold: 5, glance: 0.6, arm: [0.06, 0.04, 0.1, -0.3], breath: [1.5, 1.1] },
+};
+
 /**
  * Procedural pose for the box rig (and, through characterRig.js, the skinned heroes).
  * s: { swinging, zipping, flip, tilt, hSpeed, vy, grounded, climbing, climbVel, sprint,
@@ -262,6 +281,13 @@ export function animate(rig, dt, s) {
   if (move === MOVE.ROLL) rig._land = 0; // the roll soaks it up
   if (move === MOVE.RECOVER) rig._land = Math.max(rig._land, 1 - mu * mu);
   const land = rig._land;
+
+  // breathing: quickens and deepens with exertion, then takes a few seconds to settle
+  const [breathRate, breathDepth] = (STANCES[s.charId] ?? STANCES.incendio).breath;
+  const effort = s.attack || s.climbing || s.swinging || sprint ? 1 : 0;
+  rig._exert = damp(rig._exert ?? 0, effort, dt, effort ? 0.25 : 0.16);
+  rig._breath = (rig._breath ?? 0) + dt * breathRate * (1 + 1.6 * rig._exert);
+  rig.breath = (Math.sin(rig._breath) + 0.25 * Math.sin(rig._breath * 2)) * breathDepth * (1 + 1.3 * rig._exert);
 
   let lLeg = 0, rLeg = 0, lKnee = 0, rKnee = 0, lArm = 0, rArm = 0, lFore = 0, rFore = 0;
   let lArmZ = 0, rArmZ = 0;
@@ -711,16 +737,34 @@ export function animate(rig, dt, s) {
     if (move === MOVE.RUN_LEFT) { rArm = -0.9 + 0.3 * rArm; rArmZ = 1.15; rFore = -0.35; rHand = -0.4; } // near hand on the wall
     if (move === MOVE.RUN_RIGHT) { lArm = -0.9 + 0.3 * lArm; lArmZ = -1.15; lFore = -0.35; lHand = -0.4; }
   } else {
-    const br = Math.sin(s.time * 2.2);
-    const shift = Math.sin(s.time * 0.55); // slow weight shift between the feet
-    lArm = 0.04 * br; rArm = 0.04 * br; lArmZ = -0.05 - 0.02 * br; rArmZ = -lArmZ; // hands hang clear of the thighs
-    lFore = -0.18; rFore = -0.15;
-    lHand = rHand = 0.2;
-    lKnee = 0.06 + 0.05 * pos(shift); rKnee = 0.06 + 0.05 * pos(-shift);
-    lLegZ = -0.04; rLegZ = 0.04;
-    hipsPX = -0.025 * shift; hipsZ = 0.03 * shift; torsoZ = -0.02 * shift;
-    headY = 0.18 * Math.sin(s.time * 0.31) * Math.sin(s.time * 0.17);
-    bob = br * 0.008 - 0.01;
+    // standing: weight rests on one hip and now and then rolls to the other; the eyes wander,
+    // the chest follows late. bodyContacts.js keeps the feet planted under all of it.
+    const st = STANCES[charId] ?? STANCES.incendio;
+    const id = rig._idle ??= { side: 1, shift: 1, hold: 3, look: 1, yaw: 0, pitch: 0, chest: 0 };
+    if ((id.hold -= dt) < 0) { id.side = -id.side; id.hold = st.hold * (0.7 + Math.random() * 0.8); }
+    if ((id.look -= dt) < 0) {
+      const away = Math.random() < 0.6; // otherwise come back to centre
+      id.yaw = away ? (Math.random() * 2 - 1) * st.glance : 0;
+      id.pitch = away ? (Math.random() - 0.6) * 0.2 : 0;
+      id.look = 1.2 + Math.random() * 3;
+    }
+    id.shift = damp(id.shift, id.side, dt, 2.4);
+    id.chest = damp(id.chest, id.yaw, dt, 1.6);
+    const sway = Math.sin(s.time * 0.83) * 0.6 + Math.sin(s.time * 1.37 + 1) * 0.4; // never quite still
+    const h = id.shift * st.hip;
+    hipsPX = 0.05 * h + 0.004 * sway; hipsPZ = 0.005 * Math.sin(s.time * 0.61);
+    hipsZ = 0.075 * h; torsoZ = -0.11 * h + 0.006 * sway;
+    hipsY = -0.07 * h; twist = 0.06 * h + id.chest * 0.22;
+    headY = id.yaw - id.chest * 0.22; headX = st.headX + id.pitch;
+    lean = st.lean;
+    bob = -st.soft + (st.bounce ?? 0) * Math.sin(s.time * 4.4);
+    // arms hang from a moving chest: they lag the sway, and never match left to right
+    const lag = Math.sin(s.time * 0.83 - 0.7) * 0.02;
+    lArm = st.arm[0] + lag - 0.05 * h; rArm = st.arm[0] + lag + 0.05 * h;
+    lArmZ = st.arm[1] + 0.02 * h; rArmZ = -st.arm[1] + 0.02 * h;
+    lArmY = st.arm[2]; rArmY = -st.arm[2];
+    lFore = st.arm[3] - 0.07 * h; rFore = st.arm[3] + 0.07 * h;
+    lHand = rHand = 0.1;
     w = 14; z = 0.9;
   }
 
@@ -840,7 +884,8 @@ export function animate(rig, dt, s) {
   torso.rotation.x = spring(rig, 'lean', lean, dt, posed ? Math.min(w, 24) : Math.min(w, 14), Math.max(z, 0.7));
   torso.rotation.y = spring(rig, 'twist', twist, dt, posed ? 24 : 8, 0.8);
   torso.rotation.z = spring(rig, 'torsoZ', torsoZ, dt, posed ? 22 : 12, 0.82);
-  torso.scale.y = 1 + Math.sin(s.time * 2.2) * 0.01;
+  torso.rotation.x -= rig.breath * 0.012; // the ribs open on the inhale
+  torso.scale.y = 1 + rig.breath * 0.01;
   // keep the gaze steadier than the body: counter part of the pitch and roll
   head.rotation.x = spring(rig, 'headX', headX, dt, 12, 0.85)
     + (-torso.rotation.x * 0.5 - (s.swinging ? s.tilt * 0.35 : 0)) * headTrack;
@@ -909,6 +954,10 @@ function updateContact(rig, dt, s, p) {
   // feet: both down at rest, alternating through the gait, free during attacks, tricks and slides
   const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
   rig._stand = onGround ? damp(rig._stand ?? 0, !p.moving && !free ? 1 : 0, dt, 18) : 0;
+  c.stance = (STANCES[p.charId] ?? STANCES.incendio).feet;
+  c.stand = rig._stand;
+  c.crouch = p.land;
+  c.settle = !p.moving && !free && p.land < 0.2;
   const cos = Math.cos(rig._phase);
   for (let i = 0; i < 2; i++) {
     const k = i === 0 ? cos : -cos; // 1 = mid-stance

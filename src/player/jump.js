@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getJumpProfile, getJumpTrick } from './jumpData.js';
+import { airKick } from './physics.js';
 
 // ===========================================================================
 // Fluid, character-unique jump controller:
@@ -103,7 +104,7 @@ export function createJump({
     clearTrick();
   }
 
-  function onSwingOrClimbReset() {
+  function onSwingOrClimbReset(preserveFlow = null) {
     airJumpsLeft = 1;
     hasLastWall = false;
     sameWallUsed = false;
@@ -111,7 +112,16 @@ export function createJump({
     floatTimer = 0;
     coyoteTimer = 0;
     bufferTimer = 0;
+    if (preserveFlow !== null) jumpedThisAir = preserveFlow;
     clearTrick();
+  }
+
+  function nearGround(pos, maxDist) {
+    if (pos.y <= maxDist) return true;
+    _probeOrigin.set(pos.x, pos.y + 0.1, pos.z);
+    _probeDir.set(0, -1, 0);
+    const hit = grid.raycast(_probeOrigin, _probeDir, maxDist + 0.1);
+    return Boolean(hit && hit.normal.y > 0.5);
   }
 
   function triggerSwingFlip() {
@@ -262,14 +272,13 @@ export function createJump({
     // Preserve fast swing momentum while granting a punchy character directional surge!
     const targetH = Math.min(MAX_AIR_REDIRECT_CAP, Math.max(curH * 0.96 + 2.4, profile.airFwd));
     if (hasInput && curH > 2) {
-      // Smoothly redirect existing momentum into the new input direction (feels ultra fluid!)
+      // Kick existing momentum toward the input direction, as far as one push can
       const blend = 0.72;
       let nx = (vel.x / curH) * (1 - blend) + _fwd.x * blend;
       let nz = (vel.z / curH) * (1 - blend) + _fwd.z * blend;
       const nl = Math.hypot(nx, nz) || 1;
       nx /= nl; nz /= nl;
-      vel.x = nx * targetH;
-      vel.z = nz * targetH;
+      airKick(vel, nx * targetH, nz * targetH);
     } else {
       vel.x = _fwd.x * targetH;
       vel.z = _fwd.z * targetH;
@@ -329,21 +338,26 @@ export function createJump({
       if (grounded || coyoteTimer > 0) {
         jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint);
       } else if (jumpPressed) {
-        // Check mid-air wall-kick first when close to a building wall
-        if (wallKickCd <= 0) {
-          const hit = findKickWall(pos, yaw);
-          if (hit) {
-            _wallN.copy(hit.normal);
-            const sameWall = hasLastWall && sameWallUsed && _wallN.dot(_lastWallN) > 0.82;
-            if (!sameWall) {
-              wallKicked = doWallKick(vel, _wallN, moveDir, hasInput, false);
-              jumped = wallKicked;
+        // Falling inches above a floor: keep Space buffered for the landing/chain jump
+        // instead of burning the double-jump right before touchdown.
+        const deferToLanding = vel.y < -1.5 && nearGround(pos, Math.min(1.6, Math.max(0.75, -vel.y * 0.10)));
+        if (!deferToLanding) {
+          // Check mid-air wall-kick first when close to a building wall
+          if (wallKickCd <= 0) {
+            const hit = findKickWall(pos, yaw);
+            if (hit) {
+              _wallN.copy(hit.normal);
+              const sameWall = hasLastWall && sameWallUsed && _wallN.dot(_lastWallN) > 0.82;
+              if (!sameWall) {
+                wallKicked = doWallKick(vel, _wallN, moveDir, hasInput, false);
+                jumped = wallKicked;
+              }
             }
           }
-        }
-        // Otherwise fire the character's signature double-jump!
-        if (!wallKicked && airJumpsLeft > 0) {
-          jumped = doAirJump(pos, vel, moveDir, hasInput, yaw);
+          // Otherwise fire the character's signature double-jump!
+          if (!wallKicked && airJumpsLeft > 0) {
+            jumped = doAirJump(pos, vel, moveDir, hasInput, yaw);
+          }
         }
       }
     }
@@ -377,11 +391,12 @@ export function createJump({
   /**
    * Tick timers cleanly even while swinging/climbing/attacking.
    */
-  function tickPassive(dt, { grounded, swinging, climbing, combatActive }) {
+  function tickPassive(dt, { grounded, swinging, climbing, wallRunning = false, mantling = false, combatActive }) {
     calloutTimer = Math.max(0, calloutTimer - dt);
     wallKickCd = Math.max(0, wallKickCd - dt);
-    if (swinging || climbing) {
-      onSwingOrClimbReset();
+    if (swinging || climbing || wallRunning || mantling) {
+      const flow = (swinging || wallRunning) ? true : mantling ? null : false;
+      onSwingOrClimbReset(flow);
       wasGrounded = false;
       return;
     }

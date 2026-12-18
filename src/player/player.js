@@ -8,6 +8,7 @@ import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
 import { createJump } from './jump.js';
+import { GRAVITY, airSteer, applyDrag, postureDrag, spreadAmount } from './physics.js';
 
 // ---------------------------------------------------------------------------
 // Incendio player: third-person controller, wall climbing, ember-tether swing.
@@ -23,7 +24,6 @@ const HEIGHT = 1.8;
 const WALK = 6;
 const SPRINT = 12;
 const JUMP_V = 9;
-const GRAVITY = 26;
 const STEP_UP = 0.55;
 const CLIMB_SPEED = 4.5;
 const EPS = 0.001;
@@ -51,7 +51,7 @@ const CAM_DIST = 4.5; // third-person, over the right shoulder
 const CAM_MIN_DIST = 0.9;
 const CAM_HEIGHT = 1.55; // orbit pivot above the feet
 const CAM_SHOULDER = 0.6; // pivot offset to the camera's right
-const CAM_PITCH_MIN = -0.35;
+const CAM_PITCH_MIN = -1.12;
 const CAM_PITCH_MAX = 1.35;
 const FLIP_TIME = 0.7;
 const LINES = 36;
@@ -113,6 +113,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let time = 0;
   let impact = 0;
   let tilt = 0;
+  let diving = false, spread = 0; // free-fall posture: Shift dives, holding Space opens up
   let flipT = -1;
   let lastFlipAngle = 0;
   let lastSprint = false;
@@ -553,19 +554,46 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     mantleExit.set(exitX, 0, exitZ);
   }
 
+  // Find a solid floor surface at (x, z) at or just below `topY` (handles thin roof parapets).
+  // Returns floor Y, or -Infinity if no valid surface exists within `maxDrop`.
+  function findLandingFloor(x, topY, z, maxDrop = 2.0) {
+    _probe.set(x, topY + 0.25, z);
+    _dir.set(0, -1, 0);
+    const hit = grid.raycast(_probe, _dir, maxDrop + 0.25);
+    if (!hit || hit.normal.y < 0.5) return -Infinity;
+    const fy = hit.point.y;
+    if (fy > topY + 0.05) return -Infinity;
+    if (topY > 3 && fy <= 0.25) return -Infinity;
+    return fy;
+  }
+
   // Mantle the lip of the wall just touched, carrying speed over it. False if there is no room.
   function mantleLip(inward, dur) {
     if (!wallBox) return false;
     const top = wallBox.max.y;
     const keepX = vel.x - wallN.x * (vel.x * wallN.x + vel.z * wallN.z);
     const keepZ = vel.z - wallN.z * (vel.x * wallN.x + vel.z * wallN.z);
-    const ex = pos.x - wallN.x * (RADIUS + 0.45) + keepX * dur;
-    const ez = pos.z - wallN.z * (RADIUS + 0.45) + keepZ * dur;
-    if (blockedAt(ex, top, ez)) return false; // narrow ledge (sign top) or rooftop clutter
     const carry = THREE.MathUtils.clamp(inward * 0.6, 3, 14);
-    startMantle(pos.x + keepX * dur * 0.5, top + 0.5, pos.z + keepZ * dur * 0.5, ex, top, ez,
-      keepX - wallN.x * carry, keepZ - wallN.z * carry, dur, inward > 6 ? 0 : 1);
-    return true;
+    for (let k = 0; k < 2; k++) {
+      // k = 0 lands just inside flat roofs; k = 1 steps clear of thin 0.4 m parapet walls onto the deck
+      const stepIn = RADIUS + (k === 0 ? 0.45 : 0.95);
+      const ex = pos.x - wallN.x * stepIn + keepX * dur;
+      const ez = pos.z - wallN.z * stepIn + keepZ * dur;
+      const fy = findLandingFloor(ex, top, ez, 2.0);
+      if (fy === -Infinity || blockedAt(ex, fy, ez)) continue;
+      const apexIn = k === 0 ? 0 : 0.55;
+      const apexY = Math.min(top + 2.5, Math.max(top + 0.5, 2 * (top + 0.18) - 0.5 * (pos.y + fy)));
+      startMantle(
+        pos.x - wallN.x * apexIn + keepX * dur * 0.5,
+        apexY,
+        pos.z - wallN.z * apexIn + keepZ * dur * 0.5,
+        ex, fy, ez,
+        keepX - wallN.x * carry, keepZ - wallN.z * carry,
+        dur, inward > 6 ? 0 : 1,
+      );
+      return true;
+    }
+    return false;
   }
 
   // Zip arrival: sling over the edge of box b at `edge`, keeping part of the zip speed.
@@ -574,19 +602,48 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const cx = (b.min.x + b.max.x) * 0.5 - edge.x, cz = (b.min.z + b.max.z) * 0.5 - edge.z;
     let dx = vel.x, dz = vel.z;
     let l = Math.hypot(dx, dz);
-    if (l < 2 || dx * cx + dz * cz <= 0) { dx = cx; dz = cz; l = Math.hypot(dx, dz) || 1; }
-    dx /= l; dz /= l;
+    if (l < 2) {
+      dx = edge.x - pos.x; dz = edge.z - pos.z;
+      l = Math.hypot(dx, dz);
+    }
     const r = RADIUS + 0.05;
-    for (let reach = 1.4; reach > 0.4; reach -= 0.45) {
-      const ex = Math.min(b.max.x - r, Math.max(b.min.x + r, edge.x + dx * reach));
-      const ez = Math.min(b.max.z - r, Math.max(b.min.z + r, edge.z + dz * reach));
-      if (blockedAt(ex, b.max.y, ez)) continue;
-      const carry = THREE.MathUtils.clamp(speed * 0.4, 7, 20);
-      // the curve leaves at 2 * |apex - start| / dur: match that to the zip speed
-      const lift = Math.hypot(edge.x - pos.x, b.max.y + 0.6 - pos.y, edge.z - pos.z);
-      const dur = THREE.MathUtils.clamp(2 * lift / Math.max(speed, 1), 0.15, 0.3);
-      startMantle(edge.x, b.max.y + 0.6, edge.z, ex, b.max.y, ez, dx * carry, dz * carry, dur, 0);
-      return true;
+    const wideX = b.max.x - b.min.x >= r * 2;
+    const wideZ = b.max.z - b.min.z >= r * 2;
+    if (l < 0.2 || (wideX && wideZ && dx * cx + dz * cz <= 0)) {
+      dx = cx; dz = cz; l = Math.hypot(dx, dz) || 1;
+    }
+    dx /= l; dz /= l;
+
+    const tryDir = (dirX, dirZ) => {
+      for (let reach = 1.65; reach >= 0.7; reach -= 0.45) {
+        let ex = edge.x + dirX * reach;
+        let ez = edge.z + dirZ * reach;
+        if (wideX && wideZ) {
+          ex = Math.min(b.max.x - r, Math.max(b.min.x + r, ex));
+          ez = Math.min(b.max.z - r, Math.max(b.min.z + r, ez));
+        }
+        const fy = findLandingFloor(ex, b.max.y, ez, 2.0);
+        if (fy === -Infinity || blockedAt(ex, fy, ez)) continue;
+        const carry = THREE.MathUtils.clamp(speed * 0.4, 7, 20);
+        const apexY = Math.min(b.max.y + 2.5, Math.max(b.max.y + 0.6, 2 * (b.max.y + 0.18) - 0.5 * (pos.y + fy)));
+        // the curve leaves at 2 * |apex - start| / dur: match that to the zip speed
+        const lift = Math.hypot(edge.x - pos.x, apexY - pos.y, edge.z - pos.z);
+        const dur = THREE.MathUtils.clamp(2 * lift / Math.max(speed, 1), 0.15, 0.32);
+        startMantle(edge.x, apexY, edge.z, ex, fy, ez, dirX * carry, dirZ * carry, dur, 0);
+        return true;
+      }
+      return false;
+    };
+
+    if (tryDir(dx, dz)) return true;
+    // Thin parapet rim approached steeply or at a glancing angle: probe perpendicular into the roof deck
+    if (!wideX) {
+      const s = edge.x >= pos.x ? 1 : -1;
+      if (tryDir(s, 0) || tryDir(-s, 0)) return true;
+    }
+    if (!wideZ) {
+      const s = edge.z >= pos.z ? 1 : -1;
+      if (tryDir(0, s) || tryDir(0, -s)) return true;
     }
     return false;
   }
@@ -832,6 +889,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     impact = 0;
     contactSpeed = 0;
     const wasGrounded = grounded;
+    diving = false;
+    spread = 0;
     recoverT = Math.max(0, recoverT - dt);
 
     _fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
@@ -859,10 +918,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing);
     if (!abilityActive && !handedOver) {
       if (mantleT >= 0) {
-        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
         updateMantle(dt);
       } else if (wallRun) {
-        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, wallRunning: true, combatActive: false });
         updateWallRun(dt, jump, hasInput);
       } else if (climbing) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
@@ -885,21 +944,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           updateGroundVelocity(dt, hasInput, sprint);
         } else {
           sliding = false;
-          // fluid air control tuned per character while preserving momentum (e.g. after a swing)
-          const pre = Math.hypot(vel.x, vel.z);
-          if (hasInput) {
-            vel.x += _move.x * jr.airControl * dt;
-            vel.z += _move.z * jr.airControl * dt;
-          } else {
-            const dr = Math.exp(-0.25 * dt);
-            vel.x *= dr; vel.z *= dr;
-          }
-          const lim = Math.max(speed, pre);
-          const now = Math.hypot(vel.x, vel.z);
-          if (now > lim) { vel.x *= lim / now; vel.z *= lim / now; }
+          if (hasInput) airSteer(vel, _move, jr.airControl, speed, dt);
+          spread = spreadAmount(vel.y, !!keys.Space);
+          diving = sprint && spread === 0;
+          applyDrag(vel, postureDrag(sprint, spread), dt);
         }
         vel.y -= GRAVITY * jr.gravityScale * dt;
-        if (vel.y < -70) vel.y = -70;
 
         moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
 
@@ -915,7 +965,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         }
       }
     } else {
-      jumpCtrl.tickPassive(dt, { grounded, swinging: swing.active, climbing, combatActive: combat.active });
+      jumpCtrl.tickPassive(dt, {
+        grounded,
+        swinging: swing.active,
+        climbing,
+        wallRunning: wallRun,
+        mantling: mantleT >= 0,
+        combatActive: combat.active,
+      });
     }
 
     if (grounded && !wasGrounded && impact > 0 && !abilityActive) onLanding();
@@ -994,7 +1051,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       tiltTarget = -0.35;
     } else if (!grounded && !climbing && !combat.active && mantleT < 0) {
       // free flight: dive into a fall, lean back on the rise, more so the faster we travel
-      tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10);
+      // Shift tips into a head-first dive, opening up (Space) brings the chest back up
+      tiltTarget = THREE.MathUtils.clamp(-vel.y * 0.018, -0.2, 0.55) * Math.min(1, hSpeed / 10) * (1 - spread);
+      if (diving && vel.y < -8) tiltTarget = Math.max(tiltTarget, THREE.MathUtils.clamp((-vel.y - 8) * 0.06, 0, 1.2));
     }
     tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * 10));
 
@@ -1197,6 +1256,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
+    // The street plane (y = 0) has no collider box, so shorten camDist along _dir when
+    // pitching up near ground level instead of flattening the upward look angle.
+    if (_dir.y < -1e-4) want = Math.min(want, (camPivot.y - 0.4) / -_dir.y);
     want = Math.max(CAM_MIN_DIST, want);
     if (want < camDist) camDist = want;
     else camDist += (want - camDist) * (1 - Math.exp(-dt * 3));

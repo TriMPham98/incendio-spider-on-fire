@@ -454,7 +454,7 @@ function attach(rig, model, cfg) {
       rest,
       get: (q) => {
         _a.set(0, -1, 0).applyQuaternion(arm.pivot.quaternion); // where the upper arm points
-        const lift = Math.max(0, _a.y + 0.45) * 0.32;
+        const lift = Math.max(0, _a.y + 0.45) * 0.32 + rig.breath * 0.022;
         relQuat(rig.torso, g, q);
         return q.multiply(_q2.setFromEuler(_e.set(0, -out * _a.z * 0.22, out * lift)));
       },
@@ -515,7 +515,7 @@ function attach(rig, model, cfg) {
     rig, meshes: skinnedMeshes, legs, arms, hands,
     volumes: [
       ...legs.map((l) => ({ bone: l.upper, to: l.lower, match: thighOf(l) })),
-      { bone: hipBone, to: chest, match: (b) => trunk(b) && !lead.has(b) },
+      { bone: hipBone, to: chest, below: 0.16, match: (b) => trunk(b) && !lead.has(b) },
       { bone: chest, to: headBone, match: trunk },
     ],
     hipRoot: {

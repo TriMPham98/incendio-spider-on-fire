@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getCharacterStyle } from './attackData.js';
+import { GRAVITY, DRAG, applyDrag } from './physics.js';
 
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
@@ -23,8 +24,10 @@ export const SWING = {
   ROPE_SHORTEN: 0.99,     // rest length = distance * this at attach (near 1: no yank)
   MIN_ROPE: 8,
   TENSION_TIME: 0.15,     // s for tension to build after attach
-  K: 70,                  // spring stiffness (1/s^2) when taut
-  C: 7,                   // damping on outward velocity (1/s) when taut
+  K: 110,                 // spring stiffness (1/s^2) when taut
+  C: 16,                  // damping on stretch velocity (1/s) when taut: near critical, so no bungee
+  CATCH_KEEP: 0.85,       // share of the energy the damper removes that is turned into speed along the arc
+  TENSION_FULL: 105,      // m/s^2 of rope pull that reads as full tension (pose, camera, audio)
   MAX_STRETCH: 5,         // m, beyond this the rope is clamped
   REEL: 0,                // m/s passive rest-length shortening
   REEL_W: 9,              // extra m/s while holding W
@@ -35,9 +38,8 @@ export const SWING = {
   STEER: 14,              // m/s^2 sideways (A/D)
   LOOK_STEER: 0.9,        // rad/s the horizontal heading turns toward the camera's look direction
   LOOK_STEER_MAX: 1.9,    // rad: looking further back than this does not steer (no U-turns)
-  GRAVITY: 24,
-  DRAG: 0.0004,           // quadratic air drag
-  SPEED_CAP: 60,          // m/s
+  SPEED_CAP: 60,          // m/s; a faster dive eases down to this instead of being cut
+  CAP_EASE: 6,            // 1/s
   GROUND_ASSIST: 18,      // m/s^2 upward nudge when swinging close to the street
   GROUND_ASSIST_H: 6,
   ARC_CLEAR: 5,           // m the bottom of the arc should keep above the street
@@ -51,9 +53,9 @@ export const SWING = {
   ZIP_ARRIVE: 3.5,
   // launch / release
   HOP_V: 7.5,
-  RELEASE_UP: 5,
-  RELEASE_FWD: 5,
-  SLING: 0.18,            // extra speed multiplier at full tension, 40 m/s and perfect timing
+  RELEASE_UP: 1.7,
+  RELEASE_FWD: 1.7,
+  SLING: 0.06,            // extra speed multiplier at full tension, 40 m/s and perfect timing
   PERFECT: 0.75,          // release timing quality counted as a perfect release
   FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
   BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
@@ -357,7 +359,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (vel.y > -6) vel.y += P.RELEASE_UP * (0.5 + 0.5 * sf) * qb;
       vel.multiplyScalar(1 + P.SLING * sf * lastTension * q);
       const s = vel.length();
-      if (s > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / s);
+      const cap = Math.max(P.SPEED_CAP, speed); // the boost stops at the cap, carried speed is kept
+      if (s > cap) vel.multiplyScalar(cap / s);
       lastReleaseSpeed = vel.length();
       if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
     }
@@ -424,7 +427,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       vel.z -= (vel.z - nn.z * vr) * k;
       tv = ramp;
     } else {
-      vel.y -= P.GRAVITY * h;
+      vel.y -= GRAVITY * h;
       // reel: rest length shortens
       let reel = P.REEL + (wDown ? P.REEL_W : 0);
       // keep the bottom of the arc off the street
@@ -435,9 +438,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (d > L) {
         const stretch = Math.min(d - L, P.MAX_STRETCH);
         const vr = vel.dot(nn);
-        const a = (P.K * stretch + P.C * Math.max(0, vr)) * ramp;
-        vel.addScaledVector(nn, -a * h);
-        tv = Math.min(1, stretch / 1.5) * ramp;
+        const spring = P.K * stretch;
+        // damp relative to the reel, so reeling in is not resisted; a rope can never push
+        const damper = Math.max(-spring, P.C * (vr + reel));
+        vel.addScaledVector(nn, -(spring + damper) * ramp * h);
+        // the catch redirects momentum along the arc instead of deleting it
+        const vrd = vr - damper * ramp * h;
+        const lost = vr * vr - vrd * vrd;
+        if (lost > 0) {
+          const vn = vel.dot(nn);
+          _p.copy(vel).addScaledVector(nn, -vn); // tangent to the arc
+          const vt = _p.length();
+          if (vt > 1) vel.addScaledVector(_p, Math.sqrt(1 + (P.CATCH_KEEP * lost) / (vt * vt)) - 1);
+        }
+        tv = Math.min(1, spring / P.TENSION_FULL) * ramp;
       }
       // active pull along the rope, only when close to taut, fading near the anchor
       if (d > L - 2) {
@@ -468,7 +482,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           dA = Math.atan2(Math.sin(dA), Math.cos(dA));
           if (Math.abs(dA) < P.LOOK_STEER_MAX) {
             const lim = P.LOOK_STEER * ramp * h;
-            const r = dA > lim ? lim : dA < -lim ? -lim : dA;
+            let r = dA > lim ? lim : dA < -lim ? -lim : dA;
+            // A/D wins over the camera: never turn back against the held direction (right is -angle)
+            if (r * lat > 0) r = 0;
             const c = Math.cos(r), sn = Math.sin(r);
             const vx = vel.x;
             vel.x = vx * c + vel.z * sn;
@@ -480,9 +496,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (pos.y < P.GROUND_ASSIST_H && vel.y < 0) vel.y += P.GROUND_ASSIST * (1 - pos.y / P.GROUND_ASSIST_H) * h;
     }
     // drag + cap
+    applyDrag(vel, DRAG.SLIM, h);
     const sp = vel.length();
-    if (sp > 0) vel.multiplyScalar(Math.max(0, 1 - P.DRAG * sp * h));
-    if (sp > P.SPEED_CAP) vel.multiplyScalar(P.SPEED_CAP / sp);
+    if (sp > P.SPEED_CAP) vel.multiplyScalar((P.SPEED_CAP + (sp - P.SPEED_CAP) * Math.exp(-P.CAP_EASE * h)) / sp);
     tension += (tv - tension) * Math.min(1, h * 20);
 
     return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity

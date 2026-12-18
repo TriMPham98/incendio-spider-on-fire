@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getAttack, getCharacterStyle, getKit } from './attackData.js';
+import { GRAVITY, DRAG, applyDrag } from './physics.js';
 
 // ===========================================================================
 // Spider-Verse 3D Combat Controller:
@@ -11,7 +12,6 @@ import { getAttack, getCharacterStyle, getKit } from './attackData.js';
 // audio.js (procedural SFX), boss.js (Kingpin fight), and multiplayer.js (LAN sync).
 // ===========================================================================
 
-const GRAVITY = 26;
 const COMBO_RESET_TIME = 0.85;
 const BUFFER_TIME = 0.24;
 const PULL_COOLDOWN = 0.65;
@@ -505,10 +505,12 @@ export function createCombat({
     }
 
     // Combat body physics: smooth momentum damping + gravity + collide-and-slide
-    const drag = ctx.grounded ? Math.exp(-dt * 8.5) : Math.exp(-dt * 1.8);
-    ctx.vel.x *= drag;
-    ctx.vel.z *= drag;
-    ctx.vel.y = Math.max(-70, ctx.vel.y - GRAVITY * dt);
+    if (ctx.grounded) {
+      const grip = Math.exp(-dt * 8.5);
+      ctx.vel.x *= grip;
+      ctx.vel.z *= grip;
+    } else applyDrag(ctx.vel, DRAG.SPREAD, dt);
+    ctx.vel.y -= GRAVITY * dt;
     ctx.moveBody(ctx.vel.x * dt, ctx.vel.y * dt, ctx.vel.z * dt);
 
     // Aerial strike landing shockwave!

@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "check:swing": "node scripts/check-swing.mjs",
+    "check:air": "node scripts/check-air.mjs",
     "server": "node server/index.js",
     "play:lan": "vite build && node server/index.js"
   },
