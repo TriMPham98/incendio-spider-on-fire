@@ -7,12 +7,326 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
     canvas { display: block; }
-    #hud {
-      position: fixed; left: 12px; bottom: 12px; color: #fff;
-      font: 12px/1.4 system-ui, sans-serif; opacity: 0; pointer-events: none;
-      transition: opacity 0.5s ease 0.2s;
+
+    /* Compact in-game Menu / Controls trigger pill (replaces old bottom text line) */
+    #menu-btn {
+      position: fixed; left: 14px; bottom: 14px; z-index: 45;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 7px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(10, 9, 12, 0.7);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: rgba(255, 255, 255, 0.86);
+      font: 600 11px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      letter-spacing: 0.12em; text-transform: uppercase;
+      cursor: pointer;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.45s ease 0.2s, border-color 0.2s ease, background 0.2s ease, transform 0.16s ease;
     }
-    #hud.visible { opacity: .75; }
+    #menu-btn.visible { opacity: 0.88; pointer-events: auto; }
+    #menu-btn:hover, #menu-btn:focus-visible, #menu-btn.is-active {
+      opacity: 1; outline: none;
+      border-color: rgba(255, 122, 36, 0.7);
+      background: rgba(24, 12, 14, 0.86);
+      transform: translateY(-1px);
+    }
+    #menu-btn .menu-btn-icon {
+      display: inline-flex; flex-direction: column; gap: 2.5px;
+    }
+    #menu-btn .menu-btn-icon span {
+      display: block; width: 11px; height: 1.5px; border-radius: 1px;
+      background: currentColor;
+    }
+    #menu-btn .menu-btn-key {
+      padding: 2px 5px; border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 10px; letter-spacing: 0.08em;
+      color: rgba(255, 214, 175, 0.92);
+    }
+
+    /* Full-screen Menu & Controls Overlay */
+    #game-menu {
+      position: fixed; inset: 0; z-index: 120;
+      display: flex; align-items: center; justify-content: center;
+      padding: clamp(14px, 3vh, 28px);
+      box-sizing: border-box;
+      background: radial-gradient(ellipse 80% 70% at 50% 45%, rgba(18, 6, 9, 0.72) 0%, rgba(4, 3, 6, 0.86) 100%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      opacity: 0;
+      transition: opacity 0.22s ease;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #fff;
+      user-select: none; -webkit-user-select: none;
+    }
+    #game-menu.open { opacity: 1; }
+    #game-menu[hidden] { display: none; }
+
+    .menu-panel {
+      position: relative;
+      width: min(94vw, 780px);
+      max-height: min(90vh, 760px);
+      overflow-y: auto;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: linear-gradient(180deg, rgba(16, 11, 14, 0.94) 0%, rgba(9, 8, 12, 0.96) 100%);
+      box-shadow:
+        0 24px 64px rgba(0, 0, 0, 0.72),
+        0 0 40px rgba(212, 59, 79, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      padding: clamp(18px, 2.8vw, 26px);
+      box-sizing: border-box;
+      transform: translateY(10px) scale(0.98);
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #game-menu.open .menu-panel { transform: translateY(0) scale(1); }
+    .menu-panel::before {
+      content: "";
+      position: absolute; top: 0; left: 10%; right: 10%; height: 2px;
+      background: linear-gradient(90deg, transparent, #d43b4f 28%, #ff7a24 50%, #d43b4f 72%, transparent);
+      opacity: 0.9;
+    }
+
+    .menu-header {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .menu-eyebrow {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase;
+      color: #ff863b;
+      margin-bottom: 4px;
+    }
+    #menu-heading {
+      margin: 0;
+      font-size: clamp(18px, 2.4vw, 22px);
+      font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
+      color: #fff;
+    }
+    #menu-subtitle {
+      margin: 4px 0 0;
+      font-size: 12px; color: rgba(255, 255, 255, 0.56);
+    }
+    .menu-close {
+      flex: none;
+      width: 34px; height: 34px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.04);
+      color: rgba(255, 255, 255, 0.78);
+      font: 400 20px/1 system-ui, sans-serif;
+      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+    }
+    .menu-close:hover, .menu-close:focus-visible {
+      outline: none;
+      border-color: rgba(255, 122, 36, 0.75);
+      background: rgba(212, 59, 79, 0.2);
+      color: #fff;
+    }
+
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    @media (max-width: 660px) {
+      .controls-grid { grid-template-columns: 1fr; }
+    }
+    .controls-card {
+      padding: 14px 15px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.03);
+    }
+    .controls-card-title {
+      margin: 0 0 10px;
+      font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+      color: rgba(255, 206, 168, 0.88);
+    }
+    .controls-list {
+      list-style: none; margin: 0; padding: 0;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .controls-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-size: 12.5px; line-height: 1.35;
+      color: rgba(255, 255, 255, 0.86);
+    }
+    .controls-keys {
+      display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+      flex: none;
+    }
+    .controls-desc {
+      text-align: right;
+      color: rgba(255, 255, 255, 0.74);
+    }
+    .controls-sep {
+      font-size: 10px; color: rgba(255, 255, 255, 0.38); padding: 0 1px;
+    }
+    .keycap {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 22px; height: 22px;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      border-bottom-width: 2px;
+      border-bottom-color: rgba(255, 130, 56, 0.42);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 100%);
+      color: #fff;
+      font: 600 11px/1 system-ui, -apple-system, sans-serif;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+      box-sizing: border-box;
+    }
+
+    .controls-tips {
+      margin-top: 12px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 122, 36, 0.24);
+      background: linear-gradient(90deg, rgba(212, 59, 79, 0.12) 0%, rgba(255, 110, 30, 0.08) 100%);
+      display: flex; flex-wrap: wrap; gap: 8px 18px;
+      font-size: 12px; color: rgba(255, 232, 214, 0.88);
+    }
+    .controls-tip {
+      display: inline-flex; align-items: center; gap: 7px;
+    }
+    .controls-tip::before {
+      content: "";
+      width: 6px; height: 6px; border-radius: 50%; flex: none;
+      background: #ff7a24;
+      box-shadow: 0 0 8px rgba(255, 122, 36, 0.9);
+    }
+
+    .menu-game-section {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .menu-game-section[hidden] { display: none; }
+    .menu-settings-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px;
+    }
+    .menu-setting {
+      display: inline-flex; align-items: center; gap: 10px;
+      font-size: 12px; color: rgba(255, 255, 255, 0.8);
+    }
+    .menu-setting-label {
+      font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.64);
+    }
+    #menu-sens-input {
+      width: 124px;
+      accent-color: #ff6a1a;
+      cursor: pointer;
+    }
+    #menu-sens-value {
+      min-width: 38px;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px; color: rgba(255, 226, 200, 0.9);
+    }
+    .menu-toggle-btn {
+      padding: 5px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(59, 232, 122, 0.14);
+      color: #c8ffd9;
+      font: 600 11px/1.2 system-ui, sans-serif;
+      letter-spacing: 0.1em; text-transform: uppercase;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+    }
+    .menu-toggle-btn.is-muted {
+      background: rgba(255, 71, 87, 0.16);
+      border-color: rgba(255, 71, 87, 0.45);
+      color: #ffb4bc;
+    }
+    .menu-toggle-btn:hover, .menu-toggle-btn:focus-visible {
+      outline: none;
+      border-color: rgba(255, 122, 36, 0.8);
+    }
+
+    .menu-suit-row {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    #menu-char-select {
+      display: flex; flex-wrap: wrap; gap: 8px;
+    }
+    #menu-char-select .char-card {
+      min-width: 96px;
+      padding: 6px 12px 5px;
+    }
+    #menu-char-select .char-name { font-size: 11.5px; letter-spacing: 0.16em; }
+    #menu-char-select .char-status { font-size: 9.5px; }
+    #menu-char-note {
+      font-size: 11px; color: rgba(255, 210, 190, 0.8);
+      letter-spacing: 0.06em;
+    }
+    #menu-char-note[hidden] { display: none; }
+
+    .menu-actions {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px;
+    }
+    .menu-actions[hidden] { display: none; }
+    .menu-action-btn {
+      padding: 10px 22px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+      font: 600 12px/1 system-ui, sans-serif;
+      letter-spacing: 0.18em; text-transform: uppercase;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease;
+    }
+    .menu-action-btn:hover, .menu-action-btn:focus-visible {
+      outline: none;
+      border-color: rgba(255, 130, 60, 0.75);
+      background: rgba(255, 255, 255, 0.11);
+      transform: translateY(-1px);
+    }
+    .menu-action-btn.primary {
+      border-color: rgba(235, 72, 84, 0.82);
+      background: linear-gradient(180deg, rgba(212, 59, 79, 0.36) 0%, rgba(255, 96, 24, 0.24) 100%);
+      box-shadow: 0 0 20px rgba(212, 59, 79, 0.28);
+    }
+    .menu-action-btn.primary:hover, .menu-action-btn.primary:focus-visible {
+      border-color: #ff7a24;
+      background: linear-gradient(180deg, rgba(226, 66, 86, 0.5) 0%, rgba(255, 108, 30, 0.36) 100%);
+      box-shadow: 0 0 26px rgba(255, 102, 30, 0.45);
+    }
+
+    .title-actions {
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+      gap: 10px;
+    }
+    .title-controls-btn {
+      padding: 11px 22px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(12, 8, 10, 0.62);
+      color: rgba(255, 255, 255, 0.84);
+      font-family: inherit;
+      font-size: 12px; font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase;
+      cursor: pointer;
+      transition: border-color 0.22s ease, background 0.22s ease, color 0.22s ease, transform 0.18s ease;
+    }
+    .title-controls-btn:hover, .title-controls-btn:focus-visible {
+      outline: none;
+      border-color: rgba(255, 122, 36, 0.85);
+      background: rgba(28, 12, 16, 0.78);
+      color: #fff;
+      transform: translateY(-1px);
+    }
 
     #mp-hud {
       position: fixed; top: 14px; right: 14px; z-index: 40;
@@ -589,7 +903,9 @@
       .title-coal-sheen,
       #title-prompt,
       .title-enter::before,
-      .title-hint {
+      .title-hint,
+      #game-menu,
+      .menu-panel {
         animation: none !important;
         transition-duration: 0.2s !important;
       }
@@ -628,7 +944,10 @@
             <span id="title-mp-text">Connecting...</span>
           </div>
         </div>
-        <button type="button" id="title-enter-btn" class="title-enter">Enter</button>
+        <div class="title-actions">
+          <button type="button" id="title-enter-btn" class="title-enter">Enter</button>
+          <button type="button" id="title-controls-btn" class="title-controls-btn" data-no-enter>Controls</button>
+        </div>
         <span class="title-hint">Click or press Enter to play</span>
       </div>
     </div>
@@ -650,7 +969,118 @@
     <ul class="mp-roster" id="mp-roster"></ul>
     <div class="mp-hud-note" id="mp-hud-note" hidden></div>
   </div>
-  <div id="hud">Click to look · WASD move · Space jump · Shift sprint</div>
+  <button type="button" id="menu-btn" aria-haspopup="dialog" aria-controls="game-menu" aria-label="Open menu and controls">
+    <span class="menu-btn-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+    <span>Controls</span>
+    <span class="menu-btn-key">ESC</span>
+  </button>
+
+  <div id="game-menu" role="dialog" aria-modal="true" aria-labelledby="menu-heading" aria-hidden="true" hidden>
+    <div class="menu-panel">
+      <div class="menu-header">
+        <div>
+          <div class="menu-eyebrow">Incendio</div>
+          <h2 id="menu-heading">Menu &amp; Controls</h2>
+          <p id="menu-subtitle">Press Esc or Resume to return to Times Square</p>
+        </div>
+        <button type="button" id="menu-close-btn" class="menu-close" aria-label="Close menu">&times;</button>
+      </div>
+
+      <div class="controls-grid">
+        <section class="controls-card" aria-label="Movement and combat controls">
+          <h3 class="controls-card-title">Movement &amp; Parkour</h3>
+          <ul class="controls-list">
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">W</kbd><kbd class="keycap">A</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd></span>
+              <span class="controls-desc">Move</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Shift</kbd></span>
+              <span class="controls-desc">Sprint</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
+              <span class="controls-desc">Jump / Leap off wall</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Move into wall</kbd></span>
+              <span class="controls-desc">Auto-climb &amp; roof vault</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Mouse</kbd></span>
+              <span class="controls-desc">Look around (click to capture)</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">F</kbd></span>
+              <span class="controls-desc">Ember blast</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="controls-card" aria-label="Ember tether swinging controls">
+          <h3 class="controls-card-title">Ember Tether &amp; Swing</h3>
+          <ul class="controls-list">
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">LMB</kbd><span class="controls-sep">/</span><kbd class="keycap">E</kbd></span>
+              <span class="controls-desc">Fire tether &amp; hold to swing</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">W</kbd></span>
+              <span class="controls-desc">Reel in &amp; pump speed</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">A</kbd><span class="controls-sep">/</span><kbd class="keycap">D</kbd></span>
+              <span class="controls-desc">Steer sideways mid-swing</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">RMB</kbd><span class="controls-sep">/</span><kbd class="keycap">Q</kbd></span>
+              <span class="controls-desc">Zip straight to anchor</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Space</kbd><span class="controls-sep">/</span><kbd class="keycap">Release</kbd></span>
+              <span class="controls-desc">Detach &amp; launch forward</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Esc</kbd></span>
+              <span class="controls-desc">Open / close this menu</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <div class="controls-tips">
+        <span class="controls-tip">Look where you want the swing to carry you.</span>
+        <span class="controls-tip">Release when the rope glows bright on the upswing to fling farther &amp; flip.</span>
+      </div>
+
+      <div class="menu-game-section" data-game-only>
+        <div class="menu-settings-row">
+          <label class="menu-setting" for="menu-sens-input">
+            <span class="menu-setting-label">Mouse Sensitivity</span>
+            <input id="menu-sens-input" type="range" min="0.4" max="2.2" step="0.05" value="1.00" />
+            <span id="menu-sens-value">100%</span>
+          </label>
+          <div class="menu-setting">
+            <span class="menu-setting-label">Sound</span>
+            <button type="button" id="menu-mute-btn" class="menu-toggle-btn" aria-pressed="false">On</button>
+          </div>
+        </div>
+        <div class="menu-suit-row">
+          <span class="menu-setting-label">Suit</span>
+          <div id="menu-char-select" role="radiogroup" aria-label="Switch character"></div>
+        </div>
+        <div id="menu-char-note" aria-live="polite" hidden></div>
+      </div>
+
+      <div class="menu-actions" data-game-only>
+        <button type="button" id="menu-respawn-btn" class="menu-action-btn">Respawn at Plaza</button>
+        <button type="button" id="menu-resume-btn" class="menu-action-btn primary">Resume</button>
+      </div>
+      <div class="menu-actions" data-title-only hidden>
+        <button type="button" id="menu-back-btn" class="menu-action-btn primary">Back to Title</button>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

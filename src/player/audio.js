@@ -4,6 +4,7 @@ export function createAudio() {
   let ctx = null;
   let windGain, windFilter, creakGain, creakOsc, creakFilter, master, noiseBuf;
   let pendingFire = 0, pendingThump = 0;
+  let muted = false;
 
   function makeNoise() {
     const len = ctx.sampleRate * 2;
@@ -26,7 +27,7 @@ export function createAudio() {
     if (!AC) return;
     ctx = new AC();
     master = ctx.createGain();
-    master.gain.value = 0.7;
+    master.gain.value = muted ? 0 : 0.7;
     master.connect(ctx.destination);
     noiseBuf = makeNoise();
 
@@ -105,6 +106,150 @@ export function createAudio() {
     noiseShot(0.14, 700, 120, 0.4 * s, 0.8);
   }
 
+  function attackWhoosh(profile = 'incendio', combo = 0) {
+    if (!ctx) return;
+    const pitch = profile === 'gwen' ? 1.38 : profile === 'noir' ? 0.68 : profile === 'miles' ? 1.08 : 0.95;
+    const step = 1 + combo * 0.14;
+    noiseShot(0.16, 480 * pitch * step, 1950 * pitch * step, 0.36, 1.8);
+    if (profile === 'miles') {
+      // Subtle Venom bio-electric crackle on swing
+      const t = ctx.currentTime;
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(1400 * step, t);
+      o.frequency.exponentialRampToValueAtTime(320, t + 0.08);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.06, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + 0.1);
+    }
+  }
+
+  function attackHit(strength = 0.8, profile = 'incendio') {
+    if (!ctx) return;
+    const s = Math.min(1.2, Math.max(0.25, strength));
+    const t = ctx.currentTime;
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = profile === 'noir' ? 'triangle' : 'sine';
+    const baseF = profile === 'noir' ? 130 : profile === 'gwen' ? 210 : 165;
+    o.frequency.setValueAtTime(baseF, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.15);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.68 * s, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+    o.connect(g).connect(master);
+    o.start(t); o.stop(t + 0.22);
+
+    noiseShot(0.11, profile === 'gwen' ? 2400 : 1200, 220, 0.42 * s, 1.1);
+
+    if (profile === 'miles') {
+      const z = ctx.createOscillator(), zg = ctx.createGain();
+      z.type = 'square';
+      z.frequency.setValueAtTime(2200, t);
+      z.frequency.exponentialRampToValueAtTime(260, t + 0.11);
+      zg.gain.setValueAtTime(0.0001, t);
+      zg.gain.exponentialRampToValueAtTime(0.11 * s, t + 0.01);
+      zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      z.connect(zg).connect(master);
+      z.start(t); z.stop(t + 0.13);
+    } else if (profile === 'gwen') {
+      const c = ctx.createOscillator(), cg = ctx.createGain();
+      c.type = 'sine';
+      c.frequency.setValueAtTime(1180, t);
+      c.frequency.exponentialRampToValueAtTime(1760, t + 0.09);
+      cg.gain.setValueAtTime(0.0001, t);
+      cg.gain.exponentialRampToValueAtTime(0.08 * s, t + 0.01);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+      c.connect(cg).connect(master);
+      c.start(t); c.stop(t + 0.15);
+    }
+  }
+
+  function webPull(profile = 'incendio', phase = 'cast') {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    if (phase === 'cast') {
+      const hi = profile === 'gwen' ? 3800 : profile === 'noir' ? 1900 : 2800;
+      noiseShot(0.18, 600, hi, 0.45, 2.0);
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(520, t);
+      o.frequency.exponentialRampToValueAtTime(1750, t + 0.08);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.14, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + 0.13);
+    } else {
+      noiseShot(0.22, 1800, 340, 0.5, 1.3);
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(profile === 'noir' ? 180 : 280, t);
+      o.frequency.exponentialRampToValueAtTime(profile === 'noir' ? 70 : 120, t + 0.18);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.22, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + 0.24);
+    }
+  }
+
+  function attackSpecial(profile = 'incendio') {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const sub = ctx.createOscillator(), sg = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(140, t);
+    sub.frequency.exponentialRampToValueAtTime(34, t + 0.42);
+    sg.gain.setValueAtTime(0.0001, t);
+    sg.gain.exponentialRampToValueAtTime(0.75, t + 0.02);
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.48);
+    sub.connect(sg).connect(master);
+    sub.start(t); sub.stop(t + 0.5);
+
+    if (profile === 'miles') {
+      noiseShot(0.38, 2800, 420, 0.55, 1.5);
+      const z = ctx.createOscillator(), zg = ctx.createGain();
+      z.type = 'sawtooth';
+      z.frequency.setValueAtTime(980, t);
+      z.frequency.exponentialRampToValueAtTime(160, t + 0.35);
+      zg.gain.setValueAtTime(0.0001, t);
+      zg.gain.exponentialRampToValueAtTime(0.18, t + 0.015);
+      zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+      z.connect(zg).connect(master);
+      z.start(t); z.stop(t + 0.38);
+    } else if (profile === 'gwen') {
+      noiseShot(0.42, 900, 4200, 0.48, 2.2);
+      for (const f of [660, 990, 1320]) {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(f, t);
+        o.frequency.exponentialRampToValueAtTime(f * 1.35, t + 0.3);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.06, t + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+        o.connect(g).connect(master);
+        o.start(t); o.stop(t + 0.38);
+      }
+    } else if (profile === 'noir') {
+      noiseShot(0.32, 950, 140, 0.62, 0.85);
+      const brass = ctx.createOscillator(), bg = ctx.createGain();
+      brass.type = 'sawtooth';
+      brass.frequency.setValueAtTime(110, t);
+      brass.frequency.exponentialRampToValueAtTime(82, t + 0.35);
+      const f = ctx.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = 520;
+      bg.gain.setValueAtTime(0.0001, t);
+      bg.gain.exponentialRampToValueAtTime(0.24, t + 0.025);
+      bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+      brass.connect(f).connect(bg).connect(master);
+      brass.start(t); brass.stop(t + 0.42);
+    } else {
+      noiseShot(0.4, 1600, 260, 0.58, 1.0);
+    }
+  }
+
   // speed in m/s, tension 0..1
   function update(speed, tension) {
     if (!ctx) return;
@@ -117,5 +262,22 @@ export function createAudio() {
     creakFilter.frequency.setTargetAtTime(300 + tension * 700, t, 0.1);
   }
 
-  return { fire, thump, update };
+  function setMuted(next) {
+    muted = Boolean(next);
+    if (master && ctx) {
+      master.gain.setTargetAtTime(muted ? 0 : 0.7, ctx.currentTime, 0.02);
+    }
+  }
+
+  return {
+    fire,
+    thump,
+    attackWhoosh,
+    attackHit,
+    webPull,
+    attackSpecial,
+    update,
+    setMuted,
+    isMuted: () => muted,
+  };
 }

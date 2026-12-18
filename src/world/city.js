@@ -158,6 +158,11 @@ export function createCity(scene) {
     colliders.push(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, h, z0 + d)));
   }
 
+  // collider from a box given like addBox (x0, y0, z0, w, h, d)
+  function collideBox(x0, y0, z0, w, h, d) {
+    colliders.push(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, y0 + h, z0 + d)));
+  }
+
   function wallGeo(bayW, vRep, x0, y0, z0, w, h, d, color, jitter, groundAO) {
     const g = new THREE.BoxGeometry(w, h, d);
     const uv = g.attributes.uv;
@@ -230,6 +235,14 @@ export function createCity(scene) {
     }
     billboardGeos.push(toNonIndexedClean(plane));
     addBox(metalGeos, bx - bw / 2, cy - (h + 0.7) / 2, bz - bd / 2, bw, h + 0.7, bd, 0x16191f);
+    // solid from the wall out past the glowing screen, so the hero climbs over it, not through it
+    const reach = bezelT + 0.1;
+    let cx0 = bx - bw / 2, cz0 = bz - bd / 2, cw = bw, cd = bd;
+    if (face === '+Z') { cz0 = cz; cd = reach; }
+    else if (face === '-Z') { cz0 = cz - reach; cd = reach; }
+    else if (face === '+X') { cx0 = cx; cw = reach; }
+    else if (face === '-X') { cx0 = cx - reach; cw = reach; }
+    collideBox(cx0, cy - (h + 0.7) / 2, cz0, cw, h + 0.7, cd);
   }
 
   // Add a curved cylindrical Nasdaq-style LED screen!
@@ -277,6 +290,7 @@ export function createCity(scene) {
       const dir = face === '+X' ? 1 : -1;
       const x0 = dir > 0 ? cx : cx - depth;
       addBox(metalGeos, x0, y, zEdge - w / 2, depth, h, w, 0x1a1c22);
+      collideBox(x0 - (dir < 0 ? 0.1 : 0), y - 0.06, zEdge - w / 2, depth + 0.1, h, w);
       // Glowing underside ceiling + front illuminated sign strip
       addBox(glowGeos, x0 + 0.15, y - 0.06, zEdge - w / 2 + 0.2, depth - 0.3, 0.08, w - 0.4, 0xfff0cc);
       const fx = dir > 0 ? cx + depth + 0.02 : cx - depth - 0.08;
@@ -285,6 +299,7 @@ export function createCity(scene) {
       const dir = face === '+Z' ? 1 : -1;
       const z0 = dir > 0 ? zEdge : zEdge - depth;
       addBox(metalGeos, cx - w / 2, y, z0, w, h, depth, 0x1a1c22);
+      collideBox(cx - w / 2, y - 0.06, z0 - (dir < 0 ? 0.1 : 0), w, h, depth + 0.1);
       addBox(glowGeos, cx - w / 2 + 0.2, y - 0.06, z0 + 0.15, w - 0.4, 0.08, depth - 0.3, 0xfff0cc);
       const fz = dir > 0 ? zEdge + depth + 0.02 : zEdge - depth - 0.08;
       addBox(glowGeos, cx - w / 2 + 0.3, y + 0.2, fz, w - 0.6, h - 0.4, 0.06, accentHex);
@@ -296,6 +311,16 @@ export function createCity(scene) {
     const capT = 0.35;
     const over = 0.2;
     addBox(trimGeos, x0 - over, y, z0 - over, w + 2 * over, capT, d + 2 * over, color);
+    // Solid rim: the cap's overhanging lip, plus the parapet wall when there is one.
+    // The building collider already covers the roof slab inside the walls.
+    {
+      const rt = 0.4, rh = capT + (opts.parapet ? 0.9 : 0);
+      const ox = x0 - over, oz = z0 - over, ow = w + 2 * over, od = d + 2 * over;
+      collideBox(ox, y, oz, ow, rh, rt);
+      collideBox(ox, y, oz + od - rt, ow, rh, rt);
+      collideBox(ox, y, oz + rt, rt, rh, od - 2 * rt);
+      collideBox(ox + ow - rt, y, oz + rt, rt, rh, od - 2 * rt);
+    }
     if (opts.parapet) {
       const t = 0.4, ph = 0.9, pc = opts.parapetCol ?? 0x8e8b84, yy = y + capT;
       addBox(trimGeos, x0 - over, yy, z0 - over, w + 2 * over, ph, t, pc);
@@ -308,6 +333,7 @@ export function createCity(scene) {
       const bx = x0 + (w - bw) * 0.5, bz = z0 + (d - bd) * 0.5;
       addBox(trimGeos, bx, y + capT, bz, bw, 3.6, bd, 0x6c6e72);
       addBox(metalGeos, bx - 0.15, y + capT + 3.6, bz - 0.15, bw + 0.3, 0.25, bd + 0.3, 0x383b40);
+      collideBox(bx - 0.15, y + capT, bz - 0.15, bw + 0.3, 3.85, bd + 0.3);
     }
     if (opts.waterTower) {
       const cx = x0 + w * 0.28, cz = z0 + d * 0.28, yy = y + capT;
@@ -316,6 +342,8 @@ export function createCity(scene) {
       }
       addGeo(trimGeos, new THREE.CylinderGeometry(1.45, 1.45, 2.9, 10).translate(cx, yy + 4.05, cz), 0x6f5136);
       addGeo(trimGeos, new THREE.ConeGeometry(1.65, 1.15, 10).translate(cx, yy + 6.05, cz), 0x3b3835);
+      collideBox(cx - 1.1, yy, cz - 1.1, 2.2, 2.6, 2.2); // stilts
+      collideBox(cx - 1.45, yy + 2.6, cz - 1.45, 2.9, 4.0, 2.9); // tank + cone
     }
     if (opts.ac) {
       for (let i = 0; i < opts.ac; i++) {
@@ -323,6 +351,7 @@ export function createCity(scene) {
         const uz = z0 + 2.2 + rng() * Math.max(0.5, d - 5.5);
         addBox(metalGeos, ux, y + capT, uz, 2.0, 1.2, 1.8, 0x82878e);
         addBox(metalGeos, ux + 0.2, y + capT + 1.2, uz + 0.2, 1.6, 0.12, 1.4, 0x454950);
+        collideBox(ux, y + capT, uz, 2.0, 1.32, 1.8);
       }
     }
     if (opts.spire) {
@@ -400,6 +429,7 @@ export function createCity(scene) {
 
     // Crown structure + glowing "2026" beacon box + Ball Drop mast
     addBox(metalGeos, ox + 4.5, t2 + 0.35, oz + 7, ow - 9, 5.5, od - 14, 0x262a33);
+    collideBox(ox + 4.5, t2 + 0.35, oz + 7, ow - 9, 5.5, od - 14);
     addBox(glowGeos, ox + 5.2, t2 + 1.5, oz + od - 6.9, ow - 10.4, 3.2, 0.25, 0xffe49c);
     const mastBase = t2 + 5.85;
     addGeo(metalGeos, new THREE.CylinderGeometry(0.28, 0.55, 16, 10).translate(0, mastBase + 8, oz + od * 0.5), 0xd2dae2);
@@ -529,6 +559,16 @@ export function createCity(scene) {
       // Iconic curved Nasdaq cylindrical LED facade projecting from the NE corner!
       const cylX = ix + iw - 7.5, cylZ = iz + 7.5, cylR = 8.4;
       addGeo(metalGeos, new THREE.CylinderGeometry(cylR - 0.15, cylR - 0.15, 36, 20).translate(cylX, 24.5, cylZ), 0x151820);
+      // drum collider: x-slices whose z-extent follows the circle (screens sit on r = cylR)
+      {
+        const n = 10, r = cylR + 0.05;
+        for (let i = 0; i < n; i++) {
+          const xa = -r + (2 * r * i) / n, xb = xa + (2 * r) / n;
+          const xm = (xa + xb) / 2;
+          const half = Math.sqrt(Math.max(0, r * r - xm * xm));
+          collideBox(cylX + xa, 6.5, cylZ - half, xb - xa, 36, half * 2);
+        }
+      }
       addCurvedBillboard(cylX, 15.5, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 1); // NASDAQ
       addCurvedBillboard(cylX, 31.0, cylZ, cylR, 14, 0.05, Math.PI * 0.92, 6); // HYPERION
       addTickerBand(ix + iw - frontW, 6.2, iz, frontW, 1.6, 24, ['+X', '-Z']);

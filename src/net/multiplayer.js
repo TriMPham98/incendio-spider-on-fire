@@ -54,7 +54,7 @@ function saveCharacter(id) {
   try { localStorage.setItem(CHARACTER_KEY, id); } catch {}
 }
 
-export function createMultiplayer({ scene, camera, player, onStatusChange } = {}) {
+export function createMultiplayer({ scene, camera, player, onStatusChange, onBoss } = {}) {
   const remotes = new Map(); // id -> RemotePlayer
   let ws = null;
   let status = 'connecting'; // connecting | connected | full | offline
@@ -221,6 +221,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
           }
           status = 'connected';
           statusMessage = 'Connected';
+          if (msg.boss) onBoss?.(msg.boss);
           emitStatus();
           // Immediately share initial spawn position and measure ping
           sendJson({ type: 'state', s: player.getNetworkState() });
@@ -265,6 +266,10 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
         case 'pick-denied': {
           pickNote = `${labelOf(msg.character)} was taken by ${msg.by || 'another player'}`;
           emitStatus();
+          break;
+        }
+        case 'boss': {
+          if (msg.b) onBoss?.(msg.b);
           break;
         }
         case 'pong': {
@@ -382,6 +387,9 @@ export function createMultiplayer({ scene, camera, player, onStatusChange } = {}
     pickCharacter,
     reconnect: connect,
     destroy,
+    send: sendJson,
+    setOnBoss(fn) { onBoss = fn; },
+    get online() { return status === 'connected' && !!self; },
     remotes,
     get status() { return status; },
     get self() { return self; },

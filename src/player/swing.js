@@ -631,6 +631,12 @@ export function createSwing(scene, domElement, camera, gauntlet, grid, audio) {
     update,
     render,
     setPalette,
+    /** Drop the tether without a release boost (knockouts, respawns). */
+    cancel(ctx) {
+      if (!attached) return;
+      release(ctx, false);
+      needRepress = true;
+    },
     get active() { return attached; },
     get zipping() { return attached && zipping; },
     get tension() { return tension; },

@@ -4,14 +4,16 @@ import { createCity } from './world/city.js';
 import { createPlayer } from './player/player.js';
 import { createPipeline } from './render/pipeline.js';
 import { initTitleScreen } from './ui/titleScreen.js';
+import { createMenuScreen } from './ui/menuScreen.js';
 import { createPlayerTracker } from './ui/playerTracker.js';
 import { createMultiplayer, getSavedCallsign } from './net/multiplayer.js';
 import { createCharacterSelect } from './ui/characterSelect.js';
 import { preloadCharacter } from './player/characterRig.js';
 import { CHARACTERS } from './player/characterList.js';
+import { createBoss } from './boss/boss.js';
 
 const titleScreen = document.getElementById('title-screen');
-const hud = document.getElementById('hud');
+const menuBtn = document.getElementById('menu-btn');
 const mpHud = document.getElementById('mp-hud');
 const minimapWrap = document.getElementById('minimap-wrap');
 const playerMarkers = document.getElementById('player-markers');
@@ -26,6 +28,7 @@ const nameInput = document.getElementById('mp-name-input');
 
 let started = !titleScreen;
 let titleController = null;
+let menuScreen = null;
 let multiplayer = null;
 let rendererRef = null;
 
@@ -35,10 +38,15 @@ const characterSelect = createCharacterSelect({
   note: document.getElementById('char-note'),
   onPick: (id) => multiplayer?.pickCharacter(id),
 });
+const menuCharacterSelect = createCharacterSelect({
+  container: document.getElementById('menu-char-select'),
+  note: document.getElementById('menu-char-note'),
+  onPick: (id) => multiplayer?.pickCharacter(id),
+});
 const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
 
 function revealHud() {
-  if (hud) hud.classList.add('visible');
+  if (menuBtn) menuBtn.classList.add('visible');
   if (mpHud) mpHud.classList.add('visible');
   if (minimapWrap) minimapWrap.classList.add('visible');
   if (playerMarkers) playerMarkers.classList.add('visible');
@@ -47,6 +55,7 @@ function revealHud() {
 function enterGame() {
   if (started) return;
   started = true;
+  if (menuScreen?.isOpen) menuScreen.close({ lockPointer: false });
   if (nameInput && multiplayer) multiplayer.setPlayerName(nameInput.value);
   revealHud();
   if (titleScreen) {
@@ -74,7 +83,11 @@ function enterGame() {
 
 // Bind title screen immediately so clicking/pressing Enter always responds right away.
 if (titleScreen) {
-  titleController = initTitleScreen({ titleScreen, onEnter: enterGame });
+  titleController = initTitleScreen({
+    titleScreen,
+    onEnter: enterGame,
+    isBlocked: () => Boolean(menuScreen?.isOpen),
+  });
 } else {
   revealHud();
 }
@@ -101,6 +114,17 @@ const city = createCity(scene);
 const colliders = [...city.colliders, ...(environment.colliders ?? [])];
 const player = createPlayer(scene, camera, renderer.domElement, { colliders });
 environment.setFocus?.(player.object);
+menuScreen = createMenuScreen({
+  menuEl: document.getElementById('game-menu'),
+  menuBtn,
+  titleControlsBtn: document.getElementById('title-controls-btn'),
+  canvas: renderer.domElement,
+  isGameStarted: () => started,
+  onOpenChange: (open) => player.setInputEnabled(!open),
+  onRespawn: () => player.respawn(),
+  onSensitivityChange: (val) => player.setSensitivity(val),
+  onMuteChange: (muted) => player.setMuted(muted),
+});
 let pipeline;
 try {
   pipeline = createPipeline(renderer, scene, camera);
@@ -114,6 +138,7 @@ try {
 
 function renderMultiplayerStatus(info) {
   characterSelect.render(info);
+  menuCharacterSelect.render(info);
   const dotClass = `mp-status-dot ${info.status}`;
   if (titleMpDot) titleMpDot.className = dotClass;
   if (mpHudDot) mpHudDot.className = dotClass;
@@ -175,6 +200,7 @@ multiplayer = createMultiplayer({
   onStatusChange: renderMultiplayerStatus,
 });
 const playerTracker = createPlayerTracker({ camera, player, multiplayer });
+const boss = createBoss({ scene, camera, player, multiplayer });
 
 if (nameInput) {
   nameInput.value = getSavedCallsign();
@@ -184,7 +210,7 @@ if (nameInput) {
 }
 
 // Debug handle for profiling/headless checks (read-only use).
-window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker };
+window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss };
 player.update(0); // position camera behind hero at spawn before entering
 
 const timer = new THREE.Timer();
@@ -195,6 +221,7 @@ renderer.setAnimationLoop(() => {
   if (started) player.update(dt);
   multiplayer.update(dt);
   playerTracker.update(dt);
+  boss.update(dt, started);
   pipeline.render(dt);
 });
 

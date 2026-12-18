@@ -31,6 +31,13 @@ const limbs = (n) => [
   [n.thighR, (r) => r.legL.pivot],
   [n.shinR, (r) => r.legL.shin],
 ];
+// wrists and ankles: [bone, driver, limb bone it hangs from (shares that bone's rest alignment)]
+const ends = (n) => [
+  [n.handL, (r) => r.armR.hand, n.forearmL],
+  [n.handR, (r) => r.armL.hand, n.forearmR],
+  [n.footL, (r) => r.legR.foot, n.shinL],
+  [n.footR, (r) => r.legL.foot, n.shinR],
+];
 
 const RIGS = {
   // Rigify metarig (Sketchfab adds a numeric suffix)
@@ -38,13 +45,14 @@ const RIGS = {
     const n = {
       upperArmL: 'upper_arm.L', forearmL: 'forearm.L', upperArmR: 'upper_arm.R', forearmR: 'forearm.R',
       thighL: 'thigh.L', shinL: 'shin.L', thighR: 'thigh.R', shinR: 'shin.R',
+      handL: 'hand.L', handR: 'hand.R', footL: 'foot.L', footR: 'foot.R',
     };
     return {
       url: `${BASE}models/miles.glb`,
       height: 1.9, // metres, head top to soles
       armSplay: 0.22, // outward lean of the rest-pose upper arms (tan of the angle)
       hips: 'spine', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
-      limbs: limbs(n),
+      limbs: limbs(n), ends: ends(n),
       // [bone, driver, fraction of the driver's rotation relative to its parent's]
       spine: [
         ['spine', 'hips', 1],
@@ -69,13 +77,14 @@ const RIGS = {
       upperArmR: 'Bip001 R UpperArm', forearmR: 'Bip001 R Forearm',
       thighL: 'Bip001 L Thigh', shinL: 'Bip001 L Calf',
       thighR: 'Bip001 R Thigh', shinR: 'Bip001 R Calf',
+      handL: 'Bip001 L Hand', handR: 'Bip001 R Hand', footL: 'Bip001 L Foot', footR: 'Bip001 R Foot',
     };
     return {
       url: `${BASE}models/gwen.glb`,
       height: 1.78,
       armSplay: 0.2,
       hips: 'Bip001 Pelvis', head: 'Bip001 Head', armL: n.upperArmL, armR: n.upperArmR,
-      limbs: limbs(n),
+      limbs: limbs(n), ends: ends(n),
       spine: [
         ['Bip001 Pelvis', 'hips', 1],
         ['Bip001 Spine', 'torso', 0.35],
@@ -113,6 +122,46 @@ RIGS.noir = {
   height: 1.95, // includes the fedora
   armSplay: 0.3, // the coat is wider at the hips than Miles's suit
 };
+
+// Kingpin (boss, not playable): Unreal mannequin-style skeleton, bones run along ±x.
+// The corrective "*_Fix_*" and clavicle helper joints are children of the driven bones
+// and ride along; the twist chains copy their limb. Coat flaps hang from the pelvis.
+RIGS.kingpin = (() => {
+  const n = {
+    upperArmL: 'upperarm_l', forearmL: 'lowerarm_l', upperArmR: 'upperarm_r', forearmR: 'lowerarm_r',
+    thighL: 'thigh_l', shinL: 'calf_l', thighR: 'thigh_r', shinR: 'calf_r',
+    handL: 'hand_l', handR: 'hand_r', footL: 'foot_l', footR: 'foot_r',
+  };
+  const twists = (base, leader) => ['l', 'r'].flatMap((s) =>
+    [1, 2, 3].map((i) => [`${base}_twist_0${i}_${s}`, leader[s]]));
+  return {
+    url: `${BASE}models/kingpin.glb`,
+    height: 2.15,
+    armSplay: 0.55, // arms clear his bulk
+    hips: 'pelvis', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
+    limbs: limbs(n), ends: ends(n),
+    spine: [
+      ['pelvis', 'hips', 1],
+      ['spine_01', 'torso', 0.2],
+      ['spine_02', 'torso', 0.4],
+      ['spine_03', 'torso', 0.6],
+      ['spine_04', 'torso', 0.8],
+      ['spine_05', 'torso', 1],
+      ['neck_01', 'head', 0.4],
+      ['neck_02', 'head', 0.7],
+      ['head', 'head', 1],
+    ],
+    follow: [
+      ...twists('upperarm', { l: n.upperArmL, r: n.upperArmR }),
+      ...twists('lowerarm', { l: n.forearmL, r: n.forearmR }),
+      ...twists('thigh', { l: n.thighL, r: n.thighR }),
+      ...twists('calf', { l: n.shinL, r: n.shinR }),
+    ],
+    hands: ['hand_r', 'hand_l'],
+    palm: [0, 0, 0],
+    hide: null,
+  };
+})();
 
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
@@ -290,6 +339,7 @@ function attach(rig, model, cfg) {
   const drive = new Map(); // bone -> { rest: Quaternion (model space), get(q) }
   const dirTo = (bone, child, out) => wp(child, out).sub(wp(bone, new THREE.Vector3())).normalize();
   const upperArms = new Set([B(cfg.armL), B(cfg.armR)]);
+  const aligns = new Map(); // limb bone -> its rest alignment
 
   for (const [name, getDriver] of cfg.limbs) {
     const bone = B(name);
@@ -301,6 +351,16 @@ function attach(rig, model, cfg) {
     _b.set(upperArms.has(bone) ? side * cfg.armSplay : 0, -1, 0).normalize();
     const align = new THREE.Quaternion().setFromUnitVectors(dirTo(bone, child, _a), _b);
     rest.premultiply(align);
+    aligns.set(bone, align);
+    const driver = getDriver(rig);
+    drive.set(bone, { rest, get: (out) => relQuat(driver, g, out) });
+  }
+  // wrists / ankles keep their bind angle to the limb they hang from, then add the driver's bend
+  for (const [name, getDriver, parentName] of cfg.ends ?? []) {
+    const bone = findBone(bones, name);
+    const align = aligns.get(findBone(bones, parentName));
+    if (!bone || !align) continue;
+    const rest = modelQ(bone, new THREE.Quaternion()).premultiply(align);
     const driver = getDriver(rig);
     drive.set(bone, { rest, get: (out) => relQuat(driver, g, out) });
   }
@@ -341,8 +401,8 @@ function attach(rig, model, cfg) {
   const hipRest = bobRoot.bone.position.clone();
   const parentWorldScale = new THREE.Vector3();
   bobRoot.bone.parent.getWorldScale(parentWorldScale);
-  const hipUpLocal = new THREE.Vector3(0, 1, 0)
-    .applyQuaternion(_q.copy(bobRoot.baseQ).invert()); // model +Y in root-parent space
+  const toRootParent = bobRoot.baseQ.clone().invert(); // rig.group axes -> root-parent space
+  const hipOffset = new THREE.Vector3();
 
   g.quaternion.copy(savedQ); g.position.copy(savedP);
   gParent?.add(g);
@@ -380,8 +440,10 @@ function attach(rig, model, cfg) {
     update() {
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
-      const bob = (rig.hips.position.y - HIPS_REST_Y) / parentWorldScale.y;
-      bobRoot.bone.position.copy(hipRest).addScaledVector(hipUpLocal, bob);
+      // hip bob, sway and wall hug: driver metres -> root-parent units
+      hipOffset.copy(rig.hips.position).setY(rig.hips.position.y - HIPS_REST_Y)
+        .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
+      bobRoot.bone.position.copy(hipRest).add(hipOffset);
     },
   };
 }

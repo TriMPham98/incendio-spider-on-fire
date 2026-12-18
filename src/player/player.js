@@ -25,6 +25,9 @@ const STEP_UP = 0.55;
 const CLIMB_SPEED = 4.5;
 const EPS = 0.001;
 const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
+const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb steps out around
+const CLEAR_SPEED = 6; // m/s sideways shimmy while stepping out around a protrusion
+const REACH = 1.2; // how far past a protrusion the climb reaches back for the wall behind it
 
 const CAM_DIST = 4.5; // third-person, over the right shoulder
 const CAM_MIN_DIST = 0.9;
@@ -34,9 +37,7 @@ const CAM_PITCH_MIN = -0.35;
 const CAM_PITCH_MAX = 1.35;
 const FLIP_TIME = 0.7;
 const LINES = 36;
-
-const HUD_TEXT =
-  'Click to capture mouse  |  WASD move  |  Shift sprint  |  Space jump  |  Walk into a wall to climb  |  LMB / E: fire ember tether (hold to swing; W reel+pump, A/D steer, Space/release to let go)  |  RMB / Q: zip to anchor  |  Look where you want the swing to carry you  |  Let go as the rope glows to fling farther';
+const BASE_MOUSE_SENS = 0.0025;
 
 export function createPlayer(scene, camera, domElement, { colliders = [] } = {}) {
   if (DEBUG_BOXES) {
@@ -49,8 +50,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const near = []; // reused query buffer
   const qBox = new THREE.Box3();
 
-  const hud = document.getElementById('hud');
-  if (hud) hud.textContent = HUD_TEXT;
   if (!camera.parent) scene.add(camera); // so camera-attached effects render
 
   // ------------------------------------------------------------------ model
@@ -74,6 +73,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const wallN = new THREE.Vector3();
   let wallBox = null;
   let wallContact = false;
+  let ceilBox = null; // box the head bumped during the last moveBody
+  let sideBox = null; // box hit sideways while climbing during the last moveBody
+  const climbN = new THREE.Vector3(); // wall normal at the start of this climb step
+  let clearLeft = 0; // metres still to shimmy outward along wallN around a protrusion
   let noClimbTimer = 0;
   let facing = 0;
   let time = 0;
@@ -99,9 +102,29 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   const keys = {};
   let jumpQueued = false;
+  let inputEnabled = true;
+  let mouseSensitivity = 1.0;
+
+  function clearInputs() {
+    for (const k in keys) keys[k] = false;
+    jumpQueued = false;
+  }
+
+  function setInputEnabled(enabled) {
+    inputEnabled = Boolean(enabled);
+    if (!inputEnabled) clearInputs();
+  }
+
+  function setSensitivity(mult) {
+    const val = Number(mult);
+    if (Number.isFinite(val)) {
+      mouseSensitivity = THREE.MathUtils.clamp(val, 0.25, 3.0);
+    }
+  }
 
   // ------------------------------------------------------------------ input
   const onKeyDown = (e) => {
+    if (!inputEnabled) return;
     if (e.target?.matches?.('input, textarea')) return;
     if (e.code === 'Space') {
       e.preventDefault();
@@ -110,14 +133,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     keys[e.code] = true;
   };
   const onKeyUp = (e) => { keys[e.code] = false; };
-  const onBlur = () => { for (const k in keys) keys[k] = false; };
+  const onBlur = () => { clearInputs(); };
   const onMouseMove = (e) => {
-    if (document.pointerLockElement !== domElement) return;
-    yaw -= e.movementX * 0.0025;
-    pitch = THREE.MathUtils.clamp(pitch + e.movementY * 0.0025, CAM_PITCH_MIN, CAM_PITCH_MAX);
+    if (!inputEnabled || document.pointerLockElement !== domElement) return;
+    const step = BASE_MOUSE_SENS * mouseSensitivity;
+    yaw -= e.movementX * step;
+    pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
   };
   domElement.addEventListener('click', () => {
-    if (document.pointerLockElement !== domElement) domElement.requestPointerLock?.();
+    if (!inputEnabled) return;
+    if (document.pointerLockElement !== domElement) {
+      try {
+        const lock = domElement.requestPointerLock?.();
+        if (lock && typeof lock.catch === 'function') lock.catch(() => {});
+      } catch {}
+    }
   });
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
@@ -147,6 +177,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     startClimb() {
       if (!wallBox || wallBox.max.y - pos.y <= STEP_UP + 1) return false;
       climbing = true;
+      clearLeft = 0;
       vel.set(0, 0, 0);
       return true;
     },
@@ -158,6 +189,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   // --------------------------------------------------------------- helpers
   function respawn() {
+    swing.cancel(ctx);
     pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
     vel.set(0, 0, 0);
     climbing = false;
@@ -249,6 +281,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         pos[axis] = b.max[axis] + RADIUS + EPS;
         wallN.set(axis === 'x' ? 1 : 0, 0, axis === 'z' ? 1 : 0);
       }
+      // climbing, but blocked along the wall rather than into it: the side of a sign
+      if (climbing && Math.abs(axis === 'x' ? climbN.x : climbN.z) < 0.5) sideBox = b;
       wallBox = b;
       wallContact = true;
       vel[axis] = 0;
@@ -269,6 +303,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       } else if (prevY + HEIGHT <= b.min.y + 0.05) {
         pos.y = b.min.y - HEIGHT; // bonk head
         if (vel.y > 0) vel.y = 0;
+        ceilBox = b;
       }
     }
     if (pos.y <= 0) { // ground plane across Times Square
@@ -281,6 +316,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   // Collide-and-slide in <= 0.5 m substeps. Returns true on horizontal wall contact.
   function moveBody(dx, dy, dz) {
     wallContact = false;
+    ceilBox = null;
+    sideBox = null;
     const ax = Math.abs(dx), ay = Math.abs(dy), az = Math.abs(dz);
     const n = Math.min(16, Math.max(1, Math.ceil(Math.max(ax, ay, az) / MAX_SUBSTEP)));
     qBox.min.set(pos.x - RADIUS - ax - 0.5, pos.y - ay - 0.5, pos.z - RADIUS - az - 0.5);
@@ -293,6 +330,24 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       moveY(sy);
     }
     return wallContact;
+  }
+
+  // true when the body at pos overlaps any collider
+  function blockedHere() {
+    qBox.min.set(pos.x - RADIUS, pos.y, pos.z - RADIUS);
+    qBox.max.set(pos.x + RADIUS, pos.y + HEIGHT, pos.z + RADIUS);
+    grid.queryAABB(qBox, near);
+    for (let i = 0; i < near.length; i++) if (overlaps(near[i])) return true;
+    return false;
+  }
+
+  // how far to move out along n so the body clears box b's outer face
+  function clearance(b, n) {
+    if (n.x > 0.5) return b.max.x + RADIUS + EPS - pos.x;
+    if (n.x < -0.5) return pos.x - (b.min.x - RADIUS - EPS);
+    if (n.z > 0.5) return b.max.z + RADIUS + EPS - pos.z;
+    if (n.z < -0.5) return pos.z - (b.min.z - RADIUS - EPS);
+    return 0;
   }
 
   const _fwd = new THREE.Vector3();
@@ -406,6 +461,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         if (wallContact && noClimbTimer === 0 && hasInput && wallBox &&
             _move.dot(wallN) < -0.35 && wallBox.max.y - pos.y > STEP_UP) {
           climbing = true;
+          clearLeft = 0;
           vel.set(0, 0, 0);
         }
       }
@@ -489,6 +545,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       return;
     }
     const up = fz;
+    climbN.copy(wallN);
+
+    if (clearLeft > 0) { // shimmy out around a sign / ledge lip before climbing on
+      const step = Math.min(clearLeft, CLEAR_SPEED * dt);
+      clearLeft -= step;
+      vel.set(0, 0, 0);
+      if (moveBody(climbN.x * step, 0, climbN.z * step)) clearLeft = 0;
+      wallN.copy(climbN);
+      return;
+    }
+
     _dir.copy(_right).multiplyScalar(rx * 3);
     _dir.addScaledVector(wallN, -_dir.dot(wallN));
     _dir.addScaledVector(wallN, -0.5);
@@ -496,14 +563,43 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     vel.set(0, up * CLIMB_SPEED, 0);
     const contact = moveBody(_dir.x * dt, vel.y * dt, _dir.z * dt);
 
+    // a sign, marquee or roof lip juts out overhead or beside us: step out around it
+    const blocker = (up > 0 && ceilBox) || sideBox;
+    if (blocker) {
+      const need = clearance(blocker, climbN);
+      if (need > 0 && need <= MAX_CLEAR) {
+        wallN.copy(climbN);
+        clearLeft = need;
+        return;
+      }
+    }
+
     if (!contact) {
+      // just passed the edge of a protrusion: reach back in for the wall behind it
+      // (probe at the feet and just above the head, so hanging under a sign we
+      // stepped around keeps hold of its face)
+      _move.copy(climbN).negate();
+      let gap = Infinity;
+      for (let k = 0; k < 2; k++) {
+        _dir.set(pos.x, pos.y + (k === 0 ? 0.3 : HEIGHT + 0.05), pos.z);
+        const hit = grid.raycast(_dir, _move, RADIUS + REACH);
+        if (hit && hit.normal.dot(climbN) > 0.9 && hit.distance < gap) gap = hit.distance;
+      }
+      if (gap < Infinity) {
+        const step = Math.min(gap - RADIUS - EPS, CLEAR_SPEED * dt);
+        if (step > 0) moveBody(_move.x * step, 0, _move.z * step);
+        wallN.copy(climbN);
+        return;
+      }
       climbing = false;
       noClimbTimer = 0.2;
       return;
     }
     if (up > 0 && wallBox && pos.y >= wallBox.max.y - 1.0) { // vault onto roof
+      const sx = pos.x, sy = pos.y, sz = pos.z;
       pos.y = wallBox.max.y;
       pos.addScaledVector(wallN, -(RADIUS + 0.45));
+      if (blockedHere()) { pos.set(sx, sy, sz); return; } // narrow ledge (sign top): keep climbing
       vel.set(0, 0, 0);
       climbing = false;
       grounded = true;
@@ -591,7 +687,22 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     grid,
     getNetworkState,
     setSlotAppearance,
+    setInputEnabled,
+    setSensitivity,
+    getSensitivity: () => mouseSensitivity,
+    setMuted: (m) => audio.setMuted(m),
+    isMuted: () => audio.isMuted(),
     setCharacter: (id) => skin.set(id),
+    /** Shove the hero (boss hits): knocks them off walls and into the air. */
+    knock(vx, vy, vz) {
+      vel.x += vx; vel.y += vy; vel.z += vz;
+      if (vy > 0) grounded = false;
+      climbing = false;
+      noClimbTimer = 0.4;
+    },
+    get velocity() { return vel; },
+    get grounded() { return grounded; },
+    get yaw() { return yaw; },
     get character() { return skin.wanted; },
   };
 }

@@ -13,7 +13,7 @@ function rand(min, max) {
   return min + Math.random() * (max - min);
 }
 
-export function initTitleScreen({ titleScreen, onEnter }) {
+export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
   if (!titleScreen) return { destroy() {} };
 
   const bgCanvas = titleScreen.querySelector('#title-fx-bg');
@@ -224,6 +224,7 @@ export function initTitleScreen({ titleScreen, onEnter }) {
   }
 
   function onTitleClick(e) {
+    if (isBlocked?.()) return;
     if (e.target?.closest?.('#title-enter-btn')) {
       triggerEnter();
       return;
@@ -233,7 +234,7 @@ export function initTitleScreen({ titleScreen, onEnter }) {
   }
 
   function onKeyDown(e) {
-    if (ignited || destroyed) return;
+    if (ignited || destroyed || isBlocked?.()) return;
     const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
     const inInput = document.activeElement?.matches?.('input, textarea');
     if (inInput) {
