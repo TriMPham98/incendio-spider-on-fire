@@ -73,6 +73,7 @@
       width: min(94vw, 780px);
       max-height: min(90vh, 760px);
       overflow-y: auto;
+      scrollbar-width: none;
       border-radius: 14px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: linear-gradient(180deg, rgba(16, 11, 14, 0.94) 0%, rgba(9, 8, 12, 0.96) 100%);
@@ -86,6 +87,7 @@
       transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
     }
     #game-menu.open .menu-panel { transform: translateY(0) scale(1); }
+    .menu-panel::-webkit-scrollbar { width: 0; height: 0; display: none; }
     .menu-panel::before {
       content: "";
       position: absolute; top: 0; left: 10%; right: 10%; height: 2px;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { buildHero, buildEmbers, animate, lerpAngle } from '../player/hero.js';
+import { buildHero, animate, lerpAngle } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
 import { getAttack, getCharacterStyle } from '../player/attackData.js';
@@ -205,7 +205,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   root.add(pointBadge.sprite);
   scene.add(root);
 
-  const embers = buildEmbers(scene, palette);
   const attackVfx = createAttackVfx(scene);
 
   // Remote tether visuals (core + glow + secondary zip strand + anchor + spark burst)
@@ -611,8 +610,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       locatorRing.scale.set(rp, rp, 1);
     }
 
-    embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging);
-
     // Update burst particles (skip GPU upload when idle)
     const brgb = palette.emberRgb;
     let anyBurst = false;
@@ -693,7 +690,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     beaconMat.dispose();
     ringGeo.dispose();
     ringMat.dispose();
-    embers.dispose();
     attackVfx.dispose();
     tag.dispose();
     pointBadge.dispose();

@@ -3,7 +3,7 @@ import { WORLD } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
-import { buildHero, buildEmbers, animate, lerpAngle, applyHeroPalette } from './hero.js';
+import { buildHero, animate, lerpAngle, applyHeroPalette } from './hero.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
@@ -61,7 +61,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   root.add(rig.group);
   scene.add(root);
   root.position.set(WORLD.spawn.x, WORLD.spawn.y, WORLD.spawn.z);
-  const embers = buildEmbers(scene);
   // the box rig is the pose source for the skinned character; it is only drawn
   // when no character is worn (or the model fails to load)
   const skin = createCharacterSkin(rig);
@@ -245,7 +244,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function setSlotAppearance(palette, offset, relocateIfNearSpawn = false) {
     if (palette) {
       applyHeroPalette(rig, palette);
-      embers.setPalette(palette);
       swing.setPalette(palette);
     }
     if (offset) {
@@ -691,7 +689,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       jump: jumpState,
       charId: skin.wanted,
     });
-    embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging || combat.active);
 
     const speed3 = vel.length();
     audio.update(speed3, swing.tension);
