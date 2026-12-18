@@ -194,7 +194,7 @@ function buildBridge(scene) {
   const rg = new THREE.ExtrudeGeometry(prof, { depth: DECK_HALF * 2, bevelEnabled: false });
   rg.translate(0, 0, -DECK_HALF);
   rg.translate(ANCHOR_E, 0, z0);
-  parts.push(colored(rg, ASPHALT));
+  parts.push(colored(rg, STONE)); // stone abutment reads better than a black asphalt wedge
   const steps = 10;
   for (let i = 0; i < steps; i++) {
     const xa = ANCHOR_E + (rampLen * i) / steps, xb = ANCHOR_E + (rampLen * (i + 1)) / steps;
