@@ -699,7 +699,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (jump) { // character-styled leap off the wall
       climbing = false;
       noClimbTimer = 0.35;
-      jumpCtrl.doWallKick(pos, vel, wallN, _move, hasInput, null, true);
+      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true);
       return;
     }
     const up = fz;

@@ -179,20 +179,19 @@ export function createJump({
     const chosenId = profile.groundTricks[Math.min(trickIdx, profile.groundTricks.length - 1)];
     startTrick(chosenId, chain >= 2);
 
-    _burstPos.set(pos.x, pos.y + 0.12, pos.z);
     if (chain >= 1) {
+      _burstPos.set(pos.x, pos.y + 0.12, pos.z);
       vfx.jumpBurst?.(_burstPos, charId, 'chain');
       audio.jump?.(charId, 'chain');
       onFovKick?.(profile.fovKickGround + chain * 1.1);
     } else {
-      vfx.jumpBurst?.(_burstPos, charId, 'ground');
       audio.jump?.(charId, 'ground');
       onFovKick?.(profile.fovKickGround);
     }
     return true;
   }
 
-  function doWallKick(pos, vel, wallNormal, moveDir, hasInput, contactPos, fromClimb = false) {
+  function doWallKick(vel, wallNormal, moveDir, hasInput, fromClimb = false) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
 
@@ -234,9 +233,6 @@ export function createJump({
     }
 
     startTrick(profile.wallTrick, !fromClimb);
-    if (contactPos) _burstPos.copy(contactPos);
-    else _burstPos.set(pos.x - wallNormal.x * 0.4, pos.y + 1.0, pos.z - wallNormal.z * 0.4);
-    vfx.jumpBurst?.(_burstPos, charId, 'wall');
     audio.jump?.(charId, 'wall');
     onFovKick?.(profile.fovKickGround + 2.0);
     onShake?.(0.05);
@@ -339,7 +335,7 @@ export function createJump({
             _wallN.copy(hit.normal);
             const sameWall = hasLastWall && sameWallUsed && _wallN.dot(_lastWallN) > 0.82;
             if (!sameWall) {
-              wallKicked = doWallKick(pos, vel, _wallN, moveDir, hasInput, hit.point, false);
+              wallKicked = doWallKick(vel, _wallN, moveDir, hasInput, false);
               jumped = wallKicked;
             }
           }

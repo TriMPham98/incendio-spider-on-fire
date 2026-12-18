@@ -179,7 +179,6 @@ export function createAttackVfx(scene) {
   let elapsed = 0;
   let lastBurstKey = '';
   let lastJumpBurstKey = '';
-  let jumpTrailAcc = 0;
 
   function writeTube(geo, radius) {
     const arr = geo.attributes.position.array;
@@ -232,7 +231,7 @@ export function createAttackVfx(scene) {
     }
   }
 
-  function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.36) {
+  function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.36, emitParticles = true) {
     const st = getCharacterStyle(charId);
     pulseOrigin.copy(origin);
     pulseAge = 0;
@@ -241,18 +240,15 @@ export function createAttackVfx(scene) {
     pulseDual = st.id === 'gwen' || st.id === 'miles' || st.id === 'peter';
     ringMatA.color.setHex(st.primaryHex);
     ringMatB.color.setHex(st.secondaryHex);
-    burst(origin, charId, 28, 9, 3.5);
+    if (emitParticles) burst(origin, charId, 28, 9, 3.5);
   }
 
   function jumpBurst(origin, charId, kind = 'ground') {
+    // Air and chain jumps keep the shockwave ring. No sparks on any jump.
     if (kind === 'air') {
-      triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34);
-    } else if (kind === 'wall') {
-      burst(origin, charId, 18, 7.5, 2.4);
+      triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34, false);
     } else if (kind === 'chain') {
-      triggerShockwave(origin, charId, 1.9, 0.24);
-    } else {
-      burst(origin, charId, 10, 4.5, 1.6);
+      triggerShockwave(origin, charId, 1.9, 0.24, false);
     }
   }
 
@@ -464,30 +460,19 @@ export function createAttackVfx(scene) {
       lastBurstKey = '';
     }
 
-    // 2b. Active jump trick VFX (burst on remote trick start + stylish aerial particle trail)
+    // 2b. Active jump trick VFX (shockwave ring on remote air/chain trick start; no particles)
     const jumpSpec = jump ? getJumpTrick(jump.id) : null;
     if (jumpSpec) {
       const jKey = `${jump.id}:${jump.seq ?? 0}`;
       if (jKey !== lastJumpBurstKey) {
         lastJumpBurstKey = jKey;
-        // Emit burst automatically if not already triggered locally (great for remote LAN players!)
         if (jump.remote) {
           _p.set(rootPos.x, rootPos.y + 0.25, rootPos.z);
           jumpBurst(_p, jumpSpec.char ?? charId, jumpSpec.kind);
         }
       }
-      if (jumpSpec.trail && gauntlets) {
-        jumpTrailAcc += dt * (jumpSpec.kind === 'air' ? 38 : 24);
-        while (jumpTrailAcc >= 1) {
-          jumpTrailAcc -= 1;
-          const handObj = gauntlets[(pCursor & 1)];
-          handObj.getWorldPosition(_p);
-          burst(_p, jumpSpec.char ?? charId, 1, 2.2, 0.8);
-        }
-      }
     } else {
       lastJumpBurstKey = '';
-      jumpTrailAcc = 0;
     }
 
     // 3. Standalone ground-slam / hit shockwave pulse
