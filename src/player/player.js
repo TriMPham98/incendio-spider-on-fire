@@ -7,6 +7,7 @@ import { buildHero, buildEmbers, animate, lerpAngle, applyHeroPalette } from './
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
+import { createJump } from './jump.js';
 
 // ---------------------------------------------------------------------------
 // Incendio player: third-person controller, wall climbing, ember-tether swing.
@@ -195,6 +196,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   let combatHudCb = null;
   const attackVfx = createAttackVfx(scene);
+  const jumpCtrl = createJump({
+    grid,
+    audio,
+    vfx: attackVfx,
+    getCharacter: () => skin.wanted,
+    onShake: (amt) => { shake = Math.max(shake, amt); },
+    onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
+  });
   const combat = createCombat({
     scene,
     camera,
@@ -206,7 +215,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     isSwinging: () => swing.active,
     onShake: (amt) => { shake = Math.max(shake, amt); },
     onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
-    onCombatHud: (state) => combatHudCb?.(state),
+    onCombatHud: (state) => {
+      if (!combatHudCb) return;
+      const ji = jumpCtrl.getHudInfo();
+      state.jumpLabel = ji.airLabel;
+      state.jumpAirReady = ji.airReady;
+      state.jumpChain = ji.chain;
+      state.jumpActive = jumpCtrl.active;
+      if (!state.callout && ji.callout) state.callout = ji.callout;
+      combatHudCb(state);
+    },
   });
   abilities.register(combat);
 
@@ -214,6 +232,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function respawn() {
     swing.cancel(ctx);
     combat.cancel();
+    jumpCtrl.reset();
     pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
     vel.set(0, 0, 0);
     climbing = false;
@@ -294,6 +313,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         s.tz = r2(pt.z);
       }
     }
+    if (jumpCtrl.active) {
+      s.jp = jumpCtrl.activeId;
+      s.ju = r3(jumpCtrl.progress);
+      s.jq = jumpCtrl.seq;
+    }
     return s;
   }
 
@@ -366,9 +390,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     grid.queryAABB(qBox, near);
     const sx = dx / n, sy = dy / n, sz = dz / n;
     for (let i = 0; i < n; i++) {
-      moveAxis('x', sx);
-      moveAxis('z', sz);
-      moveY(sy);
+      if (climbing) {
+        // Move along the wall (vertical + horizontal tangent) before pressing into the
+        // wall normal, so stepping out around a lip/billboard climbs past it instead of
+        // getting pulled back underneath it first.
+        moveY(sy);
+        if (Math.abs(climbN.x) > 0.5) {
+          moveAxis('z', sz);
+          moveAxis('x', sx);
+        } else {
+          moveAxis('x', sx);
+          moveAxis('z', sz);
+        }
+      } else {
+        moveAxis('x', sx);
+        moveAxis('z', sz);
+        moveY(sy);
+      }
     }
     return wallContact;
   }
@@ -464,15 +502,31 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (hasInput) _move.normalize();
     const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
 
-    const jump = jumpQueued;
+    let jump = jumpQueued;
     jumpQueued = false;
 
+    const wasSwinging = swing.active;
     const abilityActive = abilities.update(ctx, dt);
+    // Do not fire an air-jump on the exact same Space press that just detached a swing
+    if (wasSwinging && !swing.active && jump) jump = false;
 
     if (!abilityActive) {
       if (climbing) {
-        updateClimb(dt, fz, rx, jump);
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        updateClimb(dt, fz, rx, jump, hasInput);
       } else {
+        const jr = jumpCtrl.updateFree(dt, {
+          pos, vel, grounded,
+          jumpPressed: jump,
+          spaceHeld: !!keys.Space,
+          moveDir: _move,
+          hasInput,
+          sprint,
+          yaw,
+        });
+        if (jr.jumped) grounded = false;
+        if (jr.wallKicked) noClimbTimer = Math.max(noClimbTimer, 0.3);
+
         const speed = sprint ? SPRINT : WALK;
         const tx = _move.x * speed, tz = _move.z * speed;
         if (grounded) {
@@ -480,11 +534,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           vel.x += THREE.MathUtils.clamp(tx - vel.x, -accel * speed, accel * speed);
           vel.z += THREE.MathUtils.clamp(tz - vel.z, -accel * speed, accel * speed);
         } else {
-          // mild air control that preserves momentum (e.g. after a swing release)
+          // fluid air control tuned per character while preserving momentum (e.g. after a swing)
           const pre = Math.hypot(vel.x, vel.z);
           if (hasInput) {
-            vel.x += _move.x * 14 * dt;
-            vel.z += _move.z * 14 * dt;
+            vel.x += _move.x * jr.airControl * dt;
+            vel.z += _move.z * jr.airControl * dt;
           } else {
             const dr = Math.exp(-0.25 * dt);
             vel.x *= dr; vel.z *= dr;
@@ -493,8 +547,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           const now = Math.hypot(vel.x, vel.z);
           if (now > lim) { vel.x *= lim / now; vel.z *= lim / now; }
         }
-        if (jump && grounded) { vel.y = JUMP_V; grounded = false; }
-        vel.y -= GRAVITY * dt;
+        vel.y -= GRAVITY * jr.gravityScale * dt;
         if (vel.y < -70) vel.y = -70;
 
         moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
@@ -506,6 +559,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           vel.set(0, 0, 0);
         }
       }
+    } else {
+      jumpCtrl.tickPassive(dt, { grounded, swinging: swing.active, climbing, combatActive: combat.active });
     }
 
     // world limits (soft clamp to the Times Square arena bounds)
@@ -521,7 +576,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
     // events from the tether ability
     if (swing.attachCount !== seenAttach) { seenAttach = swing.attachCount; fovKick = 7; shake = Math.max(shake, 0.12); }
-    if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; flipT = 0; }
+    if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; jumpCtrl.triggerSwingFlip(); }
     if (swing.perfectCount !== seenPerfect) { seenPerfect = swing.perfectCount; fovKick = Math.max(fovKick, 9); shake = Math.max(shake, 0.08); }
 
     // model facing, pose
@@ -571,12 +626,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     lastSprint = sprint;
 
     const atkState = combat.getAttackState();
+    const jumpState = jumpCtrl.getJumpState();
     animate(rig, dt, {
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed, vy: vel.y, grounded, climbing,
       climbVel: climbing ? vel.y : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       point: pointing ? pointTarget : null,
       attack: atkState,
+      jump: jumpState,
+      charId: skin.wanted,
     });
     skin.update();
     root.updateMatrixWorld(true);
@@ -586,6 +644,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       facing,
       gauntlets: rig.gauntlets,
       attack: atkState,
+      jump: jumpState,
       charId: skin.wanted,
     });
     embers.update(dt, rig.gauntlets, hSpeed, climbing || !grounded || swinging || combat.active);
@@ -595,11 +654,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     updateCamera(dt, speed3);
   }
 
-  function updateClimb(dt, fz, rx, jump) {
-    if (jump) { // leap off the wall
+  function updateClimb(dt, fz, rx, jump, hasInput) {
+    if (jump) { // character-styled leap off the wall
       climbing = false;
       noClimbTimer = 0.35;
-      vel.set(wallN.x * 6, JUMP_V * 0.9, wallN.z * 6);
+      jumpCtrl.doWallKick(pos, vel, wallN, _move, hasInput, null, true);
       return;
     }
     const up = fz;
@@ -644,8 +703,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         if (hit && hit.normal.dot(climbN) > 0.9 && hit.distance < gap) gap = hit.distance;
       }
       if (gap < Infinity) {
-        const step = Math.min(gap - RADIUS - EPS, CLEAR_SPEED * dt);
-        if (step > 0) moveBody(_move.x * step, 0, _move.z * step);
+        const step = THREE.MathUtils.clamp(gap - RADIUS - EPS, -CLEAR_SPEED * dt, CLEAR_SPEED * dt);
+        if (Math.abs(step) > 1e-6) moveBody(_move.x * step, 0, _move.z * step);
         wallN.copy(climbN);
         return;
       }

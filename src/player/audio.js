@@ -250,6 +250,97 @@ export function createAudio() {
     }
   }
 
+  // Character-unique procedural jump SFX: kind = 'ground' | 'chain' | 'air' | 'wall'
+  function jump(profile = 'incendio', kind = 'ground') {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const isAir = kind === 'air';
+    const isWall = kind === 'wall';
+    const isChain = kind === 'chain';
+
+    if (profile === 'miles') {
+      // Snappy Brooklyn parkour sneaker-pop + bio-electric Venom crackle on air/chain
+      noiseShot(isAir ? 0.24 : 0.14, 550, isAir ? 3200 : 1850, isAir ? 0.42 : 0.24, 1.6);
+      const pop = ctx.createOscillator(), pg = ctx.createGain();
+      pop.type = 'triangle';
+      pop.frequency.setValueAtTime(isWall ? 220 : 170, t);
+      pop.frequency.exponentialRampToValueAtTime(isAir ? 640 : 380, t + 0.085);
+      pg.gain.setValueAtTime(0.0001, t);
+      pg.gain.exponentialRampToValueAtTime(isAir ? 0.22 : 0.13, t + 0.012);
+      pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+      pop.connect(pg).connect(master);
+      pop.start(t); pop.stop(t + 0.12);
+
+      if (isAir || isChain || isWall) {
+        const z = ctx.createOscillator(), zg = ctx.createGain();
+        z.type = 'sawtooth';
+        z.frequency.setValueAtTime(isAir ? 1680 : 1150, t);
+        z.frequency.exponentialRampToValueAtTime(280, t + (isAir ? 0.16 : 0.09));
+        zg.gain.setValueAtTime(0.0001, t);
+        zg.gain.exponentialRampToValueAtTime(isAir ? 0.11 : 0.055, t + 0.01);
+        zg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.17 : 0.1));
+        z.connect(zg).connect(master);
+        z.start(t); z.stop(t + 0.18);
+      }
+    } else if (profile === 'gwen') {
+      // Airy silk ribbon sweep + shimmering ballerina harmonic chimes
+      noiseShot(isAir ? 0.3 : 0.16, 950, isAir ? 4200 : 2800, isAir ? 0.34 : 0.2, 2.2);
+      const notes = isAir ? [659.25, 987.77, 1318.5] : (isChain || isWall) ? [587.33, 880] : [523.25];
+      for (let i = 0; i < notes.length; i++) {
+        const f = notes[i];
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = 'sine';
+        const t0 = t + i * 0.025;
+        o.frequency.setValueAtTime(f, t0);
+        o.frequency.exponentialRampToValueAtTime(f * (isAir ? 1.26 : 1.12), t0 + (isAir ? 0.22 : 0.12));
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(isAir ? 0.065 : 0.04, t0 + 0.018);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + (isAir ? 0.26 : 0.14));
+        o.connect(g).connect(master);
+        o.start(t0); o.stop(t0 + 0.28);
+      }
+    } else if (profile === 'noir') {
+      // Heavy leather coat-snap + gritty pulp bass thrum
+      noiseShot(isAir ? 0.26 : 0.15, 780, 180, isAir ? 0.45 : 0.28, 0.9);
+      const sub = ctx.createOscillator(), sg = ctx.createGain();
+      sub.type = 'triangle';
+      sub.frequency.setValueAtTime(isAir ? 145 : 120, t);
+      sub.frequency.exponentialRampToValueAtTime(48, t + (isAir ? 0.22 : 0.13));
+      sg.gain.setValueAtTime(0.0001, t);
+      sg.gain.exponentialRampToValueAtTime(isAir ? 0.36 : 0.2, t + 0.012);
+      sg.gain.exponentialRampToValueAtTime(0.0001, t + (isAir ? 0.24 : 0.15));
+      sub.connect(sg).connect(master);
+      sub.start(t); sub.stop(t + 0.26);
+
+      if (isAir || isWall) {
+        // Gritty metallic grapple/boot snap
+        const br = ctx.createOscillator(), bg = ctx.createGain();
+        br.type = 'sawtooth';
+        br.frequency.setValueAtTime(160, t);
+        br.frequency.exponentialRampToValueAtTime(92, t + 0.18);
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass'; lp.frequency.value = 540;
+        bg.gain.setValueAtTime(0.0001, t);
+        bg.gain.exponentialRampToValueAtTime(0.14, t + 0.015);
+        bg.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        br.connect(lp).connect(bg).connect(master);
+        br.start(t); br.stop(t + 0.22);
+      }
+    } else {
+      // Incendio: fiery ember ignition whoosh
+      noiseShot(isAir ? 0.26 : 0.15, 480, isAir ? 2600 : 1500, isAir ? 0.4 : 0.24, 1.3);
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(150, t);
+      o.frequency.exponentialRampToValueAtTime(isAir ? 420 : 280, t + 0.11);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(isAir ? 0.24 : 0.14, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+      o.connect(g).connect(master);
+      o.start(t); o.stop(t + 0.16);
+    }
+  }
+
   // speed in m/s, tension 0..1
   function update(speed, tension) {
     if (!ctx) return;
@@ -276,6 +367,7 @@ export function createAudio() {
     attackHit,
     webPull,
     attackSpecial,
+    jump,
     update,
     setMuted,
     isMuted: () => muted,

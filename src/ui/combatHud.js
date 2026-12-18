@@ -161,6 +161,11 @@ export function createCombatHud() {
           <span class="ch-name" data-name="special">Venom Blast</span>
           <span class="ch-tag" data-tag="special">Special</span>
         </div>
+        <div class="ch-row" data-row="jump">
+          <kbd class="ch-key">SPC</kbd>
+          <span class="ch-name" data-name="jump">Venom Leap</span>
+          <span class="ch-tag" data-tag="jump">Air Ready</span>
+        </div>
       </div>
       <div class="ch-suit-hint">1 Miles · 2 Gwen · 3 Noir</div>
     </div>
@@ -173,12 +178,15 @@ export function createCombatHud() {
   const rowMelee = root.querySelector('[data-row="melee"]');
   const rowPull = root.querySelector('[data-row="pull"]');
   const rowSpecial = root.querySelector('[data-row="special"]');
+  const rowJump = root.querySelector('[data-row="jump"]');
   const nameMelee = root.querySelector('[data-name="melee"]');
   const namePull = root.querySelector('[data-name="pull"]');
   const nameSpecial = root.querySelector('[data-name="special"]');
+  const nameJump = root.querySelector('[data-name="jump"]');
   const tagMelee = root.querySelector('[data-tag="melee"]');
   const tagPull = root.querySelector('[data-tag="pull"]');
   const tagSpecial = root.querySelector('[data-tag="special"]');
+  const tagJump = root.querySelector('[data-tag="jump"]');
   const cdPull = root.querySelector('[data-cd="pull"]');
   const cdSpecial = root.querySelector('[data-cd="special"]');
 
@@ -201,10 +209,18 @@ export function createCombatHud() {
     nameMelee.textContent = state.meleeLabel;
     namePull.textContent = state.pullLabel;
     nameSpecial.textContent = state.specialLabel;
+    if (state.jumpLabel) nameJump.textContent = state.jumpLabel;
 
     tagMelee.textContent = state.isAir ? 'Air' : `Hit ${state.comboStep + 1}/3`;
     tagPull.textContent = state.pullCdFrac > 0.01 ? 'Reeling' : state.hasLock ? 'Locked' : 'Sling';
     tagSpecial.textContent = state.specialCdFrac > 0.01 ? 'Charging' : 'Ready';
+    if (state.isAir) {
+      tagJump.textContent = state.jumpAirReady ? '2x Jump' : 'Used';
+    } else if (state.jumpChain > 0) {
+      tagJump.textContent = `Flow x${state.jumpChain + 1}`;
+    } else {
+      tagJump.textContent = 'Ready';
+    }
 
     rowMelee.classList.toggle('active', state.activeKind === 'melee' || state.activeKind === 'air');
     rowPull.classList.toggle('active', state.activeKind === 'pull');
@@ -212,6 +228,8 @@ export function createCombatHud() {
     rowPull.classList.toggle('cooling', state.pullCdFrac > 0.01);
     rowSpecial.classList.toggle('active', state.activeKind === 'special');
     rowSpecial.classList.toggle('cooling', state.specialCdFrac > 0.01);
+    rowJump.classList.toggle('active', Boolean(state.jumpActive));
+    rowJump.classList.toggle('cooling', Boolean(state.isAir && !state.jumpAirReady));
 
     cdPull.style.transform = `scaleX(${state.pullCdFrac.toFixed(3)})`;
     cdSpecial.style.transform = `scaleX(${state.specialCdFrac.toFixed(3)})`;

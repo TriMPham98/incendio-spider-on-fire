@@ -1,0 +1,440 @@
+import * as THREE from 'three';
+import { getJumpProfile, getJumpTrick } from './jumpData.js';
+
+// ===========================================================================
+// Fluid, character-unique jump controller:
+//   - Coyote time (0.14 s) + Jump input buffering (0.15 s)
+//   - Rhythm / Parkour Flow Chain (0 -> 1 -> 2) escalating speed & 3D tricks
+//   - Variable jump arc & character-tuned apex hang while holding Space
+//   - Mid-air Wall-Kick (alleyway bouncing between skyscrapers)
+//   - Character Signature Double-Jump (Miles Venom Leap, Gwen Swan Pirouette,
+//     Noir Shadow Vault, Incendio Solar Boost)
+//   - Character-unique Climb Wall-Leap & Swing-Release Acrobatic
+// Zero per-frame allocations on the hot path.
+// ===========================================================================
+
+const COYOTE_TIME = 0.14;
+const BUFFER_TIME = 0.15;
+const CHAIN_WINDOW = 0.44;
+const WALL_KICK_DIST = 1.05; // raycast reach from center (RADIUS 0.4 + 0.65m margin)
+const WALL_KICK_CD = 0.22;
+const MAX_AIR_REDIRECT_CAP = 52;
+
+const _probeOrigin = new THREE.Vector3();
+const _probeDir = new THREE.Vector3();
+const _wallN = new THREE.Vector3();
+const _lastWallN = new THREE.Vector3();
+const _burstPos = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+
+// 6 horizontal probe directions (forward, back, left, right, + diagonals)
+const PROBE_ANGLES = [0, Math.PI, Math.PI * 0.5, -Math.PI * 0.5, Math.PI * 0.25, -Math.PI * 0.25];
+
+export function createJump({
+  grid,
+  audio,
+  vfx,
+  getCharacter,
+  onShake,
+  onFovKick,
+}) {
+  let coyoteTimer = 0;
+  let bufferTimer = 0;
+  let airJumpsLeft = 1;
+  let holdTimer = 0;
+  let floatTimer = 0;
+  let wallKickCd = 0;
+  let hasLastWall = false;
+  let sameWallUsed = false;
+
+  // Rhythm chain state (escalates 0 -> 1 -> 2 on chained landings)
+  let chain = 0;
+  let chainTimer = 0;
+  let wasGrounded = false;
+  let jumpedThisAir = false;
+  let groundTrickAlt = 0;
+
+  // Active 3D trick state (synced locally and over LAN)
+  let trickId = null;
+  let trickSpec = null;
+  let trickElapsed = 0;
+  let seq = 0;
+  let calloutText = '';
+  let calloutTimer = 0;
+
+  const _jumpState = { id: null, u: 0, seq: 0 };
+
+  const currentCharId = () => getCharacter?.() || 'incendio';
+
+  function startTrick(id, showCallout = false) {
+    const spec = getJumpTrick(id);
+    if (!spec) return;
+    trickId = id;
+    trickSpec = spec;
+    trickElapsed = 0;
+    seq++;
+    if (showCallout && spec.label) {
+      calloutText = spec.label;
+      calloutTimer = 0.8;
+    }
+  }
+
+  function clearTrick() {
+    trickId = null;
+    trickSpec = null;
+    trickElapsed = 0;
+  }
+
+  function reset() {
+    coyoteTimer = 0;
+    bufferTimer = 0;
+    airJumpsLeft = 1;
+    holdTimer = 0;
+    floatTimer = 0;
+    wallKickCd = 0;
+    hasLastWall = false;
+    sameWallUsed = false;
+    chain = 0;
+    chainTimer = 0;
+    wasGrounded = false;
+    jumpedThisAir = false;
+    calloutText = '';
+    calloutTimer = 0;
+    clearTrick();
+  }
+
+  function onSwingOrClimbReset() {
+    airJumpsLeft = 1;
+    hasLastWall = false;
+    sameWallUsed = false;
+    holdTimer = 0;
+    floatTimer = 0;
+    coyoteTimer = 0;
+    bufferTimer = 0;
+    clearTrick();
+  }
+
+  function triggerSwingFlip() {
+    const profile = getJumpProfile(currentCharId());
+    startTrick(profile.swingTrick, false);
+  }
+
+  // Probe around player torso for a kickable building face
+  function findKickWall(pos, yaw) {
+    _probeOrigin.set(pos.x, pos.y + 1.0, pos.z);
+    let bestHit = null;
+    let bestDist = WALL_KICK_DIST;
+    for (let i = 0; i < PROBE_ANGLES.length; i++) {
+      const a = yaw + PROBE_ANGLES[i];
+      _probeDir.set(-Math.sin(a), 0, -Math.cos(a));
+      const hit = grid.raycast(_probeOrigin, _probeDir, bestDist);
+      if (hit && Math.abs(hit.normal.y) < 0.35 && hit.distance < bestDist) {
+        bestDist = hit.distance;
+        bestHit = hit;
+      }
+    }
+    return bestHit;
+  }
+
+  function doGroundJump(pos, vel, moveDir, hasInput, sprint) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+
+    // Build flow chain if jumping right after landing from a previous jump
+    if (chainTimer > 0) {
+      chain = Math.min(2, chain + 1);
+    } else {
+      chain = 0;
+    }
+    chainTimer = 0;
+    coyoteTimer = 0;
+    bufferTimer = 0;
+    jumpedThisAir = true;
+
+    const hSpeed = Math.hypot(vel.x, vel.z);
+    const vy = profile.groundVy + chain * profile.chainVyStep + (sprint && hSpeed > 7 ? 0.55 : 0);
+    vel.y = vy;
+
+    // Snappy forward parkour / dancer boost when moving
+    if (hasInput) {
+      const boost = (sprint ? profile.sprintFwdBoost : 0.9) + chain * profile.chainFwdStep;
+      const targetH = Math.max(hSpeed, (sprint ? 12 : 6) + boost);
+      const curDot = vel.x * moveDir.x + vel.z * moveDir.z;
+      if (curDot < targetH) {
+        const add = Math.min(boost + 2.4, targetH - curDot);
+        vel.x += moveDir.x * add;
+        vel.z += moveDir.z * add;
+      }
+    }
+
+    holdTimer = profile.holdDuration;
+    floatTimer = 0;
+
+    // Choose trick: escalate by flow chain, or sprint jumps start stylish right away!
+    let trickIdx = chain;
+    if (chain === 0 && sprint && hSpeed > 8.5) {
+      groundTrickAlt = (groundTrickAlt + 1) & 1;
+      trickIdx = groundTrickAlt; // alternates Ground 0 & Sprint Trick 1 when sprinting freely
+    }
+    const chosenId = profile.groundTricks[Math.min(trickIdx, profile.groundTricks.length - 1)];
+    startTrick(chosenId, chain >= 2);
+
+    _burstPos.set(pos.x, pos.y + 0.12, pos.z);
+    if (chain >= 1) {
+      vfx.jumpBurst?.(_burstPos, charId, 'chain');
+      audio.jump?.(charId, 'chain');
+      onFovKick?.(profile.fovKickGround + chain * 1.1);
+    } else {
+      vfx.jumpBurst?.(_burstPos, charId, 'ground');
+      audio.jump?.(charId, 'ground');
+      onFovKick?.(profile.fovKickGround);
+    }
+    return true;
+  }
+
+  function doWallKick(pos, vel, wallNormal, moveDir, hasInput, contactPos, fromClimb = false) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+
+    const push = profile.wallKickPush;
+    // Combine wall normal kick-off with player steering parallel/away from the wall
+    let vx = wallNormal.x * push;
+    let vz = wallNormal.z * push;
+    if (hasInput) {
+      const away = Math.max(0, moveDir.dot(wallNormal));
+      const tx = moveDir.x - wallNormal.x * moveDir.dot(wallNormal);
+      const tz = moveDir.z - wallNormal.z * moveDir.dot(wallNormal);
+      vx += tx * 6.5 + wallNormal.x * away * 2.5;
+      vz += tz * 6.5 + wallNormal.z * away * 2.5;
+    }
+    // Preserve some forward momentum along the wall if already flying fast
+    const prevTangX = vel.x - wallNormal.x * (vel.x * wallNormal.x + vel.z * wallNormal.z);
+    const prevTangZ = vel.z - wallNormal.z * (vel.x * wallNormal.x + vel.z * wallNormal.z);
+    vx += prevTangX * 0.35;
+    vz += prevTangZ * 0.35;
+
+    vel.x = vx;
+    vel.z = vz;
+    vel.y = Math.max(vel.y * 0.25, profile.wallKickVy);
+
+    wallKickCd = WALL_KICK_CD;
+    holdTimer = profile.holdDuration * 0.85;
+    floatTimer = 0;
+    bufferTimer = 0;
+    coyoteTimer = 0;
+    jumpedThisAir = true;
+
+    if (!fromClimb) {
+      _lastWallN.copy(wallNormal);
+      hasLastWall = true;
+      sameWallUsed = true;
+    } else {
+      hasLastWall = false;
+      sameWallUsed = false;
+    }
+
+    startTrick(profile.wallTrick, !fromClimb);
+    if (contactPos) _burstPos.copy(contactPos);
+    else _burstPos.set(pos.x - wallNormal.x * 0.4, pos.y + 1.0, pos.z - wallNormal.z * 0.4);
+    vfx.jumpBurst?.(_burstPos, charId, 'wall');
+    audio.jump?.(charId, 'wall');
+    onFovKick?.(profile.fovKickGround + 2.0);
+    onShake?.(0.05);
+    return true;
+  }
+
+  function doAirJump(pos, vel, moveDir, hasInput, yaw) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+
+    airJumpsLeft = Math.max(0, airJumpsLeft - 1);
+    bufferTimer = 0;
+    coyoteTimer = 0;
+    jumpedThisAir = true;
+
+    // Direction: WASD input > existing horizontal heading > camera forward
+    const curH = Math.hypot(vel.x, vel.z);
+    if (hasInput) {
+      _fwd.copy(moveDir);
+    } else if (curH > 1.5) {
+      _fwd.set(vel.x / curH, 0, vel.z / curH);
+    } else {
+      _fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    }
+
+    // Preserve fast swing momentum while granting a punchy character directional surge!
+    const targetH = Math.min(MAX_AIR_REDIRECT_CAP, Math.max(curH * 0.96 + 2.4, profile.airFwd));
+    if (hasInput && curH > 2) {
+      // Smoothly redirect existing momentum into the new input direction (feels ultra fluid!)
+      const blend = 0.72;
+      let nx = (vel.x / curH) * (1 - blend) + _fwd.x * blend;
+      let nz = (vel.z / curH) * (1 - blend) + _fwd.z * blend;
+      const nl = Math.hypot(nx, nz) || 1;
+      nx /= nl; nz /= nl;
+      vel.x = nx * targetH;
+      vel.z = nz * targetH;
+    } else {
+      vel.x = _fwd.x * targetH;
+      vel.z = _fwd.z * targetH;
+    }
+
+    vel.y = Math.max(vel.y * 0.3 + profile.airVy * 0.85, profile.airVy);
+
+    holdTimer = profile.holdDuration;
+    floatTimer = profile.airFloatDuration;
+
+    startTrick(profile.airTrick, true);
+    _burstPos.set(pos.x, pos.y + 0.3, pos.z);
+    vfx.jumpBurst?.(_burstPos, charId, 'air');
+    audio.jump?.(charId, 'air');
+    onFovKick?.(profile.fovKickAir);
+    onShake?.(profile.shakeAir);
+    return true;
+  }
+
+  /**
+   * Per-frame jump logic called from player.js when not swinging/climbing/attacking.
+   * Returns { jumped: boolean, gravityScale: number, airControl: number }.
+   */
+  function updateFree(dt, { pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw }) {
+    wallKickCd = Math.max(0, wallKickCd - dt);
+    calloutTimer = Math.max(0, calloutTimer - dt);
+
+    if (jumpPressed) bufferTimer = BUFFER_TIME;
+    else bufferTimer = Math.max(0, bufferTimer - dt);
+
+    if (grounded) {
+      if (!wasGrounded && jumpedThisAir) {
+        chainTimer = CHAIN_WINDOW;
+        jumpedThisAir = false;
+      }
+      coyoteTimer = COYOTE_TIME;
+      airJumpsLeft = 1;
+      holdTimer = 0;
+      floatTimer = 0;
+      hasLastWall = false;
+      sameWallUsed = false;
+      if (trickSpec) clearTrick();
+    } else {
+      coyoteTimer = Math.max(0, coyoteTimer - dt);
+    }
+    wasGrounded = grounded;
+
+    if (chainTimer > 0) {
+      chainTimer = Math.max(0, chainTimer - dt);
+      if (chainTimer <= 0) chain = 0;
+    }
+
+    let jumped = false;
+    let wallKicked = false;
+
+    if (bufferTimer > 0) {
+      if (grounded || coyoteTimer > 0) {
+        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint);
+      } else if (jumpPressed) {
+        // Check mid-air wall-kick first when close to a building wall
+        if (wallKickCd <= 0) {
+          const hit = findKickWall(pos, yaw);
+          if (hit) {
+            _wallN.copy(hit.normal);
+            const sameWall = hasLastWall && sameWallUsed && _wallN.dot(_lastWallN) > 0.82;
+            if (!sameWall) {
+              wallKicked = doWallKick(pos, vel, _wallN, moveDir, hasInput, hit.point, false);
+              jumped = wallKicked;
+            }
+          }
+        }
+        // Otherwise fire the character's signature double-jump!
+        if (!wallKicked && airJumpsLeft > 0) {
+          jumped = doAirJump(pos, vel, moveDir, hasInput, yaw);
+        }
+      }
+    }
+
+    // Advance active trick clock
+    if (trickSpec) {
+      trickElapsed += dt;
+      if (trickElapsed >= trickSpec.duration) clearTrick();
+    }
+
+    // Compute dynamic gravity scale for variable arc & character apex float
+    const profile = getJumpProfile(currentCharId());
+    let gravityScale = 1.0;
+    if (!grounded) {
+      if (floatTimer > 0) {
+        floatTimer = Math.max(0, floatTimer - dt);
+        // Strongest float near the apex so Gwen feels like she's gliding on air
+        if (vel.y > -6) gravityScale = Math.min(gravityScale, profile.airFloatGravity);
+      }
+      if (holdTimer > 0 && spaceHeld && vel.y > 0) {
+        holdTimer = Math.max(0, holdTimer - dt);
+        gravityScale = Math.min(gravityScale, profile.holdGravity);
+      } else if (!spaceHeld) {
+        holdTimer = 0;
+      }
+    }
+
+    return { jumped, wallKicked, gravityScale, airControl: profile.airControl };
+  }
+
+  /**
+   * Tick timers cleanly even while swinging/climbing/attacking.
+   */
+  function tickPassive(dt, { grounded, swinging, climbing, combatActive }) {
+    calloutTimer = Math.max(0, calloutTimer - dt);
+    wallKickCd = Math.max(0, wallKickCd - dt);
+    if (swinging || climbing) {
+      onSwingOrClimbReset();
+      wasGrounded = false;
+      return;
+    }
+    if (combatActive) {
+      if (trickSpec) clearTrick();
+      if (grounded) {
+        airJumpsLeft = 1;
+        coyoteTimer = COYOTE_TIME;
+      }
+      wasGrounded = grounded;
+      return;
+    }
+    if (trickSpec) {
+      trickElapsed += dt;
+      if (grounded || trickElapsed >= trickSpec.duration) clearTrick();
+    }
+  }
+
+  function getJumpState() {
+    if (!trickSpec) return null;
+    _jumpState.id = trickId;
+    _jumpState.u = Math.min(1, trickElapsed / trickSpec.duration);
+    _jumpState.seq = seq;
+    return _jumpState;
+  }
+
+  function getHudInfo() {
+    const profile = getJumpProfile(currentCharId());
+    return {
+      airLabel: profile.airLabel,
+      airReady: airJumpsLeft > 0,
+      chain,
+      activeTrick: trickSpec?.label ?? null,
+      callout: calloutTimer > 0 ? calloutText : '',
+    };
+  }
+
+  return {
+    updateFree,
+    tickPassive,
+    doWallKick,
+    triggerSwingFlip,
+    reset,
+    getJumpState,
+    getHudInfo,
+    get active() { return Boolean(trickSpec); },
+    get activeId() { return trickId; },
+    get progress() { return trickSpec ? Math.min(1, trickElapsed / trickSpec.duration) : 0; },
+    get seq() { return seq; },
+    get airJumpsLeft() { return airJumpsLeft; },
+    get chain() { return chain; },
+  };
+}

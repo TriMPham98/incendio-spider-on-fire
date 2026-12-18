@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getAttack, getCharacterStyle } from './attackData.js';
+import { getJumpTrick } from './jumpData.js';
 
 // ===========================================================================
 // Per-character 3D combat VFX:
@@ -177,6 +178,8 @@ export function createAttackVfx(scene) {
 
   let elapsed = 0;
   let lastBurstKey = '';
+  let lastJumpBurstKey = '';
+  let jumpTrailAcc = 0;
 
   function writeTube(geo, radius) {
     const arr = geo.attributes.position.array;
@@ -241,6 +244,18 @@ export function createAttackVfx(scene) {
     burst(origin, charId, 28, 9, 3.5);
   }
 
+  function jumpBurst(origin, charId, kind = 'ground') {
+    if (kind === 'air') {
+      triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34);
+    } else if (kind === 'wall') {
+      burst(origin, charId, 18, 7.5, 2.4);
+    } else if (kind === 'chain') {
+      triggerShockwave(origin, charId, 1.9, 0.24);
+    } else {
+      burst(origin, charId, 10, 4.5, 1.6);
+    }
+  }
+
   function renderWebStrand(slot, handObj, target, style, u, pullPeak, sideSign) {
     handObj.getWorldPosition(_start);
     _end.copy(target);
@@ -300,7 +315,7 @@ export function createAttackVfx(scene) {
     webMeshes[slot].visible = webGlowMeshes[slot].visible = pullFade > 0.02;
   }
 
-  function update(dt, { rootPos, facing, gauntlets, attack, charId }) {
+  function update(dt, { rootPos, facing, gauntlets, attack, jump, charId }) {
     elapsed += dt;
 
     // 1. Particle pool simulation (skip GPU upload when empty)
@@ -449,6 +464,32 @@ export function createAttackVfx(scene) {
       lastBurstKey = '';
     }
 
+    // 2b. Active jump trick VFX (burst on remote trick start + stylish aerial particle trail)
+    const jumpSpec = jump ? getJumpTrick(jump.id) : null;
+    if (jumpSpec) {
+      const jKey = `${jump.id}:${jump.seq ?? 0}`;
+      if (jKey !== lastJumpBurstKey) {
+        lastJumpBurstKey = jKey;
+        // Emit burst automatically if not already triggered locally (great for remote LAN players!)
+        if (jump.remote) {
+          _p.set(rootPos.x, rootPos.y + 0.25, rootPos.z);
+          jumpBurst(_p, jumpSpec.char ?? charId, jumpSpec.kind);
+        }
+      }
+      if (jumpSpec.trail && gauntlets) {
+        jumpTrailAcc += dt * (jumpSpec.kind === 'air' ? 38 : 24);
+        while (jumpTrailAcc >= 1) {
+          jumpTrailAcc -= 1;
+          const handObj = gauntlets[(pCursor & 1)];
+          handObj.getWorldPosition(_p);
+          burst(_p, jumpSpec.char ?? charId, 1, 2.2, 0.8);
+        }
+      }
+    } else {
+      lastJumpBurstKey = '';
+      jumpTrailAcc = 0;
+    }
+
     // 3. Standalone ground-slam / hit shockwave pulse
     if (!ringHandledByAttack) {
       if (pulseAge < pulseDur) {
@@ -490,5 +531,5 @@ export function createAttackVfx(scene) {
     pGeo.dispose(); pMat.dispose();
   }
 
-  return { update, burst, triggerShockwave, dispose };
+  return { update, burst, triggerShockwave, jumpBurst, dispose };
 }

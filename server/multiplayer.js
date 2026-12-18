@@ -70,6 +70,11 @@ function sanitizeState(raw) {
       state.tz = finite(raw.tz, state.z);
     }
   }
+  if (typeof raw.jp === 'string' && raw.jp.length <= 28) {
+    state.jp = raw.jp;
+    state.ju = Math.max(0, Math.min(1, finite(raw.ju, 0)));
+    state.jq = finite(raw.jq, 0);
+  }
   return state;
 }
 

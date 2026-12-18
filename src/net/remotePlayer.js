@@ -3,6 +3,7 @@ import { buildHero, buildEmbers, animate, lerpAngle } from '../player/hero.js';
 import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
 import { getAttack } from '../player/attackData.js';
+import { getJumpTrick } from '../player/jumpData.js';
 import { WORLD } from '../world/config.js';
 import { getPlayerPalette } from './palettes.js';
 
@@ -281,6 +282,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let atkHasTarget = false;
   const atkTarget = new THREE.Vector3();
   const _atkState = { id: null, u: 0, seq: 0, target: null };
+  let jumpId = null;
+  let jumpU = 0;
+  let jumpSeq = 0;
+  const _jumpState = { id: null, u: 0, seq: 0, remote: true };
   let extend = 0;
   let lastAttachCount = -1;
   let time = 0;
@@ -325,6 +330,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       atkId = null;
       atkU = 0;
       atkHasTarget = false;
+    }
+
+    if (typeof s.jp === 'string' && getJumpTrick(s.jp)) {
+      jumpId = s.jp;
+      jumpU = s.ju || 0;
+      jumpSeq = s.jq || 0;
+    } else {
+      jumpId = null;
+      jumpU = 0;
     }
 
     if (swinging) {
@@ -394,6 +408,21 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     }
 
+    let jumpState = null;
+    if (jumpId) {
+      const jSpec = getJumpTrick(jumpId);
+      if (jSpec) {
+        jumpU = Math.min(1, jumpU + dt / jSpec.duration);
+        _jumpState.id = jumpId;
+        _jumpState.u = jumpU;
+        _jumpState.seq = jumpSeq;
+        jumpState = _jumpState;
+        if (jumpU >= 1 && sincePacket > 0.12) jumpId = null;
+      } else {
+        jumpId = null;
+      }
+    }
+
     animate(rig, dt, {
       swinging,
       zipping,
@@ -410,6 +439,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       time,
       point: pointing && !swinging && !climbing && !atkState ? pointTarget : null,
       attack: atkState,
+      jump: jumpState,
+      charId: skin.wanted,
     });
     skin.update();
     root.updateMatrixWorld(true);
@@ -418,6 +449,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       facing,
       gauntlets: rig.gauntlets,
       attack: atkState,
+      jump: jumpState,
       charId: skin.wanted,
     });
 
