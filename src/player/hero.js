@@ -224,37 +224,37 @@ const SWING_POSES = {
 // Legs: [leadLeg, trailLeg, leadKnee, trailKnee, leadFoot, trailFoot]
 const ZIP_PROFILES = {
   incendio: {
-    flare: 1.00, arch: -0.30, catchLean: 0.20, propelLean: -0.10, propelFore: -0.26, propelArmZ: 0.34, twist: 0.10,
-    catchLegs: [-0.86, -0.52, 1.42, 1.08, 0.28, 0.34],
-    driveLegs: [ 0.32,  0.56, 0.26, 0.44, 0.72, 0.76],
-    legSpread: [0.14, 0.06], w: 18, z: 0.70,
+    flare: 1.05, arch: -0.52, catchLean: 0.46, propelLean: -0.16, propelFore: -0.22, propelArmZ: 0.38, twist: 0.18,
+    catchLegs: [-1.18, -0.76, 1.74, 1.36, 0.24, 0.34],
+    driveLegs: [ 0.48,  0.84, 0.16, 0.26, 0.84, 0.88],
+    legSpread: [0.16, 0.06], w: 25, z: 0.62,
   },
   peter: {
-    flare: 1.06, arch: -0.34, catchLean: 0.22, propelLean: -0.12, propelFore: -0.26, propelArmZ: 0.36, twist: 0.14,
-    catchLegs: [-1.02, -0.56, 1.62, 1.12, 0.24, 0.36],
-    driveLegs: [ 0.24,  0.62, 0.34, 0.30, 0.72, 0.78],
-    legSpread: [0.18, 0.08], w: 19, z: 0.68,
+    flare: 1.12, arch: -0.56, catchLean: 0.50, propelLean: -0.18, propelFore: -0.22, propelArmZ: 0.40, twist: 0.22,
+    catchLegs: [-1.32, -0.84, 1.88, 1.48, 0.22, 0.34],
+    driveLegs: [ 0.44,  0.88, 0.20, 0.18, 0.84, 0.90],
+    legSpread: [0.20, 0.08], w: 27, z: 0.60,
   },
   miles: {
-    flare: 1.04, arch: -0.28, catchLean: 0.22, propelLean: -0.08, propelFore: -0.30, propelArmZ: 0.38, twist: 0.16,
-    catchLegs: [-0.98, -0.44, 1.56, 0.96, 0.22, 0.34],
-    driveLegs: [ 0.18,  0.64, 0.46, 0.28, 0.66, 0.74],
-    legSpread: [0.16, 0.08], w: 19, z: 0.64,
+    flare: 1.10, arch: -0.48, catchLean: 0.50, propelLean: -0.14, propelFore: -0.26, propelArmZ: 0.42, twist: 0.24,
+    catchLegs: [-1.26, -0.72, 1.82, 1.32, 0.20, 0.32],
+    driveLegs: [ 0.36,  0.90, 0.30, 0.16, 0.78, 0.86],
+    legSpread: [0.18, 0.08], w: 27, z: 0.58,
   },
   gwen: {
-    flare: 0.92, arch: -0.38, catchLean: 0.14, propelLean: -0.18, propelFore: -0.18, propelArmZ: 0.40, twist: 0.10,
-    catchLegs: [-0.78, -0.34, 1.24, 0.72, 0.74, 0.80],
-    driveLegs: [ 0.36,  0.68, 0.12, 0.20, 0.90, 0.92],
-    legSpread: [0.10, 0.04], w: 20, z: 0.72,
+    flare: 0.98, arch: -0.60, catchLean: 0.38, propelLean: -0.24, propelFore: -0.14, propelArmZ: 0.44, twist: 0.16,
+    catchLegs: [-1.10, -0.60, 1.56, 1.08, 0.74, 0.82],
+    driveLegs: [ 0.54,  0.92, 0.08, 0.12, 0.92, 0.96],
+    legSpread: [0.12, 0.04], w: 28, z: 0.64,
   },
   noir: {
-    flare: 0.86, arch: -0.20, catchLean: 0.28, propelLean: 0.06, propelFore: -0.44, propelArmZ: 0.32, twist: 0.08,
-    catchLegs: [-0.76, -0.56, 1.38, 1.22, 0.16, 0.20],
-    driveLegs: [ 0.08,  0.34, 0.66, 0.78, 0.38, 0.42],
-    legSpread: [0.16, 0.10], w: 15, z: 0.78,
+    flare: 0.92, arch: -0.36, catchLean: 0.52, propelLean: 0.02, propelFore: -0.38, propelArmZ: 0.34, twist: 0.14,
+    catchLegs: [-1.06, -0.78, 1.66, 1.46, 0.14, 0.20],
+    driveLegs: [ 0.24,  0.58, 0.44, 0.56, 0.46, 0.52],
+    legSpread: [0.18, 0.10], w: 22, z: 0.70,
   },
 };
-const _zipArm = { pull: 0, rel: 0, overhead: 0.55, flare: 1, propelFore: -0.26, propelArmZ: 0.34, st: 0 };
+const _zipArm = { pull: 0, clench: 0, rel: 0, fling: 0, overhead: 0.55, flare: 1, propelFore: -0.22, propelArmZ: 0.38, st: 0 };
 // Airborne poses per hero: rising, medium fall, skyscraper freefall, Shift head-first dive,
 // and Space skydiver air-brake spread. Pre-allocated objects (zero per-frame allocations).
 const AIR_POSES = {
@@ -416,7 +416,7 @@ export function animate(rig, dt, s) {
   let lArmZ = 0, rArmZ = 0;
   let lLegZ = 0, rLegZ = 0;
   let lean = 0, bob = 0, twist = 0, torsoZ = 0;
-  let hipsY = 0, bodyPitch = 0, bodyRoll = 0, jumpFlip = 0;
+  let hipsY = 0, bodyPitch = 0, bodyRoll = 0, climbLean = 0, jumpFlip = 0;
   // finer joints: limb twist about the bone, ankles, wrists, pelvis roll and shift, gaze
   let lArmY = 0, rArmY = 0, lLegY = 0, rLegY = 0;
   let lFoot = 0, rFoot = 0, lHand = 0, rHand = 0;
@@ -549,10 +549,10 @@ export function animate(rig, dt, s) {
     let webHand = 0;
 
     if (s.zipping) {
-      // 3-stage slingshot web-zip:
-      //   1) Web out: coil & reach straight toward the anchor (thwip)
-      //   2) Lat pull / row heave: one intentional full-body yank past the ribs (grip)
-      //   3) Release web & propel: fling arms back past hips into a streamlined launch (blade)
+      // 3-stage explosive slingshot web-zip:
+      //   1) Web out: deep coiled crunch & full-extension reach straight at the anchor (thwip)
+      //   2) Lat pull / row heave: one violent full-body kip & heave ripping elbows behind ribs (grip)
+      //   3) Release web & propel: fling arms wide/back past hips into a streamlined launch (blade)
       const prof = ZIP_PROFILES[charId] || ZIP_PROFILES.incendio;
       let overhead = 0.55;
       let distToAnchor = Infinity;
@@ -568,38 +568,49 @@ export function animate(rig, dt, s) {
       const released = s.zipReleased ?? (latched && latchAge >= 0.46);
       const relAge = released ? (s.zipReleaseAge ?? Math.max(0, latchAge - 0.46)) : 0;
 
+      // Crisp anticipation load (0..0.055s) -> violent 210ms whip (0.055..0.265s) -> clenched peak contraction
       let pull = 0;
       if (latched) {
         if (released) pull = 1;
-        else if (latchAge < 0.05) pull = 0.08 * smooth(0, 0.05, latchAge);
-        else pull = 0.08 + 0.92 * smooth(0.05, 0.36, latchAge);
+        else if (latchAge < 0.055) pull = 0.05 * smooth(0, 0.055, latchAge);
+        else {
+          const u = smooth(0.055, 0.265, latchAge);
+          pull = 0.05 + 0.95 * Math.pow(u, 0.68);
+        }
       }
-      const rel = released ? smooth(0, 0.28, relAge) : 0;
+      const rel = released ? smooth(0, 0.22, relAge) : 0;
+      // Muscular overshoot clench at heave peak + whip-back fling impulse right on web release
+      const clench = latched && !released
+        ? Math.sin(clamp((latchAge - 0.20) / 0.20, 0, 1) * Math.PI)
+        : 0;
+      const fling = released
+        ? Math.sin(clamp(relAge / 0.24, 0, 1) * Math.PI)
+        : 0;
       const approach = latched && distToAnchor < 9.5 ? 1 - smooth(3.5, 9.5, distToAnchor) : 0;
       if (approach > 0.01) pull = Math.max(pull, 0.85 * approach);
 
-      const drive = Math.pow(pull, 0.9);
+      const drive = Math.pow(pull, 0.82);
       const leadSign = swingHand === 1 ? 1 : -1;
 
-      // Spine, pitch & pelvis: hinged reach -> proud open-chest heave -> streamlined forward launch
-      const heaveLean = (prof.catchLean - 0.08 * overhead) * (1 - drive) + prof.arch * drive;
+      // Spine, pitch & pelvis: deep coiled crunch -> massive chest-out kip arch -> head-first torpedo
+      const heaveLean = (prof.catchLean - 0.10 * overhead) * (1 - drive) + (prof.arch - 0.08 * clench) * drive;
       lean = heaveLean + (prof.propelLean - heaveLean) * rel;
-      const heavePitch = (0.04 - 0.14 * overhead) * (1 - drive) - 0.22 * drive;
-      bodyPitch = heavePitch + (0.10 - heavePitch) * rel;
-      bob = -0.05 * (1 - drive) + 0.09 * drive - 0.04 * rel;
-      hipsPZ = -0.05 * (1 - drive) + 0.08 * drive - 0.03 * rel;
-      hipsY = leadSign * prof.twist * (0.65 * drive - 0.35 * (1 - drive)) * (1 - 0.45 * rel);
-      twist = -hipsY * 0.7 - st * 0.16;
-      torsoZ += st * 0.16;
-      headX = (-0.14 * (1 - drive) - 0.10 * drive) + (-0.28 - (-0.10)) * rel;
+      const heavePitch = (0.16 - 0.14 * overhead) * (1 - drive) + (-0.38 - 0.08 * clench) * drive;
+      bodyPitch = heavePitch + (0.20 - heavePitch) * rel;
+      bob = -0.14 * (1 - drive) + (0.15 + 0.03 * clench) * drive - 0.05 * rel;
+      hipsPZ = -0.13 * (1 - drive) + (0.15 + 0.04 * clench) * drive - 0.04 * rel;
+      hipsY = leadSign * prof.twist * (0.78 * drive + 0.22 * clench - 0.42 * (1 - drive)) * (1 - 0.55 * rel);
+      twist = -hipsY * 0.72 - st * 0.18;
+      torsoZ += st * 0.18 + leadSign * 0.06 * clench;
+      headX = (0.08 * (1 - drive) - (0.22 + 0.06 * clench) * drive) + (-0.36 - (-0.22)) * rel;
 
-      // Legs: coiled catch -> explosive staggered drive -> sleek propelled trail (tucking before arrival)
+      // Legs: tight chest-tuck coil -> violent full-body kip snap-kick -> sleek propelled trail
       const cL = prof.catchLegs, dL = prof.driveLegs;
-      const flutter = rel * Math.sin(s.time * 13.5) * 0.035;
-      let leadLeg = cL[0] + (dL[0] - cL[0]) * drive + flutter;
-      let trailLeg = cL[1] + (dL[1] - cL[1]) * drive - flutter;
-      let leadKnee = cL[2] + (dL[2] - cL[2]) * drive;
-      let trailKnee = cL[3] + (dL[3] - cL[3]) * drive;
+      const flutter = rel * Math.sin(s.time * 15) * 0.035;
+      let leadLeg = cL[0] + (dL[0] - cL[0]) * drive + 0.06 * clench + flutter;
+      let trailLeg = cL[1] + (dL[1] - cL[1]) * drive + 0.06 * clench - flutter;
+      let leadKnee = Math.max(0.06, cL[2] + (dL[2] - cL[2]) * drive - 0.04 * clench);
+      let trailKnee = Math.max(0.06, cL[3] + (dL[3] - cL[3]) * drive - 0.04 * clench);
       let leadFoot = cL[4] + (dL[4] - cL[4]) * drive;
       let trailFoot = cL[5] + (dL[5] - cL[5]) * drive;
       if (approach > 0.01) {
@@ -619,12 +630,14 @@ export function animate(rig, dt, s) {
       const legSp = prof.legSpread[0] + (prof.legSpread[1] - prof.legSpread[0]) * drive;
       lLegZ = -legSp; rLegZ = legSp;
 
-      // Wrists flick on web shoot, grip tight through heave, then knife back on release propel
+      // Wrists snap on web cast, clench hard on heave, then knife back on release fling
       const castFlick = !latched ? (1 - smooth(0, 0.10, age)) : 0;
-      lHand = rHand = (-0.45 * castFlick + 0.16 * drive) * (1 - rel) - 0.16 * rel;
+      lHand = rHand = (-0.52 * castFlick + (0.24 + 0.10 * clench) * drive) * (1 - rel) - (0.22 + 0.14 * fling) * rel;
 
       _zipArm.pull = pull;
+      _zipArm.clench = clench;
       _zipArm.rel = rel;
+      _zipArm.fling = fling;
       _zipArm.overhead = overhead;
       _zipArm.flare = prof.flare;
       _zipArm.propelFore = prof.propelFore;
@@ -798,9 +811,14 @@ export function animate(rig, dt, s) {
     const rX = clamp((hA.reachX - hB.reachX) * 0.5, -1, 1);
     const drive = clamp(rY + rX * 0.75, -1, 1);
     const lA = hA.lift, lB = hB.lift;
-    const toSide = side / Math.max(climbSpeed, 1) * m;
-    const down = pos(-s.climbVel) / Math.max(climbSpeed, 1) * m;
-    const upAmt = pos(s.climbVel) / Math.max(climbSpeed, 1) * m;
+    // Transform wall velocity into the climber's rotated body frame so head/trunk/lean
+    // behave identically whether crawling upright, sideways, diagonally, or head-down.
+    const cr = Math.cos(g.rotation.z), sr = Math.sin(g.rotation.z);
+    const localSide = side * cr + s.climbVel * sr;
+    const localUp = -side * sr + s.climbVel * cr;
+    const toSide = localSide / Math.max(climbSpeed, 1) * m;
+    const down = pos(-localUp) / Math.max(climbSpeed, 1) * m;
+    const upAmt = pos(localUp) / Math.max(climbSpeed, 1) * m;
     const still = (1 - m) * Math.sin(s.time * 1.6);
 
     // idle wall-cling micro life: subtle weight settle & glancing out over the city
@@ -875,7 +893,8 @@ export function animate(rig, dt, s) {
     const idleHeadX = -0.14 + style.headOff + cid.pitch;
     headX = idleHeadX + (moveHeadX + style.headOff - idleHeadX) * m;
     headY = cid.yaw * (1 - m) + moveHeadY * m;
-    bodyRoll = -0.34 * toSide; // shoulders lead a sideways crawl cleanly without extreme tilt
+    climbLean = -0.34 * toSide; // shoulders lead a sideways strafe cleanly without extreme tilt
+    bodyRoll = (s.climbRoll ?? 0) + climbLean;
 
     if (s.wallClear) { // stepping out around a marquee or billboard lip
       bob -= 0.06; hipsPZ -= 0.06; lean += 0.12;
@@ -1237,7 +1256,7 @@ export function animate(rig, dt, s) {
     gaze.t = gaze.on ? (moving ? 1 : 2.5) + Math.random() * 2.5 : 0.8 + Math.random() * (moving ? 3 : 1.6);
   }
   let gazeOn = 0;
-  const wallIdleLook = s.climbing && (rig._crawl ?? 0) < 0.25;
+  const wallIdleLook = s.climbing && (rig._crawl ?? 0) < 0.25 && Math.cos(g.rotation.z) > 0.7;
   if (s.look && g.parent && headTrack > 0.5 && (!s.climbing || wallIdleLook) && !s.swinging && !wallRun && flip <= 0) {
     const p = g.parent.position;
     const dx = s.look.x - p.x, dy = s.look.y - (p.y + 1.65), dz = s.look.z - p.z;
@@ -1330,6 +1349,7 @@ export function animate(rig, dt, s) {
 
   // ---- whole-body orientation: pitch (tilt + flip + attack pitch) and roll about the body centre
   const posed = Boolean(atkSpec || jumpSpec);
+  const zipPose = Boolean(zipArm);
   let rollT = bodyRoll;
   const yaw = g.rotation.y;
   if (dt > 0 && !posed) {
@@ -1361,9 +1381,9 @@ export function animate(rig, dt, s) {
   // the whole body tips into a start and back against a stop, then rocks upright
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch);
-  g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed ? 18 : 10) + totalFlip + sway;
+  g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed || zipPose ? 18 : 10) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
-  g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : 9, 0.8);
+  g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : (s.climbing ? 11 : 9), s.climbing ? 0.88 : 0.8, !posed);
   _v.set(0, 1, 0).applyEuler(g.rotation);
   g.position.set(-_v.x, 1 - _v.y, -_v.z);
   // Vertical wall-run pitches back so the body stands perpendicular to the facade: pull the
@@ -1384,14 +1404,14 @@ export function animate(rig, dt, s) {
   }
 
   // ---- trunk
-  hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || land > 0.3 ? 26 : 18, 0.85);
-  hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed ? 26 : 14, 0.82, false);
+  hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || zipPose || land > 0.3 ? 26 : 18, zipPose ? 0.68 : 0.85);
+  hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed || zipPose ? 26 : 14, zipPose ? 0.68 : 0.82, false);
   hips.rotation.z = spring(rig, 'hipsZ', hipsZ, dt, 14, 0.8);
   hips.position.x = spring(rig, 'hipsPX', hipsPX, dt, 12, 0.85);
-  hips.position.z = spring(rig, 'hipsPZ', hipsPZ, dt, 10, 0.85);
-  torso.rotation.x = spring(rig, 'lean', lean, dt, posed ? Math.min(w, 24) : Math.min(w, 14), Math.max(z, 0.7));
-  torso.rotation.y = spring(rig, 'twist', twist, dt, posed ? 24 : 8, 0.8);
-  torso.rotation.z = spring(rig, 'torsoZ', torsoZ, dt, posed ? 22 : 12, 0.82);
+  hips.position.z = spring(rig, 'hipsPZ', hipsPZ, dt, zipPose ? 22 : 10, zipPose ? 0.68 : 0.85);
+  torso.rotation.x = spring(rig, 'lean', lean, dt, posed ? Math.min(w, 24) : zipPose ? 24 : Math.min(w, 14), zipPose ? 0.60 : Math.max(z, 0.7));
+  torso.rotation.y = spring(rig, 'twist', twist, dt, posed || zipPose ? 24 : 8, zipPose ? 0.68 : 0.8);
+  torso.rotation.z = spring(rig, 'torsoZ', torsoZ, dt, posed || zipPose ? 22 : 12, 0.82);
   torso.rotation.x -= rig.breath * 0.012; // the ribs open on the inhale
   torso.scale.y = 1 + rig.breath * 0.01;
   // keep the gaze steadier than the body: counter part of the pitch and roll
@@ -1399,61 +1419,66 @@ export function animate(rig, dt, s) {
     + (-torso.rotation.x * 0.5 - (s.swinging ? s.tilt * 0.35 : 0)) * headTrack;
   head.rotation.y = spring(rig, 'headY', headY, dt, 8, 0.9)
     - (posed ? torso.rotation.y * 0.45 : (hips.rotation.y + torso.rotation.y) * 0.6);
-  head.rotation.z = -g.rotation.z * 0.4 - torso.rotation.z * 0.35;
+  const headCounterRoll = s.climbing ? climbLean : g.rotation.z;
+  head.rotation.z = -headCounterRoll * 0.4 - torso.rotation.z * 0.35;
 
   // ---- targeted arm aiming (rope swing, web-sling cast, OR web-zipline lat pull / row)
   let rArmW = w, rArmZt = z;
   let lArmW = w, lArmZt = z;
   if (zipArm) {
     const p = zipArm.pull;
+    const cl = zipArm.clench;
     const rel = zipArm.rel;
+    const fl = zipArm.fling;
     const oh = zipArm.overhead;
     const flare = zipArm.flare;
     const st = zipArm.st;
-    const midFlare = Math.sin(p * Math.PI) * 0.22 * flare * (1 - rel);
-    const heaveFore = -0.10 + (-1.76 + 0.10) * Math.pow(p, 0.85);
-    const foreBend = heaveFore + (zipArm.propelFore - heaveFore) * rel;
-    const peakX = 0.82 + (0.35 - 0.82) * oh;
-    const peakZ = (0.56 + (0.82 - 0.56) * oh) * flare;
-    const peakY = 0.28 + (0.75 - 0.28) * oh;
+    const midFlare = Math.sin(p * Math.PI) * 0.42 * flare * (1 - rel);
+    const heaveFore = -0.05 + (-1.94 + 0.05) * Math.pow(p, 0.78) - 0.06 * cl;
+    const foreBend = Math.min(-0.05, heaveFore + (zipArm.propelFore - heaveFore) * rel + 0.06 * fl);
+    const peakX = (1.16 + (0.72 - 1.16) * oh) + 0.10 * cl;
+    const peakZ = (0.64 + (0.90 - 0.64) * oh) * flare + 0.08 * cl;
+    const peakY = 0.42 + (0.90 - 0.42) * oh;
+    const propelX = 0.88 + 0.22 * fl;
+    const propelZ = zipArm.propelArmZ + 0.24 * fl;
     if (aimTarget && rel < 0.99) torso.updateWorldMatrix(true, false);
 
     // Arm L (side -1, model right)
-    let reachLX = -2.65 + 0.75 * (1 - oh), reachLZ = -0.14;
+    let reachLX = -2.75 + 0.75 * (1 - oh), reachLZ = -0.14;
     if (aimTarget && rel < 0.99) {
       _v.copy(aimTarget);
       torso.worldToLocal(_v).sub(armL.pivot.position).normalize();
       const raw = Math.atan2(-_v.z, -_v.y);
-      reachLX = clamp(raw > 0.8 ? raw - TAU : raw, -2.95, -0.85);
+      reachLX = clamp(raw > 0.8 ? raw - TAU : raw, -2.98, -0.85);
       reachLZ = clamp(Math.asin(clamp(_v.x, -1, 1)) - 0.10, -1.2, 1.2);
     }
     const heaveLX = reachLX + (peakX - reachLX) * p;
     const heaveLZ = reachLZ + (-peakZ - reachLZ) * p - midFlare;
     const heaveLY = -peakY * p;
-    lArm = heaveLX + (0.62 - heaveLX) * rel - st * 0.08 * p;
-    lArmZ = heaveLZ + (-zipArm.propelArmZ - heaveLZ) * rel;
-    lArmY = heaveLY + (-0.16 - heaveLY) * rel;
+    lArm = heaveLX + (propelX - heaveLX) * rel - st * 0.10 * p;
+    lArmZ = heaveLZ + (-propelZ - heaveLZ) * rel;
+    lArmY = heaveLY + (-0.22 - heaveLY) * rel;
     lFore = foreBend;
 
     // Arm R (side +1, model left)
-    let reachRX = -2.65 + 0.75 * (1 - oh), reachRZ = 0.14;
+    let reachRX = -2.75 + 0.75 * (1 - oh), reachRZ = 0.14;
     if (aimTarget && rel < 0.99) {
       _v.copy(aimTarget);
       torso.worldToLocal(_v).sub(armR.pivot.position).normalize();
       const raw = Math.atan2(-_v.z, -_v.y);
-      reachRX = clamp(raw > 0.8 ? raw - TAU : raw, -2.95, -0.85);
+      reachRX = clamp(raw > 0.8 ? raw - TAU : raw, -2.98, -0.85);
       reachRZ = clamp(Math.asin(clamp(_v.x, -1, 1)) + 0.10, -1.2, 1.2);
     }
     const heaveRX = reachRX + (peakX - reachRX) * p;
     const heaveRZ = reachRZ + (peakZ - reachRZ) * p + midFlare;
     const heaveRY = peakY * p;
-    rArm = heaveRX + (0.62 - heaveRX) * rel + st * 0.08 * p;
-    rArmZ = heaveRZ + (zipArm.propelArmZ - heaveRZ) * rel;
-    rArmY = heaveRY + (0.16 - heaveRY) * rel;
+    rArm = heaveRX + (propelX - heaveRX) * rel + st * 0.10 * p;
+    rArmZ = heaveRZ + (propelZ - heaveRZ) * rel;
+    rArmY = heaveRY + (0.22 - heaveRY) * rel;
     rFore = foreBend;
 
-    lArmW = rArmW = 24;
-    lArmZt = rArmZt = 0.80;
+    lArmW = rArmW = 30;
+    lArmZt = rArmZt = 0.64;
   } else if ((aimR || aimL) && aimTarget) {
     torso.updateWorldMatrix(true, false);
     if (aimR) {
@@ -1476,16 +1501,16 @@ export function animate(rig, dt, s) {
   armR.pivot.rotation.x = spring(rig, 'rArm', rArm, dt, rArmW, rArmZt, !zipArm);
   armL.pivot.rotation.z = spring(rig, 'lArmZ', lArmZ, dt, lArmW, lArmZt);
   armR.pivot.rotation.z = spring(rig, 'rArmZ', rArmZ, dt, rArmW, rArmZt);
-  armL.fore.rotation.x = spring(rig, 'lFore', lFore, dt, zipArm ? 24 : aimL ? 22 : w, zipArm ? 0.82 : aimL ? 0.9 : z);
-  armR.fore.rotation.x = spring(rig, 'rFore', rFore, dt, zipArm ? 24 : aimR ? 22 : w, zipArm ? 0.82 : aimR ? 0.9 : z);
+  armL.fore.rotation.x = zipArm ? Math.min(-0.05, spring(rig, 'lFore', lFore, dt, 30, 0.72)) : spring(rig, 'lFore', lFore, dt, aimL ? 22 : w, aimL ? 0.9 : z);
+  armR.fore.rotation.x = zipArm ? Math.min(-0.05, spring(rig, 'rFore', rFore, dt, 30, 0.72)) : spring(rig, 'rFore', rFore, dt, aimR ? 22 : w, aimR ? 0.9 : z);
   legL.pivot.rotation.x = spring(rig, 'lLeg', lLeg, dt, w, z);
   legR.pivot.rotation.x = spring(rig, 'rLeg', rLeg, dt, w, z);
   legL.pivot.rotation.z = spring(rig, 'lLegZ', lLegZ, dt, w, z);
   legR.pivot.rotation.z = spring(rig, 'rLegZ', rLegZ, dt, w, z);
   legL.shin.rotation.x = Math.max(0, spring(rig, 'lKnee', lKnee, dt, w, z)); // knees never hyperextend
   legR.shin.rotation.x = Math.max(0, spring(rig, 'rKnee', rKnee, dt, w, z));
-  armL.pivot.rotation.y = spring(rig, 'lArmY', aimL ? 0 : lArmY, dt, zipArm ? 20 : 14, 0.85);
-  armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 20 : 14, 0.85);
+  armL.pivot.rotation.y = spring(rig, 'lArmY', aimL ? 0 : lArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
+  armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   legL.pivot.rotation.y = spring(rig, 'lLegY', lLegY, dt, 14, 0.85);
   legR.pivot.rotation.y = spring(rig, 'rLegY', rLegY, dt, 14, 0.85);
   legL.foot.rotation.x = spring(rig, 'lFoot', lFoot, dt, w, z);

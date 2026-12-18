@@ -283,6 +283,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let grounded = true;
   let climbing = false;
   let climbVel = 0;
+  let climbRoll = 0;
   let sprint = false;
   let diving = false;
   let spread = 0;
@@ -334,6 +335,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     grounded = Boolean(s.g);
     climbing = Boolean(s.cl);
     climbVel = s.cv || 0;
+    climbRoll = s.cr || 0;
     sprint = Boolean(s.sp);
     diving = Boolean(s.dv);
     spread = s.sr || 0;
@@ -523,6 +525,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       grounded,
       climbing,
       climbVel,
+      climbRoll: climbing ? climbRoll : 0,
       wallYaw: Math.round(targetFacing / (Math.PI / 2)) * (Math.PI / 2), // walls are axis-aligned
       grid,
       climbSide: climbing ? vel.x * Math.cos(facing) - vel.z * Math.sin(facing) : 0,

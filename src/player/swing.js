@@ -57,8 +57,8 @@ export const SWING = {
   SUBSTEP: 1 / 120,
   // zip
   ZIP_ACCEL: 44,          // m/s^2 base pull along the line (elastic yank, not rocket thrust)
-  ZIP_BURST: 1.35,        // initial elastic snap multiplier over ZIP_BURST_TIME
-  ZIP_BURST_TIME: 0.30,   // s of elastic snap right after latch
+  ZIP_BURST: 1.70,        // peak heave surge multiplier synchronized with the lat-row whip
+  ZIP_BURST_TIME: 0.40,   // s window for the heave surge after latch
   ZIP_PULL_TIME: 0.46,    // s after latch for the full-body lat row heave before releasing the webs to propel forward
   ZIP_MAX_SPEED: 30,      // m/s cruise speed cap for upward/level zips
   ZIP_DOWN_MAX_SPEED: 34, // m/s speed cap for downward zips (gravity-assisted)
@@ -535,7 +535,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         const bf = Math.max(0, (d - P.ZIP_ARRIVE) / Math.max(0.5, P.ZIP_BRAKE_DIST - P.ZIP_ARRIVE));
         targetSpd = 18 + (targetSpd - 18) * bf;
       }
-      const burst = 1 + (P.ZIP_BURST - 1) * Math.max(0, 1 - latchAge / P.ZIP_BURST_TIME);
+      // Sync velocity surge with the lat-row heave: taut catch -> explosive heave yank -> clean cruise
+      let burst = 1;
+      if (latchAge < 0.055) {
+        burst = 0.65 + 0.35 * (latchAge / 0.055);
+      } else if (latchAge < P.ZIP_BURST_TIME) {
+        const bu = (latchAge - 0.055) / (P.ZIP_BURST_TIME - 0.055);
+        burst = 1 + (P.ZIP_BURST - 1) * Math.sin(bu * Math.PI);
+      }
       const vr = vel.dot(nn); // negative when moving toward anchor
       const vToward = -vr;
       if (vToward < targetSpd) {

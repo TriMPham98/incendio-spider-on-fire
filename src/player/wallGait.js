@@ -44,6 +44,7 @@ export function createWallGait() {
     home: new THREE.Vector3(),
     swing: -1, // 0..1 while reaching for the next hold, -1 planted
     fastSwing: false, // half-step take-off from rest finishes quickly so the other pair doesn't over-stretch
+    trackHome: false, // true when pivot-stepping in place during camera/body rotation
     armed: true, // may start the swing of this cycle
     lift: 0, // 0..1 peeled off the wall
     grip: 1, // 0..1 how much it has a hold at all
@@ -53,6 +54,7 @@ export function createWallGait() {
   }));
   const into = new THREE.Vector3(0, 0, 1), probe = new THREE.Vector3();
   const right = new THREE.Vector3(1, 0, 0), dir = new THREE.Vector3(), target = new THREE.Vector3();
+  const rightR = new THREE.Vector3(1, 0, 0), upR = new THREE.Vector3(0, 1, 0), delta = new THREE.Vector3();
   let active = false, wasMoving = false;
   let phase = 0, curRoll = 0;
 
@@ -132,17 +134,23 @@ export function createWallGait() {
     update(dt, root, yaw, roll, side, up, skid = false, grid = null, opts = null) {
       right.set(Math.cos(yaw), 0, -Math.sin(yaw));
       into.set(Math.sin(yaw), 0, Math.cos(yaw));
+      let dRoll = roll - curRoll;
+      dRoll = Math.atan2(Math.sin(dRoll), Math.cos(dRoll));
+      const rollRate = active && dt > 0 ? Math.abs(dRoll) / dt : 0;
+      const turning = rollRate > 0.25;
       curRoll = roll;
       const speed = Math.hypot(side, up);
       const moving = speed > 0.15 && !skid;
       const cr = Math.cos(roll), sr = Math.sin(roll);
+      rightR.set(right.x * cr, sr, right.z * cr);
+      upR.set(-right.x * sr, cr, -right.z * sr);
       const sc = opts?.scale ?? 1;
       for (const l of limbs) {
         const bx = (l.isHand ? (opts?.handX ?? Math.abs(l.x)) : (opts?.footX ?? Math.abs(l.x))) * l.side * sc;
         const by = (l.isHand ? (opts?.handY ?? l.y) : (opts?.footY ?? l.y));
         const y = (by - CENTRE) * sc;
-        l.home.copy(root).addScaledVector(right, bx * cr - y * sr);
-        l.home.y += CENTRE + bx * sr + y * cr;
+        l.home.copy(root).addScaledVector(rightR, bx).addScaledVector(upR, y);
+        l.home.y += CENTRE;
         l.home.addScaledVector(into, WALL);
         l.held = onWall(grid, root, l.home);
         l.grip += ((l.held ? 1 : 0) - l.grip) * (1 - Math.exp(-dt * 14));
@@ -167,10 +175,11 @@ export function createWallGait() {
             }
           }
           l.swing = -1;
+          l.trackHome = false;
           l.lift = 0;
-          l.reach = clamp((l.point.y - l.home.y) / (STANCE / 2), -1.3, 1.3);
-          const across = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
-          l.reachX = clamp(across / (SIDE_STANCE / 2), -1.3, 1.3);
+          delta.copy(l.point).sub(l.home);
+          l.reach = clamp(delta.dot(upR) / (STANCE / 2), -1.3, 1.3);
+          l.reachX = clamp(delta.dot(rightR) / (SIDE_STANCE / 2), -1.3, 1.3);
           l.armed = true;
         }
         return;
@@ -190,7 +199,8 @@ export function createWallGait() {
         }
         dir.copy(right).multiplyScalar(side / speed);
         dir.y = up / speed;
-        stance = (STANCE + (SIDE_STANCE - STANCE) * Math.abs(side / speed)) * sc;
+        const bodySideFrac = Math.abs(dir.dot(rightR));
+        stance = (STANCE + (SIDE_STANCE - STANCE) * bodySideFrac) * sc;
         hold = clamp(0.60 - 0.013 * speed, 0.54, 0.58);
         stride = stance / hold;
         phase = (phase + speed * dt / stride) % 1;
@@ -215,11 +225,13 @@ export function createWallGait() {
           const pairClear = !otherBusy && limbs.every((o) => o.swing < 0 || o.pair === l.pair);
           const beat = moving && l.armed && pairClear && c < (1 - hold) * 0.5;
           // At rest, planted limbs stay right where they are (remembering the mid-crawl pose)
-          // unless genuinely over-stretched past MAX_LAG.
-          const lag = off > MAX_LAG * sc && (pairClear || off > 0.88 * sc);
+          // unless over-stretched past MAX_LAG (or pivot-stepping when rotating in place).
+          const lagLimit = (turning && !moving ? 0.34 : MAX_LAG) * sc;
+          const lag = off > lagLimit && (pairClear || off > 0.88 * sc);
           if (beat || lag) {
             l.swing = 0;
             l.fastSwing = moving && off < stance * 0.25;
+            l.trackHome = !moving && lag;
             l.armed = false;
             l.from.copy(l.point);
             l.to.copy(l.home);
@@ -227,7 +239,7 @@ export function createWallGait() {
         }
         l.lift = 0;
         if (l.swing >= 0) {
-          const baseRate = moving ? clamp(speed / stride / (1 - hold), 2.5, 11.5) : 4.8;
+          const baseRate = moving ? clamp(speed / stride / (1 - hold), 2.5, 11.5) : (l.trackHome ? 5.8 : 4.8);
           const rate = l.fastSwing ? baseRate * 1.7 : baseRate;
           l.swing = Math.min(1, l.swing + dt * rate);
           if (moving) {
@@ -237,8 +249,11 @@ export function createWallGait() {
             if (!onWall(grid, root, target)) target.copy(l.home);
             l.to.copy(target);
           } else {
-            // stopping mid-stride: finish placing the swinging limb cleanly onto its committed hold
+            // stopping mid-stride: finish placing onto committed hold;
+            // rotating in place: track the rotated home hold cleanly
+            if (l.trackHome) l.to.copy(l.home);
             target.copy(l.to);
+            target.y = Math.max(target.y, 0.04);
             if (!onWall(grid, root, target)) target.copy(l.home);
           }
           const u = l.swing;
@@ -246,15 +261,15 @@ export function createWallGait() {
           l.point.lerpVectors(l.from, target, e);
           // subtle outward spider-arc tangent to the wall so limbs clear ribs/hips when swinging
           const arc = Math.sin(Math.PI * u) * (l.isHand ? 0.055 : 0.045) * sc * l.side;
-          l.point.addScaledVector(right, arc);
+          l.point.addScaledVector(rightR, arc);
           if (grid && !onWall(grid, root, l.point)) l.point.lerpVectors(l.from, target, e);
           // fast peel-off, controlled deliberate plant
           l.lift = Math.pow(Math.sin(Math.PI * u), 0.72) * (1 - 0.16 * u);
-          if (l.swing >= 1) l.swing = -1;
+          if (l.swing >= 1) { l.swing = -1; l.trackHome = false; }
         }
-        l.reach = clamp((l.point.y - l.home.y) / (STANCE * 0.5 * sc), -1.3, 1.3);
-        const acrossNow = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
-        l.reachX = clamp(acrossNow / (SIDE_STANCE * 0.5 * sc), -1.3, 1.3);
+        delta.copy(l.point).sub(l.home);
+        l.reach = clamp(delta.dot(upR) / (STANCE * 0.5 * sc), -1.3, 1.3);
+        l.reachX = clamp(delta.dot(rightR) / (SIDE_STANCE * 0.5 * sc), -1.3, 1.3);
       }
     },
   };

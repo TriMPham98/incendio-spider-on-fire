@@ -235,17 +235,17 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
     check(`${charId} zip stage 1 web-out hands are thwip`, bool(up.snaps.cast.handL === 'thwip' && up.snaps.cast.handR === 'thwip'), 1, 1);
     check(`${charId} zip stage 1 web-out reaches toward anchor (rad)`, up.snaps.cast.lArm, -3.05, -1.6);
     check(`${charId} zip stage 2 lat-row hands are grip`, bool(up.snaps.heave.handL === 'grip' && up.snaps.heave.handR === 'grip'), 1, 1);
-    check(`${charId} zip stage 2 lat-row drives elbows back (rad)`, up.snaps.heave.lArm, 0.20, 0.95);
-    check(`${charId} zip stage 2 lat-row bends elbows deeply (rad)`, up.snaps.heave.lFore, -2.0, -1.30);
-    check(`${charId} zip stage 2 lat-row flares lats wide (rad)`, up.snaps.heave.spreadZ, 1.15, 2.2);
-    check(`${charId} zip stage 2 lat-row arches chest open (rad)`, up.snaps.heave.lean, -0.5, -0.14);
-    check(`${charId} zip stage 2 lat-row extends legs into drive (rad)`, up.snaps.heave.rLeg, 0.20, 0.85);
-    check(`${charId} zip stage 2 down row pulls elbows farther back than up lat pull`, dn.snaps.heave.lArm - up.snaps.heave.lArm, 0.25, 0.75);
+    check(`${charId} zip stage 2 lat-row drives elbows back (rad)`, up.snaps.heave.lArm, 0.55, 1.05);
+    check(`${charId} zip stage 2 lat-row bends elbows deeply (rad)`, up.snaps.heave.lFore, -2.05, -1.65);
+    check(`${charId} zip stage 2 lat-row flares lats wide (rad)`, up.snaps.heave.spreadZ, 1.45, 2.35);
+    check(`${charId} zip stage 2 lat-row arches chest open (rad)`, up.snaps.heave.lean, -0.75, -0.30);
+    check(`${charId} zip stage 2 lat-row extends legs into drive (rad)`, up.snaps.heave.rLeg, 0.50, 1.05);
+    check(`${charId} zip stage 2 down row pulls elbows farther back than up lat pull`, dn.snaps.heave.lArm - up.snaps.heave.lArm, 0.30, 0.65);
     check(`${charId} zip stage 3 release opens hands to ${wantPropelHand}`, bool(up.snaps.propel.handL === wantPropelHand && up.snaps.propel.handR === wantPropelHand), 1, 1);
-    check(`${charId} zip stage 3 release sweeps arms back past hips (rad)`, up.snaps.propel.lArm, 0.45, 0.85);
-    check(`${charId} zip stage 3 release extends elbows in follow-through (rad)`, up.snaps.propel.lFore, -0.55, -0.12);
+    check(`${charId} zip stage 3 release sweeps arms back past hips (rad)`, up.snaps.propel.lArm, 0.70, 1.10);
+    check(`${charId} zip stage 3 release extends elbows in follow-through (rad)`, up.snaps.propel.lFore, -0.50, -0.10);
     check(`${charId} zip stage 3 stays streamlined without re-pumping (rad spread)`, up.propelMaxArm - up.propelMinArm, 0, 0.15);
-    check(`${charId} zip arms never wrap over back of head`, bool(up.minArm >= -3.15 && up.maxArm <= 1.2 && dn.maxArm <= 1.2), 1, 1);
+    check(`${charId} zip arms never wrap over back of head`, bool(up.minArm >= -3.15 && up.maxArm <= 1.45 && dn.maxArm <= 1.45), 1, 1);
     check(`${charId} zip elbows & knees anatomically safe`, bool(up.maxFore <= -0.05 && up.minKnee >= 0 && dn.maxFore <= -0.05 && dn.minKnee >= 0), 1, 1);
   }
 }

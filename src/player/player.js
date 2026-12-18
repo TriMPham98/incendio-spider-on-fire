@@ -93,6 +93,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const vel = new THREE.Vector3();
   let grounded = false;
   let climbing = false;
+  let climbRoll = 0; // wall-plane heading driven by camera orbit (0 = upright, +-PI/2 = sideways, +-PI = head-down)
   const wallN = new THREE.Vector3();
   let wallBox = null;
   let wallContact = false;
@@ -137,7 +138,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let speedSmooth = 0, speedBlur = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
   let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
-  let seenAttach = 0, seenFlip = 0, seenPerfect = 0;
+  let seenAttach = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
   const baseFov = camera.fov;
 
   const keys = {};
@@ -281,6 +282,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
     vel.set(0, 0, 0);
     climbing = false;
+    climbRoll = 0;
     grounded = false;
   }
 
@@ -325,6 +327,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       g: grounded,
       cl: climbing,
       cv: climbing ? r2(vel.y) : 0,
+      cr: climbing ? r3(climbRoll) : 0,
       sp: lastSprint,
       sw: swinging,
       zp: swing.zipping,
@@ -532,6 +535,24 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return 0;
   }
 
+  // Compute desired wall-plane body roll from camera orbit so Spider-Man rotates with the camera
+  // instead of staying locked upright: looking left/right rotates sideways, looking steeply down
+  // turns head-down, while default over-shoulder pitch (+0.22) facing the wall stays upright.
+  function updateClimbRoll() {
+    const p = THREE.MathUtils.clamp(pitch - 0.22, -1.35, 1.35);
+    const cp = Math.cos(p), sp = Math.sin(p);
+    const fx = -Math.sin(yaw) * cp;
+    const fy = -sp;
+    const fzCam = -Math.cos(yaw) * cp;
+    const lookInto = -fx * wallN.x - fzCam * wallN.z;
+    const lookRight = fx * wallN.z - fzCam * wallN.x; // screen-right along wall (-wallRight)
+    const hx = lookRight;
+    const hy = lookInto * 0.72 + fy;
+    if (hx * hx + hy * hy > 0.0064) {
+      climbRoll = Math.atan2(hx, hy);
+    }
+  }
+
   // ------------------------------------------------------------- wall contact
   // Grab the wall just touched. A hard hit is braced: leftover speed along the wall
   // bleeds off over a few tenths of a second instead of vanishing.
@@ -541,6 +562,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     cancelMoves();
     climbing = true;
     clearLeft = 0;
+    updateClimbRoll();
     if (hit > 8) {
       absorbDur = absorbT = 0.12 + Math.min(0.25, hit / 160);
       absorbVel.copy(vel);
@@ -1177,6 +1199,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.10);
       fovKick = Math.max(fovKick, 6 + (swing.catchImpact || 0) * 3.5);
     }
+    if (swing.zipping && swing.zipReleased) {
+      if (!seenZipRelease) {
+        seenZipRelease = true;
+        fovKick = Math.max(fovKick, 8.5);
+        shake = Math.max(shake, 0.11);
+      }
+    } else {
+      seenZipRelease = false;
+      if (swing.zipping && swing.latched && swing.latchAge >= 0.06 && swing.latchAge <= 0.30) {
+        shake = Math.max(shake, 0.032);
+      }
+    }
     if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; jumpCtrl.triggerSwingFlip(); }
     if (swing.perfectCount !== seenPerfect) {
       seenPerfect = swing.perfectCount;
@@ -1299,6 +1333,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
+      climbRoll: climbing ? climbRoll : 0,
       wallYaw: Math.atan2(-wallN.x, -wallN.z), grid,
       wallClear: climbing && clearLeft > 0,
       wallSkidVel: climbing && absorbT > 0 ? absorbVel : null,
@@ -1370,12 +1405,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function updateClimb(dt, fz, rx, jump, hasInput, sprint) {
     if (jump) { // character-styled leap off the wall
       climbing = false;
+      climbRoll = 0;
       noClimbTimer = 0.35;
       jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true);
       return;
     }
-    const up = fz;
     climbN.copy(wallN);
+    updateClimbRoll();
 
     if (absorbT > 0) { // braced against a hard hit: skid along the wall until the speed is gone
       absorbT -= dt;
@@ -1399,18 +1435,22 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       return;
     }
 
-    // Holding Shift + W while clinging/climbing launches straight into an upright vertical wall-sprint
+    // Orthonormal basis on the wall aligned with Spider-Man's camera-driven orientation:
+    // W/S crawls along head-axis (wallUpR), A/D strafes perpendicular (heroRight).
+    const cr = Math.cos(climbRoll), sr = Math.sin(climbRoll);
+    const upX = sr * wallN.z, upY = cr, upZ = -sr * wallN.x;
+    const rtX = cr * wallN.z, rtY = -sr, rtZ = -cr * wallN.x;
+
+    // Holding Shift + W while oriented mostly upward launches straight into an upright vertical wall-sprint
     // (only when headroom isn't blocked by an un-clearable ceiling and cooldown has elapsed)
-    if (up > 0 && sprint && noWallRunTimer === 0 && wallBox && wallBox.max.y - pos.y > LIP) {
+    if (fz > 0 && upY > 0.5 && sprint && noWallRunTimer === 0 && wallBox && wallBox.max.y - pos.y > LIP) {
       const overhead = probeOverhead(0.55, climbN);
       const blocked = overhead && clearance(overhead.box, climbN) > MAX_CLEAR;
       if (!blocked && startWallRun(Math.max(vel.y, 10), true, true)) return;
     }
 
     // ease toward the wanted speed along the wall, the same in every direction
-    _dir.copy(_right).multiplyScalar(rx);
-    _dir.addScaledVector(wallN, -_dir.dot(wallN));
-    _dir.y = up;
+    _dir.set(upX * fz + rtX * rx, upY * fz + rtY * rx, upZ * fz + rtZ * rx);
     if (_dir.lengthSq() > 1) _dir.normalize();
     _dir.multiplyScalar(sprint ? CLIMB_FAST : CLIMB_SPEED);
     vel.addScaledVector(wallN, -vel.dot(wallN));
@@ -1419,7 +1459,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const contact = moveBody((vel.x - wallN.x * 0.5) * dt, vel.y * dt, (vel.z - wallN.z * 0.5) * dt);
 
     // a sign, marquee or roof lip juts out overhead or beside us: step out around it
-    const blocker = (up > 0 && ceilBox) || sideBox;
+    const blocker = (_dir.y > 0.1 && ceilBox) || sideBox;
     if (blocker) {
       const need = clearance(blocker, climbN);
       if (need > 0 && need <= MAX_CLEAR) {
@@ -1447,15 +1487,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         return;
       }
       climbing = false;
+      climbRoll = 0;
       noClimbTimer = 0.2;
       return;
     }
-    if (up > 0 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
+    if (_dir.y > 0.1 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
       let over = mantleLip(0, 0.28);
       if (!over) { vel.x = vel.z = 0; over = mantleLip(0, 0.28); } // sideways drift would miss the roof
       return;
     }
-    if (up < 0 && grounded) { climbing = false; noClimbTimer = 0.3; }
+    if (_dir.y < -0.1 && grounded) { climbing = false; climbRoll = 0; noClimbTimer = 0.3; }
   }
 
   function updateCamera(dt, speed3) {
