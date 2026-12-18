@@ -124,4 +124,63 @@ for (let i = 0; i < 240; i++) {
 check('regular fall leg air-tread range (rad)', maxLeg - minLeg, 0.35, 1.0);
 check('regular fall spine counter-twist range (rad)', maxTwist - minTwist, 0.25, 0.85);
 
+// Fall physics: limbs answer to the wind and to the trunk turning under them (ragdoll.js)
+const LIMBS = (r) => [
+  r.armL.pivot.rotation.x, r.armR.pivot.rotation.x, r.armL.pivot.rotation.z, r.armR.pivot.rotation.z,
+  r.legL.pivot.rotation.x, r.legR.pivot.rotation.x, r.legL.pivot.rotation.z, r.legR.pivot.rotation.z,
+  r.armL.fore.rotation.x, r.armR.fore.rotation.x, r.legL.shin.rotation.x, r.legR.shin.rotation.x,
+];
+// One hero falls for `time` s; state(t) adds to each frame.
+function tumble(state, { charId = 'miles', fps = 60, time = 4 } = {}) {
+  const rig = buildHero(), frames = [];
+  for (let i = 0; i < time * fps; i++) {
+    const { yaw = 0, ...more } = state(i / fps);
+    rig.group.rotation.y = yaw;
+    animate(rig, 1 / fps, {
+      swinging: false, zipping: false, flip: 0, hSpeed: 8, vx: 0, vz: 8, vy: -40, tilt: 0.4, grounded: false, climbing: false,
+      sprint: false, diving: false, spread: 0, time: i / fps, charId, ...more,
+    });
+    frames.push([...LIMBS(rig), rig.torso.rotation.y + rig.hips.rotation.y]);
+  }
+  return frames;
+}
+const mean = (frames, k) => frames.reduce((a, f) => a + f[k], 0) / frames.length;
+const jumpiest = (frames) => Math.max(...frames.slice(1).map((f, i) => Math.max(...f.slice(0, 12).map((x, k) => Math.abs(x - frames[i][k])))));
+for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+  const slow = tumble(() => ({ vy: -10 }), { charId, time: 12 }).slice(120), fast = tumble(() => ({ vy: -55 }), { charId, time: 12 }).slice(120);
+  check(`${charId} fast fall blows the arms up (rad)`, (mean(slow, 0) + mean(slow, 1) - mean(fast, 0) - mean(fast, 1)) / 2, 0.25, 1.2);
+  check(`${charId} fast fall never throws an arm behind the head (rad)`, Math.min(...fast.map((f) => Math.min(f[0], f[1]))), -3, -1);
+  check(`${charId} fall: knees and elbows never bend backwards`, fast.every((f) => f[8] <= 0 && f[9] <= 0 && f[10] >= 0 && f[11] >= 0) ? 1 : 0, 1, 1);
+  check(`${charId} fall: no popping (rad per frame)`, jumpiest(fast), 0, 0.14);
+}
+
+
+// A quick 90 degree turn to the model's left at t = 2, averaged over many falls so the gusts cancel out
+const turnAt = (on) => (t) => {
+  const left = on && t > 2 ? Math.exp(-(t - 2) * 8) : on ? 1 : 0;
+  return { vy: -30, yaw: on ? (Math.PI / 2) * (1 - left) : 0, airSteerX: on && t > 2 ? left : 0 };
+};
+function response(charId, fps = 60) {
+  const sum = [];
+  for (const on of [true, false]) {
+    for (let n = 0; n < 64; n++) { // ragdoll seeds repeat every 64 heroes
+      tumble(turnAt(on), { charId, fps, time: 3 }).forEach((f, i) => f.forEach((x, k) => { (sum[i] ??= f.map(() => 0))[k] += (on ? x : -x) / 64; }));
+    }
+  }
+  const arm = sum.map((f) => f[3]); // the model's left arm, sideways; + is the way the body turns
+  const lag = Math.min(...arm), at = arm.indexOf(lag);
+  return { size: lag, over: Math.max(...arm.slice(at)) };
+}
+const mt = response('miles'), nt = response('noir');
+check('turn in the air: arms are left behind by the trunk (rad)', mt.size, -0.8, -0.2);
+check('turn in the air: then swing past and settle (rad)', mt.over, 0.03, 0.5);
+check('turn in the air: noir holds himself firmer than miles (share)', Math.abs(nt.size / mt.size), 0.05, 0.8);
+check('turn in the air: 30 vs 144 fps (rad)', Math.abs(response('miles', 30).size - response('miles', 144).size), 0, 0.1);
+
+// Spread: shoulders hold while the forearms tremble
+const braced = tumble(() => ({ vy: -38, tilt: 1.05, spread: 1 }), { time: 8 }).slice(180);
+const range = (k) => Math.max(...braced.map((f) => f[k])) - Math.min(...braced.map((f) => f[k]));
+check('spread: shoulders hold against the wind (rad)', range(2), 0, 0.2);
+check('spread: forearms shudder (rad)', range(8), 0.12, 0.6);
+
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

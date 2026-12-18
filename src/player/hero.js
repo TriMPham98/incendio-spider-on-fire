@@ -453,6 +453,7 @@ export function animate(rig, dt, s) {
   let hipsZ = 0, hipsPX = 0, hipsPZ = 0, headX = 0, headY = 0, headZ = 0;
   let headTrack = 1; // how much the head counters the trunk (0 while tucking)
   let w = 16, z = 0.85; // limb spring for this mode
+  let falling = 0; // how much of a fall the loose limbs feel (ragdoll.js)
   let aimR = false, aimL = false;
   let aimTarget = null;
   let zipArm = null;
@@ -507,6 +508,7 @@ export function animate(rig, dt, s) {
   }
   rig._pullOut = (rig._pullOut ?? 0) * Math.exp(-dt * 5.5);
   rig._airSteerX = damp(rig._airSteerX ?? 0, freeAir ? clamp(s.airSteerX ?? 0, -1, 1) : 0, dt, 9);
+  rig._airSteerLag = damp(rig._airSteerLag ?? 0, rig._airSteerX, dt, 4.5); // the limbs hear about a turn after the trunk
   rig._airSteerZ = damp(rig._airSteerZ ?? 0, freeAir ? clamp(s.airSteerZ ?? 0, -1, 1) : 0, dt, 9);
 
   if (atkSpec) {
@@ -1090,6 +1092,7 @@ export function animate(rig, dt, s) {
     const spreadW = rig._spread;
     const airSpeed = Math.hypot(s.hSpeed, vy);
     const wind = smooth(10, 52, airSpeed);
+    falling = freeAir ? 1 - diveW : 0; // a dive is held tight; tricks and flips pose every limb
 
     // Blend base neutral progression (rise -> fall -> term), then blend toward dive or spread
     for (let i = 0; i < AIR_KEYS.length; i++) {
@@ -1117,7 +1120,8 @@ export function animate(rig, dt, s) {
     const wA = Math.sin(t * 11.3) * 0.50 + Math.sin(t * 19.7 + 1.4) * 0.32 + Math.sin(t * 29.1 + 2.7) * 0.18;
     const wB = Math.sin(t * 12.1 + 2.1) * 0.50 + Math.sin(t * 21.3 + 0.5) * 0.32 + Math.sin(t * 31.4 + 1.9) * 0.18;
     const wC = Math.sin(t * 9.4 + 0.9) * 0.55 + Math.sin(t * 17.3 + 3.1) * 0.45;
-    const gust = wind * ap.buffet * (0.095 * (1 - diveW * 0.52) + 0.075 * spreadW + 0.045 * fallTerm);
+    // outside a dive the real gusts come from ragdoll.js, this is only the ripple on top
+    const gust = wind * ap.buffet * (1 - 0.6 * falling) * (0.095 * (1 - diveW * 0.52) + 0.075 * spreadW + 0.045 * fallTerm);
     const armFlutter = charId === 'noir' && diveW > 0.4 ? 0.35 : 1; // keep Noir's brim-guarding hand steady
     lArm += wA * gust * armFlutter;
     rArm += wB * gust;
@@ -1254,11 +1258,13 @@ export function animate(rig, dt, s) {
         lArm += az * 0.18 * spreadW; rArm += az * 0.18 * spreadW;
       }
       if (neutralW > 0.01) {
-        bodyRoll -= ax * 0.18 * neutralW;
-        hipsY -= ax * 0.18 * neutralW;
-        torsoZ -= ax * 0.20 * neutralW;
-        twist -= ax * 0.18 * neutralW;
-        lArm += ax * 0.18 * neutralW; rArm -= ax * 0.18 * neutralW;
+        // the trunk throws itself into the turn, chest first; the arms follow late
+        const late = rig._airSteerLag;
+        bodyRoll -= ax * 0.26 * neutralW;
+        hipsY += ax * 0.16 * neutralW;
+        torsoZ -= ax * 0.24 * neutralW;
+        twist += ax * 0.34 * neutralW;
+        lArm += late * 0.18 * neutralW; rArm -= late * 0.18 * neutralW;
         lean += az * 0.16 * neutralW;
         lLeg -= az * 0.14 * neutralW; rLeg += az * 0.12 * neutralW;
       }
@@ -1279,6 +1285,7 @@ export function animate(rig, dt, s) {
         rArm += (-0.85 - rArm) * prep * 0.45;
         lean += (0.24 - lean) * prep * 0.55;
         headX += (0.18 - headX) * prep * 0.5;
+        falling *= 1 - prep; // muscles take over to meet the ground
       }
     }
 
@@ -1291,7 +1298,7 @@ export function animate(rig, dt, s) {
     // In steep belly-down dive/spread, keep headX authoritative (disable upright gaze & counter-pitch)
     headTrack = clamp(1 - diveW * 0.92 - spreadW * 0.78, 0.08, 1);
     w = ap.w + (ap.diveW - ap.w) * diveW + 2.5 * spreadW;
-    z = ap.z + (ap.diveZ - ap.z) * diveW + 0.10 * spreadW;
+    z = ap.z + (ap.diveZ - ap.z) * diveW + 0.10 * spreadW - 0.1 * falling * (1 - spreadW); // loose limbs overshoot
   } else if (move === MOVE.PERCH) {
     // low on a ledge over the city. Feet and hands are placed by bodyContacts.js
     const p = LEDGE_POSES[charId] ?? LEDGE_POSES.incendio;
@@ -1592,7 +1599,7 @@ export function animate(rig, dt, s) {
   hips.position.x = spring(rig, 'hipsPX', hipsPX, dt, 12, 0.85);
   hips.position.z = spring(rig, 'hipsPZ', hipsPZ, dt, zipPose ? 22 : 10, zipPose ? 0.68 : 0.85);
   torso.rotation.x = spring(rig, 'lean', lean, dt, posed ? Math.min(w, 24) : zipPose ? 24 : Math.min(w, 14), zipPose ? 0.60 : Math.max(z, 0.7));
-  torso.rotation.y = spring(rig, 'twist', twist, dt, posed || zipPose ? 24 : 8, zipPose ? 0.68 : 0.8);
+  torso.rotation.y = spring(rig, 'twist', twist, dt, posed || zipPose ? 24 : 8 + 5 * falling, zipPose ? 0.68 : 0.8);
   torso.rotation.z = spring(rig, 'torsoZ', torsoZ, dt, posed || zipPose ? 22 : 12, 0.82);
   torso.rotation.x -= rig.breath * 0.012; // the ribs open on the inhale
   torso.scale.y = 1 + rig.breath * 0.01;
@@ -1686,38 +1693,42 @@ export function animate(rig, dt, s) {
     carry: !s.swinging && !s.grounded && !s.climbing && !wallRun && !atkSpec && !jumpSpec && flip <= 0 && move === MOVE.NONE,
     vx, vy, vz, body: g, pitch: g.rotation.x - rig._flipPrev, charId,
     jolt: s.swinging && !s.zipping ? (s.catchImpact ?? 0) * (1 - smooth(0.1, 0.6, s.swingLatchAge ?? 1)) : 0,
+    falling, spread: rig._spread,
+    yawAt: yaw + hips.rotation.y + torso.rotation.y * 0.5,
+    rollAt: g.rotation.z + hips.rotation.z + torso.rotation.z * 0.5,
   });
-  const limp = doll.loose > 0, give = doll.give;
+  const limp = doll.loose > 0 || doll.falling > 0, give = doll.give;
   const speedOf = (key) => rig._sp[key]?.[1] ?? 0;
-  const limb = (upper, up, low, side, sideT, upT, lowT, isArm, held, uw, uz, lw, lz) => {
+  const limb = (upper, up, low, side, sideT, upT, lowT, isArm, held, uw, uz, lw, lz, i) => {
     const free = limp && !held;
     const k = free ? give : 1;
     const base = isArm ? torso.rotation.x : 0;
     const was = speedOf(up);
-    const now = rig._sp[up]?.[0] ?? upT;
-    const a = spring(rig, up, upT, dt, uw * k, uz, isArm && !zipArm, free ? (isArm ? doll.arm : doll.leg)(now + base) : 0);
+    const now = (rig._sp[up]?.[0] ?? upT) + base, out = rig._sp[side]?.[0] ?? sideT;
+    const a = spring(rig, up, upT, dt, uw * k, uz, isArm && !zipArm, free ? (isArm ? doll.arm : doll.leg)(now, out, i) : 0);
     upper.rotation.x = a;
-    upper.rotation.z = spring(rig, side, sideT, dt, uw * k, uz, false, free ? doll.side(rig._sp[side]?.[0] ?? sideT) : 0);
+    upper.rotation.z = spring(rig, side, sideT, dt, uw * k, uz, false, free ? doll.side(now, out, i, isArm) : 0);
     const upperAcc = free && dt > 0 ? clamp((speedOf(up) - was) / dt, -120, 120) : 0;
     const bend = a + base + (rig._sp[low]?.[0] ?? lowT);
-    return spring(rig, low, lowT, dt, lw * k, lz, false, free ? (isArm ? doll.fore : doll.shin)(bend, upperAcc) : 0);
+    return spring(rig, low, lowT, dt, lw * k, lz, false, free ? (isArm ? doll.fore : doll.shin)(bend, upperAcc, i) : 0)
+      + (free ? doll.shudder(isArm ? 'fore' : 'shin', i) : 0);
   };
   const foreW = (aim) => (zipArm ? 30 : aim ? 22 : w), foreZ = (aim) => (zipArm ? 0.72 : aim ? 0.9 : z);
-  const lBend = limb(armL.pivot, 'lArm', 'lFore', 'lArmZ', lArmZ, lArm, lFore, true, aimL || zipArm, lArmW, lArmZt, foreW(aimL), foreZ(aimL));
-  const rBend = limb(armR.pivot, 'rArm', 'rFore', 'rArmZ', rArmZ, rArm, rFore, true, aimR || zipArm, rArmW, rArmZt, foreW(aimR), foreZ(aimR));
+  const lBend = limb(armL.pivot, 'lArm', 'lFore', 'lArmZ', lArmZ, lArm, lFore, true, aimL || zipArm, lArmW, lArmZt, foreW(aimL), foreZ(aimL), 0);
+  const rBend = limb(armR.pivot, 'rArm', 'rFore', 'rArmZ', rArmZ, rArm, rFore, true, aimR || zipArm, rArmW, rArmZt, foreW(aimR), foreZ(aimR), 1);
   const foreMax = zipArm ? -0.05 : limp ? 0 : Infinity; // elbows do not bend backwards when thrown about
   armL.fore.rotation.x = Math.min(foreMax, lBend);
   armR.fore.rotation.x = Math.min(foreMax, rBend);
-  legL.shin.rotation.x = Math.max(0, limb(legL.pivot, 'lLeg', 'lKnee', 'lLegZ', lLegZ, lLeg, lKnee, false, false, w, z, w, z)); // knees never hyperextend
-  legR.shin.rotation.x = Math.max(0, limb(legR.pivot, 'rLeg', 'rKnee', 'rLegZ', rLegZ, rLeg, rKnee, false, false, w, z, w, z));
+  legL.shin.rotation.x = Math.max(0, limb(legL.pivot, 'lLeg', 'lKnee', 'lLegZ', lLegZ, lLeg, lKnee, false, false, w, z, w, z, 0)); // knees never hyperextend
+  legR.shin.rotation.x = Math.max(0, limb(legR.pivot, 'rLeg', 'rKnee', 'rLegZ', rLegZ, rLeg, rKnee, false, false, w, z, w, z, 1));
   armL.pivot.rotation.y = spring(rig, 'lArmY', aimL ? 0 : lArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   legL.pivot.rotation.y = spring(rig, 'lLegY', lLegY, dt, 14, 0.85);
   legR.pivot.rotation.y = spring(rig, 'rLegY', rLegY, dt, 14, 0.85);
-  legL.foot.rotation.x = spring(rig, 'lFoot', lFoot, dt, w, z);
-  legR.foot.rotation.x = spring(rig, 'rFoot', rFoot, dt, w, z);
-  armL.hand.rotation.x = spring(rig, 'lHand', lHand, dt, Math.min(w, 20), 0.8);
-  armR.hand.rotation.x = spring(rig, 'rHand', rHand, dt, Math.min(w, 20), 0.8);
+  legL.foot.rotation.x = spring(rig, 'lFoot', lFoot, dt, w, z) + doll.shudder('foot', 0);
+  legR.foot.rotation.x = spring(rig, 'rFoot', rFoot, dt, w, z) + doll.shudder('foot', 1);
+  armL.hand.rotation.x = spring(rig, 'lHand', lHand, dt, Math.min(w, 20), 0.8) + (aimL ? 0 : doll.shudder('hand', 0));
+  armR.hand.rotation.x = spring(rig, 'rHand', rHand, dt, Math.min(w, 20), 0.8) + (aimR ? 0 : doll.shudder('hand', 1));
 
   updateContact(rig, dt, s, { atkSpec, jumpSpec, move, moving, amp, sprint, flip, land, aimL, aimR, charId });
 
