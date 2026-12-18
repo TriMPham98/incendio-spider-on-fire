@@ -164,6 +164,10 @@ export function createAttackVfx(scene) {
   let pulseAge = 99, pulseDur = 0.35, pulseMaxR = 3.2;
   const pulseOrigin = new THREE.Vector3();
   let pulseDual = false;
+  let pulseHexA = 0xffd428;
+  let pulseHexB = 0x3ef0ff;
+  let pulseBlendA = THREE.AdditiveBlending;
+  let pulseBlendB = THREE.AdditiveBlending;
 
   // Scratch vectors & path buffer
   const webPath = [];
@@ -231,6 +235,19 @@ export function createAttackVfx(scene) {
     }
   }
 
+  function applyRingColors(hexA, hexB, blendA = THREE.AdditiveBlending, blendB = blendA) {
+    ringMatA.color.setHex(hexA);
+    ringMatB.color.setHex(hexB);
+    if (ringMatA.blending !== blendA) {
+      ringMatA.blending = blendA;
+      ringMatA.needsUpdate = true;
+    }
+    if (ringMatB.blending !== blendB) {
+      ringMatB.blending = blendB;
+      ringMatB.needsUpdate = true;
+    }
+  }
+
   function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.36, emitParticles = true) {
     const st = getCharacterStyle(charId);
     pulseOrigin.copy(origin);
@@ -238,8 +255,11 @@ export function createAttackVfx(scene) {
     pulseDur = duration;
     pulseMaxR = maxRadius;
     pulseDual = st.id === 'gwen' || st.id === 'miles' || st.id === 'peter';
-    ringMatA.color.setHex(st.primaryHex);
-    ringMatB.color.setHex(st.secondaryHex);
+    pulseHexA = st.primaryHex;
+    pulseHexB = st.secondaryHex;
+    pulseBlendA = THREE.AdditiveBlending;
+    pulseBlendB = THREE.AdditiveBlending;
+    applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
     if (emitParticles) burst(origin, charId, 28, 9, 3.5);
   }
 
@@ -249,6 +269,17 @@ export function createAttackVfx(scene) {
       triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34, false);
     } else if (kind === 'chain') {
       triggerShockwave(origin, charId, 1.9, 0.24, false);
+    } else {
+      return;
+    }
+    if (charId === 'miles') {
+      // Suit crimson plus black. Black is not additive or the inner ring vanishes.
+      const st = getCharacterStyle('miles');
+      pulseHexA = st.accentHex;
+      pulseHexB = 0x111114;
+      pulseBlendA = THREE.AdditiveBlending;
+      pulseBlendB = THREE.NormalBlending;
+      applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
     }
   }
 
@@ -435,14 +466,16 @@ export function createAttackVfx(scene) {
             shockRingA.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.0), rootPos.z);
             shockRingA.scale.setScalar(r);
             shockRingA.rotation.set(sl.dual ? 0.28 * Math.sin(f * Math.PI) : 0, elapsed * 5, sl.dual ? 0.22 : 0);
-            ringMatA.color.setHex(style.primaryHex);
+            applyRingColors(
+              style.primaryHex,
+              style.secondaryHex === 0x262830 ? style.accentHex : style.secondaryHex,
+            );
             ringMatA.opacity = alpha * 0.85;
 
             shockRingB.visible = true;
             shockRingB.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.0) + 0.12, rootPos.z);
             shockRingB.scale.setScalar(r * 0.78);
             shockRingB.rotation.set(sl.dual ? -0.35 : 0, -elapsed * 7, sl.dual ? -0.28 : 0);
-            ringMatB.color.setHex(style.secondaryHex === 0x262830 ? style.accentHex : style.secondaryHex);
             ringMatB.opacity = alpha * 0.68;
 
             if (sl.type === 'sphere') {
@@ -481,6 +514,7 @@ export function createAttackVfx(scene) {
         pulseAge += dt;
         const f = Math.min(1, pulseAge / pulseDur);
         const alpha = (1 - f) * (1 - f);
+        applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
         const r = 0.4 + pulseMaxR * Math.pow(f, 0.55);
         shockRingA.visible = true;
         shockRingA.position.copy(pulseOrigin);
