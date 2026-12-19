@@ -107,13 +107,39 @@ function build() {
   fbR.connect(slapFilter);
   slapMerge.connect(slapOut).connect(canyonTone).connect(sum);
 
+  // Shared white-noise buffer ([-1, 1], 2s) built lazily on first use.
+  let whiteNoise = null;
+  function getWhiteNoise() {
+    if (!whiteNoise) {
+      const len = ctx.sampleRate * 2;
+      whiteNoise = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = whiteNoise.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    return whiteNoise;
+  }
+
   // Background tabs: stop the clock so nothing queues up, pick it back up on return.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) ctx.suspend?.().catch?.(() => {});
     else ctx.resume?.().catch?.(() => {});
   });
 
-  return { ctx, buses, canyonSend, canyonTone, cityDuck, out, compressor: comp };
+  return { ctx, buses, canyonSend, canyonTone, cityDuck, out, compressor: comp, getWhiteNoise };
+}
+
+let draining = false;
+function drainReady() {
+  if (draining || !bus) return;
+  draining = true;
+  const step = () => {
+    const cb = readyCallbacks.shift();
+    if (!cb) { draining = false; return; }
+    try { cb(bus); } catch (err) { console.warn('[audio] init failed', err); }
+    if (readyCallbacks.length) setTimeout(step, 16);
+    else draining = false;
+  };
+  setTimeout(step, 0);
 }
 
 function init() {
@@ -123,7 +149,7 @@ function init() {
   }
   bus = build();
   if (!bus) return;
-  for (const cb of readyCallbacks.splice(0)) cb(bus);
+  drainReady();
 }
 
 window.addEventListener('pointerdown', init, true);

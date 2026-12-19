@@ -323,7 +323,12 @@ function loadSource(id) {
 
 /** Warm the cache so picking a character in the title screen swaps instantly. */
 export function preloadCharacter(id) {
-  loadSource(id).catch(() => {});
+  return loadSource(id).catch(() => null);
+}
+
+/** True once the character GLB source is already parsed and cached. */
+export function isCharacterCached(id) {
+  return sources.has(id);
 }
 
 const setBoxVisible = (rig, visible) => {
@@ -344,6 +349,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
   let currentId = null;
   let wanted = null;
   let token = 0;
+  let pending = Promise.resolve(null);
 
   function detach() {
     if (!current) return;
@@ -366,28 +372,36 @@ export function createCharacterSkin(rig, { onChange } = {}) {
       const changed = currentId !== null;
       detach();
       setBoxVisible(rig, true);
+      pending = Promise.resolve(null);
       if (changed) onChange?.(null);
-      return;
+      return pending;
     }
-    if (id === currentId) return;
-    loadSource(id).then((src) => {
-      if (my !== token) return;
+    if (id === currentId) {
+      pending = Promise.resolve(currentId);
+      return pending;
+    }
+    pending = loadSource(id).then((src) => {
+      if (my !== token) return currentId;
       detach();
       current = attach(rig, cloneSkinned(src), RIGS[id]);
       currentId = id;
       setBoxVisible(rig, false);
       onChange?.(id);
+      return id;
     }).catch((err) => {
-      if (my !== token) return;
+      if (my !== token) return currentId;
       console.warn(`[character] ${id} failed to load, falling back to the box hero`, err);
       detach();
       setBoxVisible(rig, true);
       onChange?.(null);
+      return null;
     });
+    return pending;
   }
 
   return {
     set,
+    whenReady: () => pending,
     get id() { return currentId; },
     get wanted() { return wanted; },
     update(dt = 1 / 60, distance = 0) { current?.update(dt, distance); },

@@ -291,11 +291,60 @@ export function addCoatBones(scene) {
 
   // Cloth and lining lie a finger apart at the waist but were weighted separately, so the lining
   // showed through in patches when he bent. Cloth that lies together moves together.
-  const even = waist.map((i) => {
+  const WAIST_R = 0.3, WAIST_R2 = WAIST_R * WAIST_R, INV_R = 1 / WAIST_R;
+  const cellKey = (cx, cy, cz) => (cx + 512) * 1048576 + (cy + 512) * 1024 + (cz + 512);
+  const grid = new Map();
+  const nWaist = waist.length;
+  const wx = new Float32Array(nWaist), wy = new Float32Array(nWaist), wz = new Float32Array(nWaist);
+  const wStart = new Int32Array(nWaist + 1);
+  let totalEntries = 0;
+  for (let k = 0; k < nWaist; k++) {
+    const idx = waist[k];
+    const x = P.getX(idx), y = P.getY(idx), z = P.getZ(idx);
+    wx[k] = x; wy[k] = y; wz[k] = z;
+    wStart[k] = totalEntries;
+    totalEntries += weights[idx].size;
+    const key = cellKey(Math.floor(x * INV_R), Math.floor(y * INV_R), Math.floor(z * INV_R));
+    let bucket = grid.get(key);
+    if (!bucket) { bucket = []; grid.set(key, bucket); }
+    bucket.push(k);
+  }
+  wStart[nWaist] = totalEntries;
+  const wBones = new Int16Array(totalEntries), wVals = new Float32Array(totalEntries);
+  for (let k = 0, off = 0; k < nWaist; k++) {
+    for (const [b, v] of weights[waist[k]]) { wBones[off] = b; wVals[off] = v; off++; }
+  }
+  const acc = new Float32Array(old.bones.length);
+  const touched = [];
+  const even = waist.map((_, k) => {
+    const xi = wx[k], yi = wy[k], zi = wz[k];
+    const cx = Math.floor(xi * INV_R), cy = Math.floor(yi * INV_R), cz = Math.floor(zi * INV_R);
+    touched.length = 0;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = grid.get(cellKey(cx + dx, cy + dy, cz + dz));
+          if (!bucket) continue;
+          for (let m = 0; m < bucket.length; m++) {
+            const kj = bucket[m];
+            const ddx = xi - wx[kj], ddy = yi - wy[kj], ddz = zi - wz[kj];
+            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (d2 >= WAIST_R2) continue;
+            const near = 1 - Math.sqrt(d2) * INV_R;
+            for (let e = wStart[kj], eEnd = wStart[kj + 1]; e < eEnd; e++) {
+              const b = wBones[e];
+              if (acc[b] === 0) touched.push(b);
+              acc[b] += wVals[e] * near;
+            }
+          }
+        }
+      }
+    }
     const sum = new Map();
-    for (const j of waist) {
-      const near = 1 - Math.hypot(P.getX(i) - P.getX(j), P.getY(i) - P.getY(j), P.getZ(i) - P.getZ(j)) / 0.3;
-      if (near > 0) for (const [b, v] of weights[j]) sum.set(b, (sum.get(b) ?? 0) + v * near);
+    for (let t = 0; t < touched.length; t++) {
+      const b = touched[t];
+      sum.set(b, acc[b]);
+      acc[b] = 0;
     }
     return sum;
   });

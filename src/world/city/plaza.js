@@ -232,21 +232,39 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   );
   const dummy = new THREE.Object3D();
   const broken = new Map();
+  props.forEach(([x, z], i) => {
+    dummy.position.set(x, 0.73, z);
+    dummy.scale.setScalar(1);
+    dummy.updateMatrix();
+    crates.setMatrixAt(i, dummy.matrix);
+  });
+  crates.instanceMatrix.needsUpdate = true;
   scene.add(crates);
   const updateWalkers = walkers(scene);
   function update(t, player, tier) {
     updateWalkers(t, tier);
     const pos = player.object.position;
-    props.forEach(([x, z], i) => {
-      if (player.combat.active && pos.y < 3 && Math.hypot(pos.x - x, pos.z - z) < 3 && !broken.has(i))
-        broken.set(i, t);
-      const age = t - broken.get(i);
-      if (age > 12) broken.delete(i);
+    let dirty = broken.size > 0;
+    if (player.combat.active && pos.y < 3) {
+      for (let i = 0; i < props.length; i++) {
+        const [x, z] = props[i];
+        if (Math.hypot(pos.x - x, pos.z - z) < 3 && !broken.has(i)) {
+          broken.set(i, t);
+          dirty = true;
+        }
+      }
+    }
+    if (!dirty) return;
+    for (let i = 0; i < props.length; i++) {
+      const [x, z] = props[i];
+      const has = broken.has(i);
+      const age = has ? t - broken.get(i) : 0;
+      if (has && age > 12) broken.delete(i);
       dummy.scale.setScalar(broken.has(i) ? Math.max(0, 1 - age * 4) : 1);
       dummy.position.set(x, 0.73, z);
       dummy.updateMatrix();
       crates.setMatrixAt(i, dummy.matrix);
-    });
+    }
     dummy.scale.setScalar(1);
     crates.instanceMatrix.needsUpdate = true;
   }

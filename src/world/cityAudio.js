@@ -63,7 +63,7 @@ export function createCityAudio({ city } = {}) {
   let peakFallSpeed = 0;
 
   function makePinkNoise(audioCtx) {
-    const len = audioCtx.sampleRate * 4;
+    const len = audioCtx.sampleRate * 3;
     const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
     const d = buf.getChannelData(0);
     let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -132,7 +132,7 @@ export function createCityAudio({ city } = {}) {
     slapInput.connect(bus.canyonSend);
 
     pinkBuf = makePinkNoise(ctx);
-    whiteBuf = makeWhiteNoise(ctx);
+    whiteBuf = bus.getWhiteNoise();
     hornCurve = makeSoftClipCurve();
 
     // ---- Bed 1: Manhattan traffic rumble & city hum ----

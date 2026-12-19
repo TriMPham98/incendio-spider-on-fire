@@ -2652,6 +2652,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     setMuted: (m) => audio.setMuted(m),
     isMuted: () => audio.isMuted(),
     setCharacter: (id) => skin.set(id),
+    whenCharacterReady: () => skin.whenReady(),
     /** World point the hero should glance at, or null. */
     setLook(p) { look = p ? _look.copy(p) : null; },
     get facing() { return facing; },

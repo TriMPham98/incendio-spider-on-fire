@@ -9,9 +9,9 @@ import { createPipeline } from './render/pipeline.js';
 import { initTitleScreen } from './ui/titleScreen.js';
 import { createMenuScreen } from './ui/menuScreen.js';
 import { createPlayerTracker } from './ui/playerTracker.js';
-import { createMultiplayer, getSavedCallsign } from './net/multiplayer.js';
+import { createMultiplayer, getSavedCallsign, getSavedCharacter } from './net/multiplayer.js';
 import { createCharacterSelect } from './ui/characterSelect.js';
-import { preloadCharacter } from './player/characterRig.js';
+import { preloadCharacter, isCharacterCached } from './player/characterRig.js';
 import { CHARACTERS } from './player/characterList.js';
 import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
@@ -35,17 +35,41 @@ const titleMpText = document.getElementById('title-mp-text');
 const nameInput = document.getElementById('mp-name-input');
 
 let started = !titleScreen;
+let worldReady = false;
+let renderLoopActive = false;
+let lobbyTimer = 0;
+let pendingCharPick = null;
 let titleController = null;
 let menuScreen = null;
 let multiplayer = null;
 let cityAudio = null;
 let rendererRef = null;
+let sceneRef = null;
+let cameraRef = null;
+let pipelineRef = null;
+let environmentRef = null;
+let cityRef = null;
+let playerRef = null;
+let playerTrackerRef = null;
+let bossRef = null;
+let pointMemeRef = null;
 
-for (const c of CHARACTERS) preloadCharacter(c.id); // remote players may wear any of them
+// Start fetching ONLY the player's selected character immediately so its network download
+// overlaps with world construction without competing against the other 40+ MB of GLBs.
+preloadCharacter(getSavedCharacter());
+
 const characterSelect = createCharacterSelect({
   container: document.getElementById('char-select'),
   note: document.getElementById('char-note'),
-  onPick: (id) => multiplayer?.pickCharacter(id),
+  onPick: (id) => {
+    if (multiplayer) {
+      multiplayer.pickCharacter(id);
+      if (!started && worldReady) warmUpActiveCharacter();
+    } else {
+      pendingCharPick = id;
+      preloadCharacter(id);
+    }
+  },
 });
 const menuCharacterSelect = createCharacterSelect({
   container: document.getElementById('menu-char-select'),
@@ -58,6 +82,13 @@ const combatHud = createCombatHud();
 const reticle = createReticle();
 const hitStop = createHitStop();
 
+if (nameInput) {
+  nameInput.value = getSavedCallsign();
+  nameInput.addEventListener('input', () => {
+    multiplayer?.setPlayerName(nameInput.value);
+  });
+}
+
 function revealHud() {
   if (menuBtn) menuBtn.classList.add('visible');
   if (mpHud) mpHud.classList.add('visible');
@@ -66,9 +97,80 @@ function revealHud() {
   combatHud.setVisible(true);
 }
 
+const timer = new THREE.Timer();
+const _audioRight = new THREE.Vector3(1, 0, 0);
+const _audioState = { pos: null, right: _audioRight, vel: null, grounded: true, started: false };
+const _lookTargets = [];
+let _selfTarget = null;
+
+function updateLooks() {
+  const player = playerRef;
+  const boss = bossRef;
+  if (!player || !boss || !multiplayer) return;
+  _lookTargets.length = 0;
+  const bt = boss.getCombatTarget?.();
+  if (bt) _lookTargets.push(bt);
+  for (const r of multiplayer.remotes.values()) {
+    if (r.hasState) _lookTargets.push({ id: r.id, kind: 'player', pos: r.position, height: 1.85, defeated: false });
+  }
+  player.setLook(pickLook(player.object.position, player.facing, _lookTargets));
+  if (!multiplayer.remotes.size) return;
+  _lookTargets.push(_selfTarget);
+  for (const r of multiplayer.remotes.values()) {
+    if (r.hasState) r.setLook(pickLook(r.position, r.facing, _lookTargets, r.id));
+  }
+}
+
+function frame() {
+  timer.update();
+  const dt = Math.min(timer.getDelta(), 0.05);
+  const gameDt = hitStop.step(dt);
+  const tier = pipelineRef.tier ?? 2;
+  suitSettings.tier = tier;
+  environmentRef.update(dt, tier);
+  cityRef.update(dt, playerRef, tier);
+  pointMemeRef.update(dt);
+  if (started) {
+    updateLooks();
+    playerRef.update(gameDt);
+  }
+  _audioRight.set(Math.cos(playerRef.yaw), 0, -Math.sin(playerRef.yaw));
+  _audioState.pos = playerRef.object.position;
+  _audioState.vel = playerRef.velocity;
+  _audioState.grounded = playerRef.grounded;
+  _audioState.started = started;
+  cityAudio.update(dt, _audioState);
+  multiplayer.update(dt);
+  playerTrackerRef.update(dt);
+  bossRef.update(gameDt, started);
+  const bossSt = bossRef.state;
+  reticle.update(dt, {
+    visible: started && !playerRef.inspecting && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
+    charId: playerRef.character,
+    lock: playerRef.combat.hasLock || bossRef.aimLock,
+    sweetSpot: playerRef.swing.active && !playerRef.swing.zipping && playerRef.swing.latched ? playerRef.swing.releaseHint : 0,
+    pointLaunch: playerRef.swing.pointLaunchWindow,
+  });
+  setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
+  pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0 });
+}
+
+function startRenderLoop() {
+  if (renderLoopActive || !rendererRef) return;
+  renderLoopActive = true;
+  if (lobbyTimer) {
+    clearInterval(lobbyTimer);
+    lobbyTimer = 0;
+  }
+  timer.update();
+  timer.getDelta(); // discard paused time on the title screen
+  rendererRef.setAnimationLoop(frame);
+}
+
 function enterGame() {
   if (started) return;
   started = true;
+  startRenderLoop();
   cityAudio?.onEnterGame();
   if (menuScreen?.isOpen) menuScreen.close({ lockPointer: false });
   if (nameInput && multiplayer) multiplayer.setPlayerName(nameInput.value);
@@ -85,10 +187,17 @@ function enterGame() {
       titleController?.destroy();
       titleController = null;
       titleScreen.hidden = true;
+      // Start adaptive quality monitoring only once the title curtain is gone.
+      pipelineRef?.setMonitoring?.(true);
     };
     titleScreen.addEventListener('transitionend', onTransitionEnd);
-    setTimeout(() => { titleScreen.classList.add('entering'); }, 120);
-    setTimeout(hide, 1100);
+    setTimeout(() => {
+      titleController?.beginFade();
+      titleScreen.classList.add('entering');
+    }, 90);
+    setTimeout(hide, 650);
+  } else {
+    pipelineRef?.setMonitoring?.(true);
   }
   try {
     const lock = rendererRef?.domElement?.requestPointerLock?.();
@@ -96,63 +205,17 @@ function enterGame() {
   } catch {}
 }
 
-// Bind title screen immediately so clicking/pressing Enter always responds right away.
+// Bind title screen immediately so the animated curtain renders and responds on frame 0.
 if (titleScreen) {
   titleController = initTitleScreen({
     titleScreen,
     onEnter: enterGame,
     isBlocked: () => Boolean(menuScreen?.isOpen),
+    isReady: () => worldReady,
   });
+  titleController.setProgress(0.06, 'Building Midtown...');
 } else {
   revealHud();
-}
-
-const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-rendererRef = renderer;
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-document.body.appendChild(renderer.domElement);
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.2, 1200);
-
-// Contracts (see README "Team split"):
-//   createEnvironment(scene, renderer) -> { update(dt) }
-//   createCity(scene) -> { colliders: THREE.Box3[], update(dt) }
-//   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
-const environment = createEnvironment(scene, renderer);
-const city = createCity(scene);
-cityAudio = createCityAudio({ city });
-const colliders = [...city.colliders, ...(environment.colliders ?? [])];
-const player = createPlayer(scene, camera, renderer.domElement, {
-  colliders,
-  onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
-});
-environment.setFocus?.(player.object);
-menuScreen = createMenuScreen({
-  menuEl: document.getElementById('game-menu'),
-  menuBtn,
-  titleControlsBtn: document.getElementById('title-controls-btn'),
-  canvas: renderer.domElement,
-  isGameStarted: () => started,
-  onOpenChange: (open) => player.setInputEnabled(!open),
-  onRespawn: () => player.respawn(),
-  onSensitivityChange: (val) => player.setSensitivity(val),
-  onMuteChange: (muted) => setAudioMuted(muted),
-});
-let pipeline;
-try {
-  pipeline = createPipeline(renderer, scene, camera);
-} catch (err) {
-  console.warn('[pipeline] falling back to direct renderer', err);
-  pipeline = {
-    render() { renderer.render(scene, camera); },
-    setSize(nw, nh) { renderer.setSize(nw, nh); },
-  };
 }
 
 function bindPreference(id, initial, apply) {
@@ -169,9 +232,6 @@ function bindPreference(id, initial, apply) {
     try { localStorage.setItem(key, JSON.stringify(element[field])); } catch {}
   });
 }
-bindPreference('quality', pipeline.quality ?? 'auto', v => pipeline.setQuality?.(v));
-bindPreference('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 100, v => player.setCameraMotion(Number(v) / 100));
-bindPreference('fabric', true, v => suitSettings.detail = v);
 
 function renderMultiplayerStatus(info) {
   characterSelect.render(info);
@@ -230,73 +290,81 @@ function renderMultiplayerStatus(info) {
   }
 }
 
-multiplayer = createMultiplayer({
-  scene,
-  camera,
-  player,
-  onStatusChange: renderMultiplayerStatus,
-});
-const playerTracker = createPlayerTracker({ camera, player, multiplayer });
-const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit(), onHitStop: hitStop.add });
+const yieldFrame = () => (titleScreen ? new Promise((r) => requestAnimationFrame(r)) : Promise.resolve());
 
-// Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
-const _combatTargets = [];
-player.combat.setTargetProvider(() => {
-  _combatTargets.length = 0;
-  const bt = boss.getCombatTarget?.();
-  if (bt) _combatTargets.push(bt);
-  for (const r of multiplayer.remotes.values()) {
-    if (!r.hasState) continue;
-    _combatTargets.push({
-      id: r.id,
-      kind: 'player',
-      pos: r.position,
-      radius: 0.65,
-      height: 1.85,
-      defeated: false,
-    });
-  }
-  return _combatTargets;
-});
-
-// Heads turn toward Kingpin and each other. Worked out on each client, nothing is sent.
-const _lookTargets = [];
-const _selfTarget = { id: 'self', kind: 'player', pos: player.object.position, height: 1.85, defeated: false };
-function updateLooks() {
-  _lookTargets.length = 0;
-  const bt = boss.getCombatTarget?.();
-  if (bt) _lookTargets.push(bt);
-  for (const r of multiplayer.remotes.values()) {
-    if (r.hasState) _lookTargets.push({ id: r.id, kind: 'player', pos: r.position, height: 1.85, defeated: false });
-  }
-  player.setLook(pickLook(player.object.position, player.facing, _lookTargets));
-  if (!multiplayer.remotes.size) return;
-  _lookTargets.push(_selfTarget);
-  for (const r of multiplayer.remotes.values()) {
-    if (r.hasState) r.setLook(pickLook(r.position, r.facing, _lookTargets, r.id));
+async function compileSceneShaders() {
+  if (!rendererRef || !sceneRef || !cameraRef) return;
+  // Temporarily reveal hidden custom-shader VFX (web silk, dust, boss shield) so WebGL
+  // compiles them during warmup instead of hitching on the player's first swing or attack.
+  const restored = [];
+  sceneRef.traverse((obj) => {
+    const mat = obj.material;
+    const hasCustomShader = Array.isArray(mat)
+      ? mat.some((m) => m?.isShaderMaterial)
+      : Boolean(mat?.isShaderMaterial);
+    if (!hasCustomShader) return;
+    for (let cur = obj; cur && cur !== sceneRef; cur = cur.parent) {
+      if (!cur.visible) {
+        restored.push(cur);
+        cur.visible = true;
+      }
+    }
+  });
+  try {
+    if (typeof rendererRef.compileAsync === 'function') {
+      await rendererRef.compileAsync(sceneRef, cameraRef);
+    } else {
+      rendererRef.compile(sceneRef, cameraRef);
+    }
+  } catch {
+    try { rendererRef.compile(sceneRef, cameraRef); } catch {}
+  } finally {
+    for (let i = restored.length - 1; i >= 0; i--) restored[i].visible = false;
   }
 }
 
-player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
-  if (!target) return;
-  if (target.kind === 'boss') {
-    boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
-  } else if (target.kind === 'player' && multiplayer.online) {
-    reticle.hit();
-    hitStop.add(hitStopFor(attack));
-    multiplayer.send({
-      type: 'combat',
-      targetId: target.id,
-      charId,
-      pull: Boolean(isPull),
-      ix: Math.round((impulse.x || 0) * 10) / 10,
-      iy: Math.round((impulse.y || 0) * 10) / 10,
-      iz: Math.round((impulse.z || 0) * 10) / 10,
-    });
-  }
-});
+async function warmUpScene() {
+  const tier = pipelineRef.tier ?? 2;
+  suitSettings.tier = tier;
+  playerRef.update(0); // position camera behind hero at spawn before entering
+  environmentRef.update(0, tier);
+  cityRef.update(0, playerRef, tier);
+  bossRef.update(0, false);
 
-player.setCombatHudHandler((state) => combatHud.render(state));
+  await compileSceneShaders();
+
+  // Render 2 silent frames while the title screen is opaque so the shadow map, wet-street
+  // reflector, HalfFloat MSAA target, Bloom mip chain, and GPU textures are resident in VRAM.
+  pipelineRef.render(0, { speedBlur: 0 });
+  await yieldFrame();
+  pipelineRef.render(0, { speedBlur: 0 });
+}
+
+async function warmUpActiveCharacter() {
+  if (!playerRef || !rendererRef || !pipelineRef || started) return;
+  await playerRef.whenCharacterReady();
+  if (started) return;
+  playerRef.update(0);
+  await compileSceneShaders();
+  if (!started) pipelineRef.render(0, { speedBlur: 0 });
+}
+
+// While idle on the title screen after initial warmup, gently cache the remaining suits one
+// by one so quick-switching (1-4) or remote players feel instant. Stops immediately on Enter.
+function tricklePreloadRemainingCharacters() {
+  const remaining = CHARACTERS.map((c) => c.id).filter((id) => !isCharacterCached(id));
+  if (!remaining.length) return;
+  let i = 0;
+  const next = () => {
+    if (started || i >= remaining.length) return;
+    const id = remaining[i++];
+    if (isCharacterCached(id)) { next(); return; }
+    preloadCharacter(id).finally(() => {
+      if (!started && i < remaining.length) setTimeout(next, 600);
+    });
+  };
+  setTimeout(next, 800);
+}
 
 // Quick suit switching with 1 / 2 / 3 / 4 (Miles / Gwen / Noir / Peter) when playing
 window.addEventListener('keydown', (e) => {
@@ -308,60 +376,178 @@ window.addEventListener('keydown', (e) => {
   else if (e.code === 'Digit4') multiplayer?.pickCharacter('peter');
 });
 
-const pointMeme = createPointMeme({
-  player,
-  multiplayer,
-  camera,
-  isActive: () => started && !menuScreen?.isOpen,
-});
+async function bootWorld() {
+  // Let the browser paint the title screen immediately before starting WebGL / city build.
+  await yieldFrame();
 
-if (nameInput) {
-  nameInput.value = getSavedCallsign();
-  nameInput.addEventListener('input', () => {
-    multiplayer.setPlayerName(nameInput.value);
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  rendererRef = renderer;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.2, 1200);
+  sceneRef = scene;
+  cameraRef = camera;
+
+  // Contracts (see README "Team split"):
+  //   createEnvironment(scene, renderer) -> { update(dt) }
+  //   createCity(scene) -> { colliders: THREE.Box3[], update(dt) }
+  //   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
+  const environment = createEnvironment(scene, renderer);
+  environmentRef = environment;
+  titleController?.setProgress(0.28, 'Building Midtown...');
+  await yieldFrame();
+
+  const city = createCity(scene);
+  cityRef = city;
+  cityAudio = createCityAudio({ city });
+  const colliders = [...city.colliders, ...(environment.colliders ?? [])];
+  titleController?.setProgress(0.55, 'Preparing hero...');
+  await yieldFrame();
+
+  const player = createPlayer(scene, camera, renderer.domElement, {
+    colliders,
+    onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
   });
+  playerRef = player;
+  _selfTarget = { id: 'self', kind: 'player', pos: player.object.position, height: 1.85, defeated: false };
+  environment.setFocus?.(player.object);
+
+  menuScreen = createMenuScreen({
+    menuEl: document.getElementById('game-menu'),
+    menuBtn,
+    titleControlsBtn: document.getElementById('title-controls-btn'),
+    canvas: renderer.domElement,
+    isGameStarted: () => started,
+    onOpenChange: (open) => player.setInputEnabled(!open),
+    onRespawn: () => player.respawn(),
+    onSensitivityChange: (val) => player.setSensitivity(val),
+    onMuteChange: (muted) => setAudioMuted(muted),
+  });
+
+  let pipeline;
+  try {
+    pipeline = createPipeline(renderer, scene, camera);
+  } catch (err) {
+    console.warn('[pipeline] falling back to direct renderer', err);
+    pipeline = {
+      render() { renderer.render(scene, camera); },
+      setSize(nw, nh) { renderer.setSize(nw, nh); },
+    };
+  }
+  pipelineRef = pipeline;
+  if (titleScreen) pipeline.setMonitoring?.(false);
+
+  bindPreference('quality', pipeline.quality ?? 'auto', (v) => pipeline.setQuality?.(v));
+  bindPreference('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 100, (v) => player.setCameraMotion(Number(v) / 100));
+  bindPreference('fabric', true, (v) => suitSettings.detail = v);
+
+  multiplayer = createMultiplayer({
+    scene,
+    camera,
+    player,
+    onStatusChange: renderMultiplayerStatus,
+  });
+  if (pendingCharPick) {
+    multiplayer.pickCharacter(pendingCharPick);
+    pendingCharPick = null;
+  }
+
+  const playerTracker = createPlayerTracker({ camera, player, multiplayer });
+  playerTrackerRef = playerTracker;
+  const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit(), onHitStop: hitStop.add });
+  bossRef = boss;
+
+  // Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
+  const _combatTargets = [];
+  player.combat.setTargetProvider(() => {
+    _combatTargets.length = 0;
+    const bt = boss.getCombatTarget?.();
+    if (bt) _combatTargets.push(bt);
+    for (const r of multiplayer.remotes.values()) {
+      if (!r.hasState) continue;
+      _combatTargets.push({
+        id: r.id,
+        kind: 'player',
+        pos: r.position,
+        radius: 0.65,
+        height: 1.85,
+        defeated: false,
+      });
+    }
+    return _combatTargets;
+  });
+
+  player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
+    if (!target) return;
+    if (target.kind === 'boss') {
+      boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
+    } else if (target.kind === 'player' && multiplayer.online) {
+      reticle.hit();
+      hitStop.add(hitStopFor(attack));
+      multiplayer.send({
+        type: 'combat',
+        targetId: target.id,
+        charId,
+        pull: Boolean(isPull),
+        ix: Math.round((impulse.x || 0) * 10) / 10,
+        iy: Math.round((impulse.y || 0) * 10) / 10,
+        iz: Math.round((impulse.z || 0) * 10) / 10,
+      });
+    }
+  });
+
+  player.setCombatHudHandler((state) => combatHud.render(state));
+
+  const pointMeme = createPointMeme({
+    player,
+    multiplayer,
+    camera,
+    isActive: () => started && !menuScreen?.isOpen,
+  });
+  pointMemeRef = pointMeme;
+
+  // Debug handle for profiling/headless checks (read-only use).
+  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio };
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    pipeline.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  titleController?.setProgress(0.74, 'Suiting up...');
+  const waitHero = () => Promise.race([
+    player.whenCharacterReady(),
+    new Promise((r) => setTimeout(r, 6000)),
+  ]);
+  const initialChar = player.character;
+  await waitHero();
+  if (player.character !== initialChar) await waitHero();
+
+  titleController?.setProgress(0.88, 'Warming up graphics...');
+  await yieldFrame();
+  await warmUpScene();
+
+  worldReady = true;
+  titleController?.notifyReady();
+
+  if (!titleScreen) {
+    startRenderLoop();
+    pipeline.setMonitoring?.(true);
+  } else if (!started) {
+    // Keep LAN lobby heartbeats alive without rendering the hidden 3D scene at 60 FPS.
+    lobbyTimer = setInterval(() => {
+      if (!started) multiplayer.update(0.25);
+    }, 250);
+    tricklePreloadRemainingCharacters();
+  }
 }
 
-// Debug handle for profiling/headless checks (read-only use).
-window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio };
-player.update(0); // position camera behind hero at spawn before entering
-
-const _audioRight = new THREE.Vector3(1, 0, 0);
-const _audioState = { pos: player.object.position, right: _audioRight, vel: player.velocity, grounded: true, started: false };
-
-const timer = new THREE.Timer();
-renderer.setAnimationLoop(() => {
-  timer.update(); const dt = Math.min(timer.getDelta(), 0.05);
-  const gameDt = hitStop.step(dt);
-  suitSettings.tier = pipeline.tier ?? 2;
-  environment.update(dt, pipeline.tier);
-  city.update(dt, player, pipeline.tier);
-  pointMeme.update(dt);
-  if (started) {
-    updateLooks();
-    player.update(gameDt);
-  }
-  _audioRight.set(Math.cos(player.yaw), 0, -Math.sin(player.yaw));
-  _audioState.grounded = player.grounded;
-  _audioState.started = started;
-  cityAudio.update(dt, _audioState);
-  multiplayer.update(dt);
-  playerTracker.update(dt);
-  boss.update(gameDt, started);
-  const bossSt = boss.state;
-  reticle.update(dt, {
-    visible: started && !player.inspecting && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
-    charId: player.character,
-    lock: player.combat.hasLock || boss.aimLock,
-    sweetSpot: player.swing.active && !player.swing.zipping && player.swing.latched ? player.swing.releaseHint : 0,
-    pointLaunch: player.swing.pointLaunchWindow,
-  });
-  setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
-  pipeline.render(dt, { speedBlur: started ? player.speedBlur : 0 });
-});
-
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  pipeline.setSize(window.innerWidth, window.innerHeight);
-});
+bootWorld();

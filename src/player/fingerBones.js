@@ -61,14 +61,36 @@ function weld(geo) {
 
 /** Distance over the skin from `seed` to every point it is connected to. */
 function overSkin({ pts, links }, seed) {
-  const dist = new Map([[seed, 0]]), open = new Set([seed]);
-  while (open.size) {
-    let at = -1;
-    for (const i of open) if (at < 0 || dist.get(i) < dist.get(at)) at = i;
-    open.delete(at);
+  const dist = new Map([[seed, 0]]);
+  const heap = [[0, seed]];
+  while (heap.length) {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = (i << 1) + 1, r = l + 1;
+        let s = i;
+        if (l < heap.length && heap[l][0] < heap[s][0]) s = l;
+        if (r < heap.length && heap[r][0] < heap[s][0]) s = r;
+        if (s === i) break;
+        const t = heap[i]; heap[i] = heap[s]; heap[s] = t; i = s;
+      }
+    }
+    const dAt = top[0], at = top[1];
+    if (dAt > dist.get(at)) continue;
     for (const i of links[at]) {
-      const d = dist.get(at) + pts[at].distanceTo(pts[i]);
-      if (d < (dist.get(i) ?? Infinity)) { dist.set(i, d); open.add(i); }
+      const d = dAt + pts[at].distanceTo(pts[i]);
+      if (d < (dist.get(i) ?? Infinity)) {
+        dist.set(i, d);
+        let k = heap.push([d, i]) - 1;
+        while (k > 0) {
+          const p = (k - 1) >> 1;
+          if (heap[p][0] <= heap[k][0]) break;
+          const t = heap[p]; heap[p] = heap[k]; heap[k] = t; k = p;
+        }
+      }
     }
   }
   return dist;

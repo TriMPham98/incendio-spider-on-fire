@@ -13,12 +13,14 @@ function rand(min, max) {
   return min + Math.random() * (max - min);
 }
 
-export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
-  if (!titleScreen) return { destroy() {} };
+export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {}) {
+  if (!titleScreen) return { destroy() {}, setProgress() {}, notifyReady() {}, beginFade() {} };
 
   const bgCanvas = titleScreen.querySelector('#title-fx-bg');
   const fgCanvas = titleScreen.querySelector('#title-fx-fg');
   const artStack = titleScreen.querySelector('#title-art-stack');
+  const enterBtn = titleScreen.querySelector('#title-enter-btn');
+  const hintEl = titleScreen.querySelector('.title-hint');
 
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const bgCtx = bgCanvas?.getContext('2d', { alpha: true });
@@ -181,11 +183,43 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
   let hovered = false;
   let stoke = 0;
   let ignited = false;
+  let fading = false;
+  let wantEnter = false;
   let igniteTime = 0;
   let destroyed = false;
   let elapsed = 0;
   let lastNow = performance.now();
   let rafId = 0;
+
+  function setProgress(pct, label) {
+    if (destroyed) return;
+    const clamped = Math.max(0, Math.min(1, Number(pct) || 0));
+    const warming = clamped < 1;
+    if (enterBtn) {
+      enterBtn.classList.toggle('is-warming', warming);
+      enterBtn.style.setProperty('--load-progress', clamped.toFixed(3));
+      enterBtn.textContent = wantEnter && warming ? 'Entering...' : 'Enter';
+    }
+    if (hintEl) {
+      if (wantEnter && warming) hintEl.textContent = label || 'Entering as soon as Midtown is ready...';
+      else if (warming && label) hintEl.textContent = label;
+      else hintEl.textContent = 'Click or press Enter to play';
+    }
+  }
+
+  function notifyReady() {
+    if (destroyed) return;
+    titleScreen.classList.remove('waiting-ready');
+    setProgress(1);
+    if (wantEnter && !ignited) {
+      wantEnter = false;
+      triggerEnter();
+    }
+  }
+
+  function beginFade() {
+    fading = true;
+  }
 
   function onPointerMove(e) {
     const prevX = pointer.x;
@@ -213,6 +247,15 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
 
   function triggerEnter() {
     if (ignited || destroyed) return;
+    if (isReady && !isReady()) {
+      wantEnter = true;
+      titleScreen.classList.add('waiting-ready');
+      if (enterBtn) enterBtn.textContent = 'Entering...';
+      if (hintEl) hintEl.textContent = 'Entering as soon as Midtown is ready...';
+      return;
+    }
+    wantEnter = false;
+    titleScreen.classList.remove('waiting-ready');
     ignited = true;
     igniteTime = 0;
     if (document.activeElement?.matches?.('input, textarea')) {
@@ -607,7 +650,9 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
       if (s.life >= s.maxLife) burstSparks.splice(i, 1);
     }
 
-    if (bgCtx) drawBackdrop(bgCtx, elapsed);
+    // Once the title screen starts fading out into active 3D gameplay, stop redrawing the
+    // heavy 2D background smoke/web/ember canvas so the GPU focuses 100% on the 3D scene.
+    if (bgCtx && !fading) drawBackdrop(bgCtx, elapsed);
     if (fgCtx) drawForeground(fgCtx, elapsed);
 
     rafId = requestAnimationFrame(step);
@@ -651,5 +696,5 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked } = {}) {
     if (fgCtx) fgCtx.clearRect(0, 0, fgCanvas.width, fgCanvas.height);
   }
 
-  return { destroy, triggerEnter };
+  return { destroy, triggerEnter, setProgress, notifyReady, beginFade };
 }

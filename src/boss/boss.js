@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildHero, lerpAngle } from '../player/hero.js';
-import { createCharacterSkin, preloadCharacter } from '../player/characterRig.js';
+import { createCharacterSkin } from '../player/characterRig.js';
 import {
   createBossAuthority, AGGRO_ENABLED, attackEnd, ARENA, ATTACKS, BOSS_HIT, BOSS_SCALE, BOLT_DMG, DIVE_DMG,
 } from './bossLogic.js';
@@ -104,9 +104,7 @@ function createBossAudio() {
   let ctx = null, noise = null, out = null, wet = null;
   onAudioReady((bus) => {
     ctx = bus.ctx;
-    noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-    const d = noise.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    noise = bus.getWhiteNoise();
     out = bus.buses.boss;
     wet = ctx.createGain();
     wet.gain.value = 0.16;
@@ -254,12 +252,15 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
   const root = new THREE.Group();
   root.position.set(ARENA.x, ARENA.y, ARENA.z);
   root.scale.setScalar(BOSS_SCALE);
+  root.visible = false; // lazy-loaded when the player nears the arena or the fight starts
   root.add(rig.group);
   scene.add(root);
   let skinMats = [];
+  let modelRequested = false;
   const skin = createCharacterSkin(rig, {
     onChange: (id) => {
       skinMats = [];
+      root.visible = true;
       if (!id) return;
       rig.group.traverse((o) => {
         if (!o.isSkinnedMesh) return;
@@ -269,8 +270,11 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
       });
     },
   });
-  preloadCharacter('kingpin');
-  skin.set('kingpin');
+  function ensureModel() {
+    if (modelRequested) return;
+    modelRequested = true;
+    skin.set('kingpin');
+  }
   const pose = blankPose();
   const poseT = blankPose();
   const shown = blankPose(); // pose plus flinch
@@ -803,25 +807,32 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
       prevPh = s.ph;
     }
 
-    // model
-    root.rotation.y = lerpAngle(root.rotation.y, s.yaw, 1 - Math.exp(-dt * (st === 'shielded' ? 3.5 : 1.5)));
-    const act = s.atk
-      .map((a) => ({ ...a, age: a.age + since }))
-      .filter((a) => a.age >= 0 && a.age < a.wind + 0.75)
-      .sort((a, b) => b.age - a.age)
-      .pop() ?? null; // the freshest attack drives the pose
-    const rate = bossPose(poseT, s, tm, act, time);
-    for (const k of POSE_KEYS) pose[k] = damp(pose[k], poseT[k], dt, rate);
-    applyFlinch(dt);
-    applyPose(rig, shown);
-    const down = st === 'stunned' || st === 'defeated'; // on his knees: feet trail free
-    rig.contact.feet.fill(down ? 0 : 1);
-    for (const h of rig.contact.hands) h.shape = act ? 'fist' : 'relax';
-    skin.update(dt);
+    // Lazy-load the 20 MB Kingpin GLB only once the player enters the game and nears the arena (or the fight starts).
+    if (!modelRequested && (st !== 'dormant' || (started && Math.hypot(heroPos.x - ARENA.x, heroPos.z - ARENA.z) < 95))) {
+      ensureModel();
+    }
 
-    hurtGlow = Math.max(0, hurtGlow - dt * 5);
-    for (const m of skinMats) {
-      m.emissive.copy(m.userData.baseEmissive).lerp(COL_CELL, hurtGlow * 0.8);
+    // model
+    if (root.visible) {
+      root.rotation.y = lerpAngle(root.rotation.y, s.yaw, 1 - Math.exp(-dt * (st === 'shielded' ? 3.5 : 1.5)));
+      const act = s.atk
+        .map((a) => ({ ...a, age: a.age + since }))
+        .filter((a) => a.age >= 0 && a.age < a.wind + 0.75)
+        .sort((a, b) => b.age - a.age)
+        .pop() ?? null; // the freshest attack drives the pose
+      const rate = bossPose(poseT, s, tm, act, time);
+      for (const k of POSE_KEYS) pose[k] = damp(pose[k], poseT[k], dt, rate);
+      applyFlinch(dt);
+      applyPose(rig, shown);
+      const down = st === 'stunned' || st === 'defeated'; // on his knees: feet trail free
+      rig.contact.feet.fill(down ? 0 : 1);
+      for (const h of rig.contact.hands) h.shape = act ? 'fist' : 'relax';
+      skin.update(dt);
+
+      hurtGlow = Math.max(0, hurtGlow - dt * 5);
+      for (const m of skinMats) {
+        m.emissive.copy(m.userData.baseEmissive).lerp(COL_CELL, hurtGlow * 0.8);
+      }
     }
 
     // shield

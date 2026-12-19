@@ -29,9 +29,41 @@ export function limestone(scene, random) {
         c.fillStyle = ramp;
         c.fillRect(x, y, 84.3, 41.5);
       }
-    for (let i = 0; i < 35000; i++) {
-      c.fillStyle = i % 2 ? '#58473515' : '#ffffff28';
-      c.fillRect(random() * 512, random() * 512, 1 + random() * 2, 1.5);
+    const img = typeof c.getImageData === 'function' ? c.getImageData(0, 0, 512, 512) : null;
+    if (img && img.data) {
+      const data = img.data;
+      const aDark = 0x15 / 255, invDark = 1 - aDark;
+      const aLight = 0x28 / 255, invLight = 1 - aLight;
+      for (let i = 0; i < 35000; i++) {
+        const px = (random() * 512) | 0;
+        const py = (random() * 512) | 0;
+        const w = 1 + ((random() * 2) | 0);
+        const dark = (i & 1) === 1;
+        for (let dy = 0; dy < 2; dy++) {
+          const y = py + dy;
+          if (y >= 512) break;
+          for (let dx = 0; dx < w; dx++) {
+            const x = px + dx;
+            if (x >= 512) break;
+            const o = (y * 512 + x) << 2;
+            if (dark) {
+              data[o] = (data[o] * invDark + 0x58 * aDark) | 0;
+              data[o + 1] = (data[o + 1] * invDark + 0x47 * aDark) | 0;
+              data[o + 2] = (data[o + 2] * invDark + 0x35 * aDark) | 0;
+            } else {
+              data[o] = (data[o] * invLight + 255 * aLight) | 0;
+              data[o + 1] = (data[o + 1] * invLight + 255 * aLight) | 0;
+              data[o + 2] = (data[o + 2] * invLight + 255 * aLight) | 0;
+            }
+          }
+        }
+      }
+      c.putImageData(img, 0, 0);
+    } else {
+      for (let i = 0; i < 35000; i++) {
+        c.fillStyle = i % 2 ? '#58473515' : '#ffffff28';
+        c.fillRect(random() * 512, random() * 512, 1 + random() * 2, 1.5);
+      }
     }
   });
   const pieces = [];

@@ -73,14 +73,14 @@ export function createAudio() {
   }
 
   function makeNoise() {
-    const len = ctx.sampleRate * 2;
+    const len = Math.floor(ctx.sampleRate * 1.5);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     pinkInto(buf.getChannelData(0), len);
     return buf;
   }
 
   function makeWhite() {
-    const len = ctx.sampleRate * 2;
+    const len = Math.floor(ctx.sampleRate * 1.5);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const d = buf.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.45;
@@ -157,7 +157,7 @@ export function createAudio() {
     wetIn.connect(bus.canyonSend);
     noiseBuf = makeNoise();
     whiteBuf = makeWhite();
-    airBuf = makeAir(7.3);
+    airBuf = makeAir(4.2);
     satCurve = makeSatCurve();
 
     // body: low air pressure

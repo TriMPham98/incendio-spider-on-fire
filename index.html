@@ -569,7 +569,7 @@
       overflow: hidden;
       cursor: pointer;
       user-select: none; -webkit-user-select: none;
-      transition: opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1);
     }
     #title-screen::after {
       content: "";
@@ -808,6 +808,20 @@
       color: rgba(255, 255, 255, 0.52);
       font-size: 11px; letter-spacing: 0.24em; text-transform: uppercase;
       animation: hint-pulse 2.6s ease-in-out infinite;
+    }
+    .title-enter.is-warming {
+      border-color: rgba(255, 160, 100, 0.45);
+    }
+    .title-enter.is-warming::after {
+      left: 0;
+      right: auto;
+      width: calc(var(--load-progress, 0) * 100%);
+      opacity: 0.95;
+      transition: width 0.22s ease;
+    }
+    #title-screen.waiting-ready .title-enter {
+      border-color: rgba(255, 122, 36, 0.85);
+      box-shadow: 0 0 26px rgba(255, 102, 30, 0.4);
     }
 
     @keyframes glow-fade-in {

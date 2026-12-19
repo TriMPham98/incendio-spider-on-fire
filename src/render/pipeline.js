@@ -161,9 +161,9 @@ export function createPipeline(renderer, scene, camera) {
   }
   applyTier(true);
 
-  let acc = 0, n = 0, cooldown = 90, stable = 0;
+  let acc = 0, n = 0, cooldown = 90, stable = 0, monitoring = true;
   function monitor(dt) {
-    if (!adaptive) return;
+    if (!adaptive || !monitoring) return;
     if (cooldown > 0) { cooldown--; return; }
     acc += dt; n++;
     if (n >= 60) {
@@ -195,12 +195,18 @@ export function createPipeline(renderer, scene, camera) {
       cooldown = 90;
       applyTier(false);
     },
+    setMonitoring(enabled) {
+      monitoring = Boolean(enabled);
+      acc = n = stable = 0;
+      cooldown = 90;
+      last = performance.now();
+    },
     get tier() { return tier; },
     render(dt, { speedBlur = 0 } = {}) {
       const now = performance.now();
       const real = (now - last) / 1000;
       last = now;
-      monitor(Math.min(real, 0.25));
+      if (monitoring) monitor(Math.min(real, 0.25));
       finalGrade.uniforms.speedBlur.value = calm?.matches || !TIERS[tier].speedBlur ? 0 : speedBlur;
       finalGrade.uniforms.aspect.value = w / h;
       envRuntime.preRender();
