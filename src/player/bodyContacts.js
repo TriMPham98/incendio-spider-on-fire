@@ -9,6 +9,7 @@ import { HANG_LINE } from './poses.js';
 //   - plants the stance feet (locked in the world), keeps every sole above the ground and
 //     lowers the hips when a planted foot would be out of reach
 //   - puts palms and toes on the wall or ground the pose asks for
+//   - lines the swinging arm up with its web and turns the palm onto it
 //   - keeps free hands out of the character's own hips, thighs and coat
 // hero.js says what should touch what through rig.contact.
 // Arrays are indexed like the box rig: 0 = armL/legL (model right), 1 = armR/legR (model left).
@@ -17,6 +18,9 @@ import { HANG_LINE } from './poses.js';
 const WALL = 0.4; // player.js RADIUS: body centre to the wall while climbing
 const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
+const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far forward of it
+const WEB_PALM = 0.8; // rad: palm on the web, turned from facing the midline toward straight ahead
+const WEB_FOREARM = 0.6; // share of the palm's turn taken by the forearm, the wrist does the rest
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -182,6 +186,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     arm.lock = new THREE.Vector3();
     arm.planted = false;
     arm.push = new THREE.Vector3();
+    arm.web = 0; // how far the arm is lined up with the web line
+    arm.webDir = new THREE.Vector3(0, 1, 0);
+    arm.webRoll = 0;
   });
 
   let drop = 0; // metres the hips are lowered
@@ -199,6 +206,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   const footBasis = new THREE.Matrix4();
   const hint = new THREE.Vector3(), into = new THREE.Vector3(), push = new THREE.Vector3();
   const wgOut = new THREE.Vector3();
+  const webFrom = new THREE.Vector3(), webAlong = new THREE.Vector3(), webAxis = new THREE.Vector3();
+  const webTurn = new THREE.Quaternion();
   const wallGuard = { point: null, into: null, outDir: wgOut, pad: 0, minInto: -0.1 };
 
   const soleLow = (leg) => {
@@ -540,6 +549,49 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     setWorldQuat(arm.end, keep);
   }
 
+  // Swinging arm: shoulder, wrist and web in one line, elbow out to the side, palm on the line.
+  // Copying the box rig alone leaves the forearm off the line, and unwringShoulders() carries the
+  // palm round to face away from it, so the forearm and wrist turn back here.
+  function armOnWeb(arm, i, c, dt, S) {
+    const on = c.webHand === i;
+    arm.web += ((on ? 1 : 0) - arm.web) * (1 - Math.exp(-dt * 15));
+    if (arm.web < 0.01) { arm.web = 0; return; }
+    const w = arm.web, out = i === 0 ? -1 : 1;
+    const shoulder = pos(arm.upper, webFrom);
+    if (on) arm.webDir.copy(c.webAnchor).sub(shoulder).normalize();
+    const dir = arm.webDir;
+
+    const wrist = arm.target ??= new THREE.Vector3();
+    pos(arm.end, wrist);
+    const reach = Math.min(wrist.distanceTo(shoulder), arm.len * S * 0.99);
+    wrist.sub(shoulder).normalize().lerp(dir, w).normalize().multiplyScalar(reach).add(shoulder);
+    hint.copy(right).multiplyScalar(out).addScaledVector(back, 0.6).multiplyScalar(8 * w);
+    solveLimb(arm, wrist, hint);
+
+    // fingers along the line and a little forward of it, palm between the midline and straight ahead
+    v.copy(fwd).addScaledVector(dir, -fwd.dot(dir));
+    if (v.lengthSq() < 1e-4) v.copy(up).negate().addScaledVector(dir, up.dot(dir));
+    v.normalize();
+    into.crossVectors(dir, v).multiplyScalar(-out);
+    webAlong.copy(dir).addScaledVector(v, WEB_TILT);
+    into.multiplyScalar(Math.cos(WEB_PALM)).addScaledVector(v, Math.sin(WEB_PALM));
+    into.addScaledVector(webAlong, -into.dot(webAlong) / webAlong.lengthSq()).normalize();
+    palmToSurface(arm.hand, into, webAlong, q);
+
+    // how far the hand has to roll about the forearm to get there; the same turn reads either way
+    // round, so stay with the last reading
+    quat(arm.end, keep);
+    webAxis.copy(pos(arm.end, _C)).sub(pos(arm.lower, _B)).normalize();
+    webTurn.copy(keep).invert().premultiply(q);
+    const roll = 2 * Math.atan2(_A.set(webTurn.x, webTurn.y, webTurn.z).dot(webAxis), webTurn.w);
+    arm.webRoll += Math.atan2(Math.sin(roll - arm.webRoll), Math.cos(roll - arm.webRoll));
+    rotateWorld(arm.lower, webTurn.setFromAxisAngle(webAxis, arm.webRoll * WEB_FOREARM * w));
+    // the wrist makes up the rest
+    keep.premultiply(webTurn.setFromAxisAngle(webAxis, arm.webRoll * w));
+    webTurn.setFromAxisAngle(webAxis, arm.webRoll * (w - 1)).multiply(q);
+    setWorldQuat(arm.end, keep.slerp(webTurn, w));
+  }
+
   // Two-handed swinging: pin the off-hand onto the actual web strand 0.24 * S above the primary wrist.
   function handOnSwingLine(arm, i, h, primaryArm, anchor, S) {
     const out = i === 0 ? -1 : 1;
@@ -814,6 +866,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
         else legs[0].planted = legs[1].planted = false;
       }
       refreshVolumes(S);
+      for (let i = 0; i < 2; i++) armOnWeb(arms[i], i, c, dt, S);
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
         if (h.kind === 'line') handOnLine(arms[i], i, h);

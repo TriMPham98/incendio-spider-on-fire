@@ -22,7 +22,7 @@ export const envRuntime = {
 };
 
 function makeMidtownWindowTextures() {
-  const S = 128, C = 8, cell = S / C;
+  const S = 512, C = 32, cell = S / C;
   const r = rng(4242);
   const a = document.createElement('canvas'); a.width = a.height = S;
   const b = document.createElement('canvas'); b.width = b.height = S;
@@ -30,13 +30,21 @@ function makeMidtownWindowTextures() {
   ca.fillStyle = '#3b4252'; ca.fillRect(0, 0, S, S);
   cb.fillStyle = '#000'; cb.fillRect(0, 0, S, S);
   for (let y = 0; y < C; y++) {
+    const office = r() < .64;
+    const busy = office ? r() * .72 : .26;
     for (let x = 0; x < C; x++) {
+      const px=x*cell, py=y*cell;
       ca.fillStyle = '#141c29';
-      ca.fillRect(x * cell + 2, y * cell + 2, cell - 4, cell - 5);
-      if (r() < 0.3) {
-        cb.fillStyle = r() < 0.55 ? '#ffcf88' : '#b8ddff';
-        cb.fillRect(x * cell + 2, y * cell + 2, cell - 4, cell - 5);
-      }
+      ca.fillRect(px+1, py+1, 14, 12);
+      if(r() > busy)continue;
+      cb.globalAlpha=.34+r()*.65;
+      cb.fillStyle = r() < (office?.19:.83) ? '#ffcd8b' : '#a3caff';
+      cb.fillRect(px+1,py+2,14,office?7:10);
+      cb.fillStyle = '#101827';
+      cb.fillRect(px+7,py+1,2,11);
+      if(r()>.5)cb.fillRect(px+1,py+7,5+r()*8,5);
+      cb.fillStyle='#fff4da';
+      cb.fillRect(px+2,py+2,10,1);
     }
   }
   const mk = (c, srgb) => {
@@ -80,7 +88,7 @@ function buildMidtownBackdrop(scene) {
       const u = uv.getX(i), v = uv.getY(i);
       if (ny > 0.5) { uv.setXY(i, 0.02, 0.02); continue; }
       const horiz = nx > 0.5 ? d : w;
-      uv.setXY(i, (u * horiz) / 26 + ox, (v * h) / 26 + oy);
+      uv.setXY(i, (u * horiz) / 70 + ox, (v * h) / 111 + oy);
     }
     geos.push(colored(g, palette[(r() * palette.length) | 0]));
   };
@@ -102,7 +110,7 @@ function buildMidtownBackdrop(scene) {
 
     const w = 22 + r() * 28;
     const d = 22 + r() * 28;
-    const h = 48 + r() * 115 + (ring === 1 ? 35 : 0);
+    const h = 38 + r() * 103 + ring * 19;
     addTower(cx, cz, w, d, h);
 
     // Occasional Art Deco crown / spire (Empire State / Chrysler / One Vanderbilt vibe)
@@ -125,7 +133,7 @@ function buildMidtownBackdrop(scene) {
     map: tex.map,
     emissiveMap: tex.emissiveMap,
     emissive: 0xffffff,
-    emissiveIntensity: 0.28,
+    emissiveIntensity: 0.49,
     roughness: 0.85,
   });
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);

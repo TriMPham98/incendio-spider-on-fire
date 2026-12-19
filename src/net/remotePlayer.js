@@ -307,7 +307,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let atkSeq = 0;
   let atkHasTarget = false;
   const atkTarget = new THREE.Vector3();
-  const _atkState = { id: null, u: 0, seq: 0, target: null };
+  const _atkState = { id: null, u: 0, seq: 0, target: null, remote: true };
   let jumpId = null;
   let jumpU = 0;
   let jumpSeq = 0;
@@ -579,6 +579,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       attack: atkState,
       jump: jumpState,
       charId: skin.wanted,
+      grounded,
     });
 
     // Fade the vertical sky-beacon smoothly: hidden up close (< 12m), bright across rooftops (> 24m)

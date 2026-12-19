@@ -224,7 +224,7 @@ export function createJump({
 
     if (chain >= 1) {
       _burstPos.set(pos.x, pos.y + 0.12, pos.z);
-      vfx.jumpBurst?.(_burstPos, charId, 'chain');
+      vfx.jumpBurst?.(_burstPos, charId, 'chain', vel);
       audio.jump?.(charId, 'chain', { chainLevel: chain });
       onFovKick?.(profile.fovKickGround + chain * 1.1);
     } else {
@@ -260,7 +260,7 @@ export function createJump({
     calloutTimer = 0.95;
 
     _burstPos.set(pos.x, pos.y + 0.25, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'air');
+    vfx.jumpBurst?.(_burstPos, charId, 'air', vel);
     audio.vault?.(charId);
     audio.jump?.(charId, 'air');
     onFovKick?.(9.5);
@@ -359,7 +359,7 @@ export function createJump({
 
     startTrick(profile.springTrick);
     _burstPos.set(pos.x, pos.y + 0.25, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'boost');
+    vfx.jumpBurst?.(_burstPos, charId, 'boost', vel);
     audio.jump?.(charId, 'wall');
     onFovKick?.(profile.fovKickAir);
     onShake?.(profile.shakeAir);
@@ -414,7 +414,7 @@ export function createJump({
       : aPool[airTrickIdx++ % aPool.length];
     startTrick(airTrickId, true);
     _burstPos.set(pos.x, pos.y + 0.3, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'air');
+    vfx.jumpBurst?.(_burstPos, charId, 'air', vel);
     audio.jump?.(charId, 'air');
     onFovKick?.(profile.fovKickAir);
     onShake?.(profile.shakeAir);

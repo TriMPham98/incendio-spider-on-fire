@@ -2017,6 +2017,9 @@ function updateContact(rig, dt, s, p) {
     if (hopHand === 1) hr.shape = 'thwip';
     else hl.shape = 'thwip';
   }
+  // the hand holding the web line reaches along it (bodyContacts.js)
+  c.webHand = s.swinging && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;
+  c.webAnchor = c.webHand >= 0 ? s.anchor : null;
   if (s.swinging && !s.zipping && s.twoHanded && s.anchor && p.move !== MOVE.HANG) {
     c.swingAnchor = s.anchor;
     c.swingPrimary = s.swingHand === 0 ? 0 : 1;

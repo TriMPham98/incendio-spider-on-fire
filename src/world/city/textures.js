@@ -90,7 +90,7 @@ const ROOMS = ['#16212e', '#1e2b38', '#24313f', '#121922', '#2b2520', '#1c2432']
 const WARM = ['#ffbe6b', '#ffd599', '#ffab52', '#ffe3b3'];
 const COOL_OFFICE = ['#dbeeff', '#c8e4ff', '#eef6ff', '#ffe2b8'];
 
-function pane(L, x, y, w, h, r, lit, opts = {}) {
+function pane(L, x, y, w, h, r, opts = {}) {
   const frame = opts.frame ?? 5;
   const frameCol = opts.frameCol ?? '#d9d5ce';
   R(L, x - frame, y - frame, w + 2 * frame, h + 2 * frame, { c: frameCol, h: g(215), r: g(125) });
@@ -98,7 +98,7 @@ function pane(L, x, y, w, h, r, lit, opts = {}) {
   const gr = L.c.createLinearGradient(0, y, 0, y + h);
   const room = ROOMS[Math.floor(r() * ROOMS.length)];
   gr.addColorStop(0, room);
-  gr.addColorStop(1, lit ? '#9c6e38' : '#0a0f16');
+  gr.addColorStop(1, '#0a0f16');
   L.c.fillStyle = gr;
   L.c.fillRect(x, y, w, h);
   // Subtle interior ceiling & back wall depth
@@ -106,23 +106,7 @@ function pane(L, x, y, w, h, r, lit, opts = {}) {
   L.c.fillRect(x, y, w, h * 0.14);
   L.c.fillStyle = 'rgba(0,0,0,0.28)';
   L.c.fillRect(x + w * 0.1, y + h * 0.22, w * 0.8, h * 0.5);
-  if (lit) {
-    const pal = opts.office ? COOL_OFFICE : WARM;
-    const glow = pal[Math.floor(r() * pal.length)];
-    const eg = L.e.createLinearGradient(0, y, 0, y + h);
-    eg.addColorStop(0, glow);
-    eg.addColorStop(1, opts.office ? '#546b82' : '#6c3e16');
-    L.e.fillStyle = eg;
-    L.e.fillRect(x + 2, y + 2, w - 4, h - 4);
-    // Blinds across top of some lit windows
-    if (r() < 0.45) {
-      const bh = h * (0.15 + r() * 0.35);
-      L.e.fillStyle = 'rgba(0,0,0,0.45)';
-      L.e.fillRect(x + 2, y + 2, w - 4, bh);
-    }
-    L.c.fillStyle = opts.office ? 'rgba(215,235,255,0.35)' : 'rgba(255,205,130,0.38)';
-    L.c.fillRect(x, y, w, h);
-  } else if (r() < 0.35) {
+  if (r() < 0.35) {
     const cur = h * (0.2 + r() * 0.45);
     R(L, x, y, w, cur, { c: 'rgba(185,192,200,0.52)', r: g(195) });
   }
@@ -149,7 +133,69 @@ function bricks(L, r) {
   for (let y = 0; y < SZ; y += ch) R(L, 0, y, SZ, 1, { c: '#dcd8d0', h: g(92), r: g(250) });
 }
 
-function build(seed, { wall = 215, hgt = 150, rough = 225, wallFn, bayFn, nStrength = 2.8, litChance = 0.28 }) {
+// The masonry repeats every two bays. Give the light behind it a much longer
+// repeat so neighboring floors can have different tenants, blinds and furniture.
+function roomLights(seed, chance, bays, office) {
+  const random = rnd(seed * 913);
+  const canvas = document.createElement('canvas');
+  const count = 16;
+  canvas.width = canvas.height = count * 64;
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#000';
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  c.scale(.5,.5);
+  for (let row = 0; row < count; row++) {
+    const occupied = office ? chance * (.28 + random() * 1.55) : chance;
+    const floorWarm = random() < .38;
+    for (let col = 0; col < count; col++) {
+      for (const [x,y,w,h,divisions] of bays) {
+        if (random() > occupied) continue;
+        c.save();
+        c.translate(col * 128 + x, row * 128 + y);
+        c.beginPath();
+        c.rect(0,0,w,h);
+        c.clip();
+        const palette = (office ? floorWarm : random() < .81) ? WARM : COOL_OFFICE;
+        const tint = palette[Math.floor(random()*palette.length)];
+        const wash = c.createLinearGradient(0,0,0,h);
+        wash.addColorStop(0,tint);
+        wash.addColorStop(.32,tint);
+        wash.addColorStop(1, palette === WARM ? '#69391c' : '#384553');
+        c.globalAlpha = .47 + .53 * random();
+        c.fillStyle = wash;
+        c.fillRect(0,0,w,h);
+        c.globalAlpha = 1;
+        if (office) {
+          c.fillStyle = '#fff4db';
+          c.fillRect(.1*w,10,.31*w,3);
+          c.fillRect(.6*w,10,.31*w,3);
+          c.fillStyle = '#100d2090';
+          c.fillRect(0,h*.78,w,4);
+          for(let j=0;j<3;j++) c.fillRect(random()*w,h*.64,w*.18,h*.14);
+        } else {
+          c.fillStyle = '#2e192982';
+          c.fillRect(random()>.5 ? 0 : w*.77,0,w*.23,h);
+          c.fillRect(random()*w,h*.67,w*.45,h*.33);
+        }
+        if(random()<.55){
+          const bottom = random()*h*.85;
+          c.fillStyle = '#16162682';
+          c.fillRect(0,0,w,bottom);
+          for(let k=0;k<bottom;k+=5)c.fillRect(0,k,w,1.6);
+        }
+        c.fillStyle = '#050610';
+        for(let k=1;k<divisions;k++)c.fillRect(w*k/divisions-1.5,0,3,h);
+        if(!office)c.fillRect(0,h*.42,w,3);
+        c.restore();
+      }
+    }
+  }
+  const lights=tex(canvas,true);
+  lights.repeat.set(2/count,2/count);
+  return lights;
+}
+
+function build(seed, { wall = 215, hgt = 150, rough = 225, wallFn, bayFn, nStrength = 2.8, litChance = 0.28, bays, office = false }) {
   const r = rnd(seed);
   const L = newLayers(wall, hgt, rough);
   for (let i = 0; i < 800; i++) {
@@ -160,7 +206,7 @@ function build(seed, { wall = 215, hgt = 150, rough = 225, wallFn, bayFn, nStren
   for (let by = 0; by < 2; by++) {
     for (let bx = 0; bx < 2; bx++) {
       eachLayer(L, (x) => { x.save(); x.translate(bx * 256, by * 256); x.scale(2, 2); });
-      bayFn(L, r, r() < litChance, bx, by);
+      bayFn(L, r, !bays && r() < litChance, bx, by);
       eachLayer(L, (x) => x.restore());
     }
   }
@@ -168,15 +214,16 @@ function build(seed, { wall = 215, hgt = 150, rough = 225, wallFn, bayFn, nStren
     map: tex(L.c.canvas, true),
     normalMap: tex(toNormal(L.h, nStrength), false),
     roughnessMap: tex(L.r.canvas, false),
-    emissiveMap: tex(L.e.canvas, true),
+    emissiveMap: bays ? roomLights(seed,litChance,bays,office) : tex(L.e.canvas, true),
   };
 }
 
 export function createFacadeTextures() {
   // 1. Modern blue-steel Midtown curtain wall (high gloss, illuminated office ceiling bands)
   const glassModern = build(101, {
+    bays: [[5, 6, 119, 87, 2]], office: true,
     wall: 220, hgt: 165, rough: 105, nStrength: 2.2, litChance: 0.36,
-    bayFn: (L, r, lit) => {
+    bayFn: (L, r) => {
       const gr = L.c.createLinearGradient(0, 0, 128, 98);
       const d = r() * 0.22;
       gr.addColorStop(0, `rgb(${155 - d * 65},${184 - d * 55},${212 - d * 50})`);
@@ -184,21 +231,8 @@ export function createFacadeTextures() {
       R(L, 0, 0, 128, 98, { h: g(55), r: g(14) });
       L.c.fillStyle = gr;
       L.c.fillRect(0, 0, 128, 98);
-      // Horizontal floor slab reflection + interior office ceiling strips
-      if (lit) {
-        const col = COOL_OFFICE[Math.floor(r() * COOL_OFFICE.length)];
-        R(L, 4, 5, 120, 88, { c: 'rgba(230,242,255,0.42)', e: col });
-        // Recessed ceiling light bars
-        L.e.fillStyle = '#ffffff';
-        L.e.fillRect(10, 10, 44, 6);
-        L.e.fillRect(72, 10, 44, 6);
-        // Subtle lower silhouette of desks/chairs
-        L.e.fillStyle = 'rgba(0,0,0,0.48)';
-        L.e.fillRect(4, 64, 120, 29);
-      } else {
-        L.c.fillStyle = 'rgba(10,18,28,0.32)';
-        L.c.fillRect(4, 56, 120, 38);
-      }
+      L.c.fillStyle = 'rgba(10,18,28,0.32)';
+      L.c.fillRect(4, 56, 120, 38);
       // Dark architectural spandrel + brushed aluminum mullions
       R(L, 0, 98, 128, 30, { c: '#7c8b99', h: g(190), r: g(130) });
       R(L, 0, 103, 128, 18, { c: '#4c5966', h: g(145), r: g(75) });
@@ -210,20 +244,15 @@ export function createFacadeTextures() {
 
   // 2. Dark bronze/charcoal contemporary Times Square tower glass
   const glassDark = build(102, {
+    bays: [[5, 6, 119, 91, 3]], office: true,
     wall: 180, hgt: 165, rough: 95, nStrength: 2.3, litChance: 0.42,
-    bayFn: (L, r, lit) => {
+    bayFn: (L, r) => {
       const gr = L.c.createLinearGradient(0, 0, 128, 104);
       gr.addColorStop(0, '#5a6a7b');
       gr.addColorStop(1, '#26303d');
       R(L, 0, 0, 128, 104, { h: g(50), r: g(12) });
       L.c.fillStyle = gr;
       L.c.fillRect(0, 0, 128, 104);
-      if (lit) {
-        const col = r() < 0.55 ? WARM[Math.floor(r() * WARM.length)] : COOL_OFFICE[Math.floor(r() * COOL_OFFICE.length)];
-        R(L, 4, 6, 120, 90, { c: 'rgba(255,228,185,0.38)', e: col });
-        L.e.fillStyle = 'rgba(0,0,0,0.45)';
-        L.e.fillRect(4, 66, 120, 30);
-      }
       R(L, 0, 104, 128, 24, { c: '#363c44', h: g(195), r: g(110) });
       R(L, 0, 0, 4, 128, { c: '#6e7680', h: g(225), r: g(95) });
       R(L, 42, 0, 2, 104, { c: '#5c646e', h: g(205), r: g(95) });
@@ -234,6 +263,7 @@ export function createFacadeTextures() {
 
   // 3. Classic Midtown Art Deco limestone/granite (vertical fluted piers, deep windows)
   const artDeco = build(103, {
+    bays: [[25, 17, 78, 72, 3]], office: true,
     wall: 224, hgt: 185, rough: 200, nStrength: 3.2, litChance: 0.34,
     wallFn: (L) => {
       for (let y = 0; y < SZ; y += 32) {
@@ -245,28 +275,29 @@ export function createFacadeTextures() {
         R(L, x + 234, 0, 22, SZ, { c: '#e8e3d8', h: g(220), r: g(190) });
       }
     },
-    bayFn: (L, r, lit) => {
+    bayFn: (L, r) => {
       // Carved stone spandrel below window
       R(L, 20, 96, 88, 26, { c: '#9e978b', h: g(125), r: g(215) });
       R(L, 28, 102, 72, 14, { c: '#b8b0a3', h: g(158), r: g(205) });
-      pane(L, 24, 16, 80, 74, r, lit, { vm: [0.33, 0.67], frame: 4, frameCol: '#4a433b', office: r() < 0.5 });
+      pane(L, 24, 16, 80, 74, r, { vm: [0.33, 0.67], frame: 4, frameCol: '#4a433b' });
     },
   });
 
   // 4. Historic Broadway brick & terracotta loft/theater building
   const theaterBrick = build(104, {
+    bays: [[21, 25, 36, 68, 2], [71, 25, 36, 68, 2]],
     wall: 208, hgt: 155, rough: 225, nStrength: 3.1, litChance: 0.3,
     wallFn: bricks,
-    bayFn: (L, r, lit) => {
-      pane(L, 20, 24, 38, 70, r, lit, { cross: true, lintel: true, sill: true, frameCol: '#383430' });
-      pane(L, 70, 24, 38, 70, r, r() < 0.3, { cross: true, lintel: true, sill: true, frameCol: '#383430' });
+    bayFn: (L, r) => {
+      pane(L, 20, 24, 38, 70, r, { cross: true, lintel: true, sill: true, frameCol: '#383430' });
+      pane(L, 70, 24, 38, 70, r, { cross: true, lintel: true, sill: true, frameCol: '#383430' });
     },
   });
 
   // 5. Ground-floor Times Square retail & theater lobby storefronts
   const storefront = build(105, {
     wall: 85, hgt: 165, rough: 140, nStrength: 2.5, litChance: 0.88,
-    bayFn: (L, r, lit) => {
+    bayFn: (L, r, lit, bay) => {
       // Dark granite/steel street piers
       R(L, 0, 0, 14, 128, { c: '#2e3136', h: g(225), r: g(120) });
       R(L, 114, 0, 14, 128, { c: '#2e3136', h: g(225), r: g(120) });
@@ -278,7 +309,7 @@ export function createFacadeTextures() {
       // Tall illuminated flagship retail glass display
       R(L, 16, 30, 96, 86, { h: g(40), r: g(16) });
       const gr = L.c.createLinearGradient(0, 30, 0, 116);
-      gr.addColorStop(0, lit ? '#ffecd0' : '#263240');
+      gr.addColorStop(0, lit ? '#907865' : '#263240');
       gr.addColorStop(1, lit ? '#8c694a' : '#10141a');
       L.c.fillStyle = gr;
       L.c.fillRect(16, 30, 96, 86);
@@ -289,14 +320,39 @@ export function createFacadeTextures() {
         eg.addColorStop(1, '#4a3220');
         L.e.fillStyle = eg;
         L.e.fillRect(18, 32, 92, 82);
-        // Display shelf/mannequin silhouettes inside shop window
-        L.e.fillStyle = 'rgba(20,16,18,0.42)';
-        L.e.fillRect(28, 76, 16, 36);
-        L.e.fillRect(60, 72, 22, 40);
-        L.e.fillRect(90, 80, 12, 32);
+        // Recessed back wall, hanging lights, stocked shelves and glass door hardware.
+        const metal = {c:'#242931',e:'#07070b'};
+        R(L,18,40,92,3,metal);
+        for(const x of [31,83]){
+          R(L,x,43,1,12,metal);
+          R(L,x-5,55,11,3,{c:'#634122',e:'#452b1b'});
+          R(L,x-4,58,9,2,{e:'#fff6d7'});
+        }
+        const colors=['#88432e','#a08349','#535561','#34566b','#704c38'];
+        if (bay === 0) {
+          // Dark tables, chair backs and illuminated countertop in the next bay.
+          R(L,18,78,92,4,metal);
+          R(L,18,82,92,3,{c:'#d8ae76',e:'#ffc265'});
+          for(const x of [27,46,73,92]){
+            R(L,x,86,14,4,metal);
+            R(L,x+6,90,2,16,metal);
+            R(L,x+1,75,2,12,metal);
+          }
+        } else for(const y of [75,88,101]){
+          for(const x of [21,72]){
+            for(let k=0;k<7;k++){
+              const h=4+r()*7;
+              const tone=colors[Math.floor(r()*colors.length)];
+              R(L,x+k*5,y-h,4,h,{c:tone,e:tone});
+            }
+            R(L,x-1,y,36,2,metal);
+          }
+        }
+        R(L,18,103,92,11,{c:'#2d2830',e:'#100f16'});
+        for(const x of [58,68]) R(L,x,82,1.5,15,{c:'#babcc0',e:'#65574b'});
       }
       // Door mullions + kickplate
-      R(L, 62, 30, 3, 86, { c: '#23262b', h: g(200), r: g(80) });
+      R(L, 62, 30, 3, 86, { c: '#23262b', e:'#000', h: g(200), r: g(80) });
       R(L, 14, 116, 100, 12, { c: '#3b3e44', h: g(210), r: g(165) });
     },
   });

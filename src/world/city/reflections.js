@@ -18,14 +18,27 @@ export function wetStreet(width, depth, wetness) {
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform sampler2D wetness;
+      uniform float rainTime;
       varying vec4 projected;
       varying vec2 road;
       void main() {
         float rough = texture2D(wetness,road).g;
         vec2 uv = projected.xy/projected.w;
-        uv.y += .018*(texture2D(wetness,road*vec2(2.,8.)).g-.55);
-        vec3 reflected = texture2D(tDiffuse,uv).rgb;
-        gl_FragColor = vec4(min(reflected,vec3(2.)),.32-.26*rough);
+        // Animated capillary ripples across the puddles, broken up by asphalt grain.
+        vec2 tile=road*33.;
+        vec2 cell=floor(tile);
+        vec2 seed=fract(sin(vec2(dot(cell,vec2(17.,51.)),dot(cell,vec2(41.,7.))))*4283.);
+        float age=fract(rainTime*1.4+seed.x*6.);
+        vec2 offset=fract(tile)-(.32+seed*.36);
+        float radius=length(offset);
+        float wave=sin((radius-age*.31)*62.)*(1.-smoothstep(.01,.14,abs(radius-age*.31)))*(1.-age);
+        uv+=offset*wave*.058;
+        float grain=texture2D(wetness,road*vec2(4.,17.)).g;
+        uv.y += .036*(grain-.69);
+        vec2 blur=vec2(.001,.012)*rough;
+        vec3 reflected=.5*texture2D(tDiffuse,uv).rgb
+          +.25*(texture2D(tDiffuse,uv-blur).rgb+texture2D(tDiffuse,uv+blur).rgb);
+        gl_FragColor = vec4(min(reflected,vec3(2.)),.46-.39*rough);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
@@ -38,9 +51,56 @@ export function wetStreet(width, depth, wetness) {
     shader,
   });
   mirror.material.uniforms.wetness = { value: wetness };
+  mirror.material.uniforms.rainTime = { value: 0 };
   mirror.material.transparent = true;
   mirror.material.depthWrite = false;
   mirror.rotation.x = -Math.PI / 2;
   mirror.position.y = 0.005;
   return mirror;
+}
+
+// Shared wet-road light footprints. One transparent draw for the whole fleet,
+// including contact shadows. The parked cars only contribute the shadow.
+export function vehicleSpill(cars, matrices) {
+  const geometry = new THREE.PlaneGeometry(5, 15).rotateX(-Math.PI / 2).translate(0, 0.024, 2.5);
+  geometry.setAttribute(
+    'driving',
+    new THREE.InstancedBufferAttribute(
+      Float32Array.from(cars, (c) => Number(c.moving)),
+      1,
+    ),
+  );
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute float driving;
+      varying vec2 pavement;
+      varying float onRoad;
+      void main(){
+        pavement=position.xz;
+        onRoad=driving;
+        gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+      }`,
+    fragmentShader: `
+      varying vec2 pavement;
+      varying float onRoad;
+      void main(){
+        float z=pavement.y;
+        float x=abs(pavement.x);
+        float shadow=1.-smoothstep(.72,1.24,max(x/1.2,abs(z)/2.4));
+        float distanceAhead=max(0.,z-2.);
+        float beam=1.-smoothstep(.0,.38+.19*distanceAhead,abs(x-.68));
+        float head=beam*smoothstep(1.98,2.66,z)*(1.-smoothstep(2.5,9.8,z));
+        float tail=(1.-smoothstep(0.,.66,abs(x-.68)))*smoothstep(-5.,-2.2,z)*(1.-smoothstep(-2.3,-2.,z));
+        float light=(head*.31+tail*.46)*onRoad;
+        vec3 tint=z>0.?vec3(.92,.75,.48):vec3(.92,.016,.006);
+        gl_FragColor=vec4(mix(vec3(.002),tint,step(.001,light)),max(.7*shadow,light));
+      }`,
+  });
+  const spill = new THREE.InstancedMesh(geometry, material, cars.length);
+  spill.instanceMatrix = matrices;
+  spill.frustumCulled = false;
+  spill.renderOrder = 1;
+  return spill;
 }

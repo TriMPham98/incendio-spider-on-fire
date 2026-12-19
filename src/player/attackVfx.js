@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getAttack, getCharacterStyle } from './attackData.js';
 import { getJumpTrick } from './jumpData.js';
+import { createEnergyVfx } from './energyVfx.js';
 import {
   WEB_SEGMENTS,
   createWebStrand,
@@ -11,8 +12,8 @@ import {
 
 // ===========================================================================
 // Per-character 3D combat VFX & grounded traversal contact VFX:
-//   - Curved 3D melee slash ribbons (core + bloom glow)
-//   - Expanding 3D shockwave rings & energy domes (Venom Blast, Web-Cyclone, etc.)
+//   - Animated per-hero slash trails, spin bands, ground waves, jump plumes and
+//     impact flashes (energyVfx.js). Only slams, spins and area specials get a ring.
 //   - Realistic braided 3D Web Sling & Pull silk strands + silk snare wrap
 //   - Pooled character-themed spark/silk/ink/slipstream particle bursts
 //   - Pooled matte concrete/asphalt dust & grit particles (NormalBlending)
@@ -20,7 +21,6 @@ import {
 // ===========================================================================
 
 const WEB_SEGS = WEB_SEGMENTS;
-const ARC_SEGS = 22;
 const MAX_PARTICLES = 96;
 const MAX_DUST = 56;
 
@@ -68,77 +68,8 @@ const DUST_COLORS = [
   [0.27, 0.27, 0.29], // dark asphalt grit
 ];
 
-// Crescent slash ribbon geometry in XZ plane centered around +Z forward
-function createSlashRibbonGeo(innerR, outerR, sweepRad) {
-  const g = new THREE.BufferGeometry();
-  const pos = new Float32Array((ARC_SEGS + 1) * 2 * 3);
-  const idx = [];
-  for (let i = 0; i <= ARC_SEGS; i++) {
-    const f = i / ARC_SEGS;
-    const ang = (f - 0.5) * sweepRad;
-    // Taper ribbon width at both ends into razor tips
-    const taper = Math.sin(Math.PI * f);
-    const r0 = outerR - (outerR - innerR) * taper;
-    const r1 = outerR;
-    const sx = Math.sin(ang), cz = Math.cos(ang);
-    const o = i * 6;
-    pos[o] = sx * r0; pos[o + 1] = 0; pos[o + 2] = cz * r0;
-    pos[o + 3] = sx * r1; pos[o + 4] = 0; pos[o + 5] = cz * r1;
-    if (i < ARC_SEGS) {
-      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
-      idx.push(a, b, c, b, d, c);
-    }
-  }
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  return g;
-}
-
 export function createAttackVfx(scene) {
-  // ---- Slash ribbon pivot (follows character root during attack)
-  const slashRoot = new THREE.Group();
-  slashRoot.visible = false;
-  scene.add(slashRoot);
-
-  const arcGeo = createSlashRibbonGeo(0.55, 1.0, Math.PI * 0.92);
-  const slashMatA = new THREE.MeshBasicMaterial({
-    color: 0xffd428, transparent: true, opacity: 0.9,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const slashMatB = new THREE.MeshBasicMaterial({
-    color: 0x3ef0ff, transparent: true, opacity: 0.75,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const slashA = new THREE.Mesh(arcGeo, slashMatA);
-  const slashB = new THREE.Mesh(arcGeo, slashMatB);
-  slashB.scale.set(0.86, 1, 0.86);
-  slashRoot.add(slashA, slashB);
-
-  // ---- Expanding shockwave rings & energy dome (specials + ground slams)
-  const ringGeo = new THREE.RingGeometry(0.68, 1.0, 36);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMatA = new THREE.MeshBasicMaterial({
-    color: 0xffd428, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const ringMatB = new THREE.MeshBasicMaterial({
-    color: 0x3ef0ff, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const shockRingA = new THREE.Mesh(ringGeo, ringMatA);
-  const shockRingB = new THREE.Mesh(ringGeo, ringMatB);
-  shockRingA.visible = shockRingB.visible = false;
-  scene.add(shockRingA, shockRingB);
-
-  const domeGeo = new THREE.SphereGeometry(1, 20, 14);
-  const domeMat = new THREE.MeshBasicMaterial({
-    color: 0xffd428, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
-  });
-  const domeMesh = new THREE.Mesh(domeGeo, domeMat);
-  domeMesh.visible = false;
-  scene.add(domeMesh);
+  const energy = createEnergyVfx(scene);
 
   // ---- Realistic Web Sling & Pull strands (multi-filament braided spider silk)
   const webStrands = [
@@ -185,8 +116,17 @@ export function createAttackVfx(scene) {
   const pGeo = new THREE.BufferGeometry();
   pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3).setUsage(THREE.DynamicDrawUsage));
   pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3).setUsage(THREE.DynamicDrawUsage));
+  // Round, soft-edged sparks rather than bare square points
+  const sparkPx = new Uint8Array(32 * 32 * 4);
+  for (let i = 0; i < 32 * 32; i++) {
+    const d = Math.hypot((i % 32) - 15.5, Math.floor(i / 32) - 15.5) / 15.5;
+    sparkPx.fill(255 * Math.pow(Math.max(0, 1 - d), 1.4), i * 4, i * 4 + 4);
+  }
+  const sparkTex = new THREE.DataTexture(sparkPx, 32, 32);
+  sparkTex.magFilter = sparkTex.minFilter = THREE.LinearFilter;
+  sparkTex.needsUpdate = true;
   const pMat = new THREE.PointsMaterial({
-    size: 0.28, vertexColors: true, transparent: true,
+    size: 0.34, map: sparkTex, vertexColors: true, transparent: true,
     blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true,
   });
   const pPts = new THREE.Points(pGeo, pMat);
@@ -225,15 +165,6 @@ export function createAttackVfx(scene) {
   scene.add(dustPts);
   let dCursor = 0;
 
-  // Standalone timed impact burst shockwave (for ground slams / hit confirms)
-  let pulseAge = 99, pulseDur = 0.35, pulseMaxR = 3.2;
-  const pulseOrigin = new THREE.Vector3();
-  let pulseDual = false;
-  let pulseHexA = 0xffd428;
-  let pulseHexB = 0x3ef0ff;
-  let pulseBlendA = THREE.AdditiveBlending;
-  let pulseBlendB = THREE.AdditiveBlending;
-
   // Scratch vectors & path buffer
   const webPath = [];
   for (let i = 0; i <= WEB_SEGS; i++) webPath.push(new THREE.Vector3());
@@ -250,6 +181,12 @@ export function createAttackVfx(scene) {
   let lastJumpBurstKey = '';
   let lastPullCastKey = '';
   let lastPullLatchKey = '';
+  let lastSlamKey = '';
+  const _prevRoot = new THREE.Vector3();
+  const _rootVel = new THREE.Vector3();
+  const _move = new THREE.Vector3();
+  const _lastGround = new THREE.Vector3(0, -1000, 0);
+  const _launch = new THREE.Vector3();
   const _nrm = new THREE.Vector3();
   const _tanU = new THREE.Vector3();
   const _tanV = new THREE.Vector3();
@@ -505,58 +442,33 @@ export function createAttackVfx(scene) {
       pRgb[i * 3 + 1] = (src[1] * (1 - mixW) + 0.94 * mixW) * 0.85;
       pRgb[i * 3 + 2] = (src[2] * (1 - mixW) + 0.98 * mixW) * 0.85;
     }
-
-    if (strength >= 0.9) {
-      triggerShockwave(origin, charId, 2.0 + Math.min(0.8, (strength - 0.9) * 1.1), 0.24, false);
-    }
   }
 
-  function applyRingColors(hexA, hexB, blendA = THREE.AdditiveBlending, blendB = blendA) {
-    ringMatA.color.setHex(hexA);
-    ringMatB.color.setHex(hexB);
-    if (ringMatA.blending !== blendA) {
-      ringMatA.blending = blendA;
-      ringMatA.needsUpdate = true;
-    }
-    if (ringMatB.blending !== blendB) {
-      ringMatB.blending = blendB;
-      ringMatB.needsUpdate = true;
-    }
-  }
-
-  function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.36, emitParticles = true) {
-    const st = getCharacterStyle(charId);
-    pulseOrigin.copy(origin);
-    pulseAge = 0;
-    pulseDur = duration;
-    pulseMaxR = maxRadius;
-    pulseDual = st.id === 'gwen' || st.id === 'miles' || st.id === 'peter';
-    pulseHexA = st.primaryHex;
-    pulseHexB = st.secondaryHex;
-    pulseBlendA = THREE.AdditiveBlending;
-    pulseBlendB = THREE.AdditiveBlending;
-    applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
+  /** Ground slam: a wave that spreads along the floor from `origin`. */
+  function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.5, emitParticles = true) {
+    energy.groundWave(origin, charId, maxRadius * 1.1, duration);
     if (emitParticles) burst(origin, charId, 28, 9, 3.5);
   }
 
-  function jumpBurst(origin, charId, kind = 'ground') {
-    // Air and chain jumps keep the shockwave ring. No sparks on any jump.
-    if (kind === 'air') {
-      triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34, false);
-    } else if (kind === 'chain' || kind === 'boost') {
-      triggerShockwave(origin, charId, 1.9, 0.24, false);
-    } else {
-      return;
+  /** A blow landing on a body or a wall. */
+  function impact(origin, charId, size = 0.9) {
+    energy.flash(origin, charId, size, 0.14 + size * 0.08);
+  }
+
+  /** Strands kicked out of the feet, away from where the hero is heading. No sparks on any jump. */
+  function jumpBurst(origin, charId, kind = 'ground', vel = null) {
+    if (kind === 'ground') return;
+    _launch.copy(vel ?? _wUp);
+    if (kind === 'chain') {
+      // Pushing off a surface: stream back along it instead of down through it
+      _launch.y = 0;
+      if (_launch.lengthSq() < 1) _launch.set(0, -1, 0); // standing: the floor hides anything thrown down
+      else _launch.normalize().setY(-0.22);
     }
-    if (charId === 'miles') {
-      // Suit crimson plus black. Black is not additive or the inner ring vanishes.
-      const st = getCharacterStyle('miles');
-      pulseHexA = st.accentHex;
-      pulseHexB = 0x111114;
-      pulseBlendA = THREE.AdditiveBlending;
-      pulseBlendB = THREE.NormalBlending;
-      applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
-    }
+    if (_launch.lengthSq() < 1e-4) _launch.copy(_wUp);
+    _launch.normalize();
+    if (kind === 'air') energy.plume(origin, charId, _launch, 2.3, 0.42);
+    else energy.plume(origin, charId, _launch, 1.5, 0.3);
   }
 
   function renderWebStrand(slot, handObj, target, style, u, pullPeak, sideSign) {
@@ -618,8 +530,14 @@ export function createAttackVfx(scene) {
     });
   }
 
-  function update(dt, { rootPos, facing, gauntlets, attack, jump, charId }) {
+  function update(dt, { rootPos, facing, gauntlets, attack, jump, charId, grounded = true }) {
     elapsed += dt;
+    _move.subVectors(rootPos, _prevRoot);
+    if (_move.lengthSq() > 16) _move.set(0, 0, 0); // respawn or teleport
+    _prevRoot.copy(rootPos);
+    energy.update(dt, _move);
+    if (dt > 0) _rootVel.copy(_move).divideScalar(dt);
+    if (grounded) _lastGround.copy(rootPos);
     pullSplats.update(dt);
     pullMist.update(dt);
 
@@ -702,10 +620,6 @@ export function createAttackVfx(scene) {
     webStrands[0].setVisible(false);
     webStrands[1].setVisible(false);
     snareGroup.visible = false;
-    slashRoot.visible = false;
-    domeMesh.visible = false;
-
-    let ringHandledByAttack = false;
 
     if (atkSpec) {
       const u = Math.min(1, Math.max(0, attack.u ?? 0));
@@ -727,6 +641,19 @@ export function createAttackVfx(scene) {
           const spd = atkSpec.kind === 'special' ? 12 : atkSpec.isFinisher ? 9 : 7;
           burst(burstPos, style.id, cnt, spd, 3);
         }
+        const isSpin = atkSpec.kind === 'heavy' && atkSpec.slash?.type === 'ring';
+        // Specials hop off the floor before they hit, so use the spot they left
+        if (_lastGround.distanceToSquared(rootPos) < 6 && (atkSpec.kind === 'special' || isSpin)) {
+          _p.copy(_lastGround).y += 0.08;
+          triggerShockwave(_p, style.id, atkSpec.slash?.radius ?? 4.4, isSpin ? 0.45 : 0.7, false);
+        }
+      }
+
+      // Remote dives: the local player's slam comes from combat.js on touchdown
+      if (attack.remote && atkSpec.kind === 'air' && grounded && u > 0.2 && lastSlamKey !== bKey) {
+        lastSlamKey = bKey;
+        _p.set(rootPos.x, rootPos.y + 0.08, rootPos.z);
+        triggerShockwave(_p, style.id, atkSpec.slash?.radius ?? 3.6);
       }
 
       // ---- Web Sling & Pull strands (realistic braided spider silk)
@@ -774,64 +701,50 @@ export function createAttackVfx(scene) {
         }
       }
 
-      // ---- 3D Melee slash ribbons, rings, domes
+      // ---- Slash trails, spin bands and the special's dome, following the hero
       const sl = atkSpec.slash;
       if (sl) {
         const winStart = Math.max(0, hitT - 0.14);
         const winEnd = Math.min(1, hitT + 0.34);
         if (u >= winStart && u <= winEnd) {
           const f = (u - winStart) / Math.max(0.01, winEnd - winStart);
-          const alpha = Math.sin(Math.PI * f);
+          const radius = sl.radius ?? 1.8;
+          const y = rootPos.y + (sl.height ?? 1.25);
 
           if (sl.type === 'arc' || sl.type === 'cross') {
-            slashRoot.visible = true;
-            slashRoot.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.25), rootPos.z);
-            slashRoot.rotation.set(0, facing, 0);
-            const r = (sl.radius ?? 1.6) * (0.78 + 0.32 * f);
-            slashA.scale.setScalar(r);
-            slashA.rotation.set(sl.tiltX ?? 0, (f - 0.5) * (sl.sweep ?? 1.8), sl.tiltZ ?? 0);
-            slashMatA.color.setHex(style.primaryHex);
-            slashMatA.opacity = alpha * 0.92;
-
-            slashB.visible = true;
-            if (sl.type === 'cross') {
-              slashB.scale.setScalar(r * 0.95);
-              slashB.rotation.set(-(sl.tiltX ?? 0.35), -(f - 0.5) * 2.2, -(sl.tiltZ ?? 0.45));
-            } else {
-              slashB.scale.setScalar(r * 0.84);
-              slashB.rotation.set((sl.tiltX ?? 0) + (sl.dual ? 0.32 : 0.06), (f - 0.5) * (sl.sweep ?? 1.8) - 0.25, (sl.tiltZ ?? 0) - (sl.dual ? 0.35 : 0.05));
+            const r = radius * (0.9 + 0.2 * f);
+            const turn = (f - 0.5) * (sl.sweep ?? 1.8) * 0.4;
+            const cross = sl.type === 'cross';
+            // Wind-up already shows the trail leaving the hand; it clears after the hit
+            const opacity = 1 - THREE.MathUtils.smoothstep(f, 0.6, 1);
+            const a = energy.hold('slash', 0, style.id, f, { opacity });
+            a.position.set(rootPos.x, y, rootPos.z);
+            a.scale.setScalar(r);
+            a.rotation.set(sl.tiltX ?? (cross ? 0.35 : 0), facing + turn, sl.tiltZ ?? (cross ? 0.45 : 0), 'YXZ');
+            if (cross || sl.dual) {
+              const b = energy.hold('slash', 1, style.id, Math.max(0, f - 0.08), { opacity: opacity * 0.8, dir: cross ? -1 : 1 });
+              b.position.copy(a.position);
+              b.scale.setScalar(r * (cross ? 0.95 : 0.84));
+              if (cross) b.rotation.set(0.35, facing - turn, -0.45, 'YXZ');
+              else b.rotation.set((sl.tiltX ?? 0) + 0.32, facing + turn - 0.25, (sl.tiltZ ?? 0) - 0.35, 'YXZ');
             }
-            slashMatB.color.setHex(style.secondaryHex === 0x262830 ? style.accentHex : style.secondaryHex);
-            slashMatB.opacity = alpha * 0.72;
-          }
-
-          if (sl.type === 'ring' || sl.type === 'sphere' || sl.type === 'cross') {
-            ringHandledByAttack = true;
-            const r = 0.5 + (sl.radius ?? 4.0) * Math.pow(f, 0.65);
-            shockRingA.visible = true;
-            shockRingA.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.0), rootPos.z);
-            shockRingA.scale.setScalar(r);
-            shockRingA.rotation.set(sl.dual ? 0.28 * Math.sin(f * Math.PI) : 0, elapsed * 5, sl.dual ? 0.22 : 0);
-            applyRingColors(
-              style.primaryHex,
-              style.secondaryHex === 0x262830 ? style.accentHex : style.secondaryHex,
-            );
-            ringMatA.opacity = alpha * 0.85;
-
-            shockRingB.visible = true;
-            shockRingB.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.0) + 0.12, rootPos.z);
-            shockRingB.scale.setScalar(r * 0.78);
-            shockRingB.rotation.set(sl.dual ? -0.35 : 0, -elapsed * 7, sl.dual ? -0.28 : 0);
-            ringMatB.opacity = alpha * 0.68;
-
-            if (sl.type === 'sphere') {
-              domeMesh.visible = true;
-              domeMesh.position.set(rootPos.x, rootPos.y + (sl.height ?? 1.15), rootPos.z);
-              const dr = 0.6 + (sl.radius ?? 4.6) * 0.62 * Math.pow(f, 0.55);
-              domeMesh.scale.setScalar(dr);
-              domeMat.color.setHex(style.primaryHex);
-              domeMat.opacity = alpha * 0.34;
+          } else if (sl.type === 'ring') {
+            // Dives turn tight around the body; their ground wave comes on landing
+            const dive = atkSpec.kind === 'air';
+            const r = (dive ? radius * 0.4 : radius) * (0.45 + 0.55 * Math.pow(f, 0.5));
+            const opacity = 1 - THREE.MathUtils.smoothstep(f, 0.55, 1);
+            const n = sl.dual ? 2 : 1;
+            for (let i = 0; i < n; i++) {
+              const m = energy.hold('spin', i, style.id, f, { opacity: opacity * (i ? 0.7 : 1), dir: i ? -1 : 1, tile: 2 });
+              m.position.set(rootPos.x, (dive ? rootPos.y + 0.9 : y) + i * 0.15, rootPos.z);
+              m.scale.setScalar(r * (i ? 0.8 : 1));
+              m.rotation.set(i ? -0.3 : sl.dual ? 0.24 : 0.1, facing, i ? -0.25 : 0.16, 'YXZ');
             }
+          } else if (sl.type === 'sphere') {
+            const m = energy.hold('dome', 0, style.id, f, { opacity: 0.6 });
+            m.position.set(rootPos.x, y, rootPos.z);
+            m.scale.setScalar(0.6 + radius * 0.62 * Math.pow(f, 0.55));
+            m.rotation.set(0, elapsed * 1.5, 0);
           }
         }
       }
@@ -839,7 +752,7 @@ export function createAttackVfx(scene) {
       lastBurstKey = '';
     }
 
-    // 2b. Active jump trick VFX (shockwave ring on remote air/chain trick start; no particles)
+    // 2b. Active jump trick VFX (plume on remote air/chain trick start; no particles)
     const jumpSpec = jump ? getJumpTrick(jump.id) : null;
     if (jumpSpec) {
       const jKey = `${jump.id}:${jump.seq ?? 0}`;
@@ -847,53 +760,25 @@ export function createAttackVfx(scene) {
         lastJumpBurstKey = jKey;
         if (jump.remote) {
           _p.set(rootPos.x, rootPos.y + 0.25, rootPos.z);
-          jumpBurst(_p, jumpSpec.char ?? charId, jumpSpec.kind);
+          jumpBurst(_p, jumpSpec.char ?? charId, jumpSpec.kind, _rootVel);
         }
       }
     } else {
       lastJumpBurstKey = '';
     }
-
-    // 3. Standalone ground-slam / hit shockwave pulse
-    if (!ringHandledByAttack) {
-      if (pulseAge < pulseDur) {
-        pulseAge += dt;
-        const f = Math.min(1, pulseAge / pulseDur);
-        const alpha = (1 - f) * (1 - f);
-        applyRingColors(pulseHexA, pulseHexB, pulseBlendA, pulseBlendB);
-        const r = 0.4 + pulseMaxR * Math.pow(f, 0.55);
-        shockRingA.visible = true;
-        shockRingA.position.copy(pulseOrigin);
-        shockRingA.rotation.set(0, 0, 0);
-        shockRingA.scale.setScalar(r);
-        ringMatA.opacity = alpha * 0.85;
-
-        shockRingB.visible = pulseDual;
-        if (pulseDual) {
-          shockRingB.position.set(pulseOrigin.x, pulseOrigin.y + 0.14, pulseOrigin.z);
-          shockRingB.rotation.set(0, elapsed * 4, 0);
-          shockRingB.scale.setScalar(r * 0.75);
-          ringMatB.opacity = alpha * 0.65;
-        }
-      } else {
-        shockRingA.visible = shockRingB.visible = false;
-      }
-    }
   }
 
   function dispose() {
-    scene.remove(slashRoot, shockRingA, shockRingB, domeMesh, snareGroup, pPts, dustPts);
+    scene.remove(snareGroup, pPts, dustPts);
+    energy.dispose();
     webStrands[0].dispose();
     webStrands[1].dispose();
     pullSplats.dispose();
     pullMist.dispose();
-    arcGeo.dispose(); slashMatA.dispose(); slashMatB.dispose();
-    ringGeo.dispose(); ringMatA.dispose(); ringMatB.dispose();
-    domeGeo.dispose(); domeMat.dispose();
     snareBandGeo.dispose(); snareMat.dispose();
-    pGeo.dispose(); pMat.dispose();
+    pGeo.dispose(); pMat.dispose(); sparkTex.dispose();
     dustGeo.dispose(); dustMat.dispose();
   }
 
-  return { update, burst, dustBurst, slipstreamBurst, triggerShockwave, jumpBurst, dispose };
+  return { update, burst, dustBurst, slipstreamBurst, triggerShockwave, impact, jumpBurst, dispose };
 }

@@ -82,6 +82,28 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
     root.updateMatrixWorld(true);
     for (const bone of bones) assert.ok(bone.matrixWorld.elements.every(Number.isFinite));
   }
+  // the swinging arm runs along the web, and the fingers close toward the body, not away from it
+  for (const swingHand of [0, 1]) for (const z of [12, 8, -6]) {
+    const out = swingHand === 0 ? -1 : 1, anchor = new THREE.Vector3(out * 4, 14, z);
+    for (let i = 0; i < 90; i++) {
+      animate(rig, 1 / 60, {
+        charId, time: i / 60, grounded: false, swinging: true, swingHand, swingAge: i / 60, swingLatchAge: i / 60,
+        swingLatched: true, anchor, tension: 1, tilt: 0.2, hSpeed: 20, vz: 20, vy: 0,
+      });
+      skin.update(1 / 60);
+      root.updateMatrixWorld(true);
+    }
+    const at = b => b.getWorldPosition(new THREE.Vector3());
+    const hand = rig.gauntlets[swingHand].parent, wrist = at(hand);
+    const forearm = wrist.clone().sub(at(hand.parent)).normalize();
+    const off = THREE.MathUtils.radToDeg(forearm.angleTo(anchor.clone().sub(wrist)));
+    assert.ok(off < 14, `${charId} hand ${swingHand} forearm ${off.toFixed(0)} deg off the web`);
+    const tips = [];
+    hand.traverse(b => { if (b.isBone && b !== hand && !b.children.some(c => c.isBone)) tips.push(at(b)); });
+    const curl = tips.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(tips.length).sub(wrist);
+    curl.addScaledVector(forearm, -curl.dot(forearm));
+    assert.ok(curl.x * out < 0, `${charId} hand ${swingHand} palm faces away from the body`);
+  }
   skin.dispose();
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
 }

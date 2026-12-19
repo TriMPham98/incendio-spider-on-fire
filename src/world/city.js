@@ -1,6 +1,7 @@
+import { streetVents } from './city/vents.js';
 import { dressStreets } from './city/streets.js';
 import { lightPools } from './city/finishes.js';
-import { wetStreet } from './city/reflections.js';
+import { wetStreet, vehicleSpill } from './city/reflections.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { blocks, WORLD } from './config.js';
@@ -85,6 +86,7 @@ export function createCity(scene) {
   const wallBuckets = {};
   for (const k of Object.keys(V)) wallBuckets[k] = [];
   const trimGeos = [];
+  const roofs = [];
   const metalGeos = [];
   const glowGeos = [];
   const markingsGeos = [];
@@ -156,7 +158,10 @@ export function createCity(scene) {
           uv.setXY(idx, 0.02, 0.02);
           continue;
         }
-        uv.setXY(idx, uv.getX(idx) * (f < 2 ? txD : txW), uv.getY(idx) * vRep);
+        // Offset each elevation by whole tiles to preserve the masonry alignment.
+        const u = Math.floor(x0 * 0.29 + z0 * 0.13 + f * 5) % 8;
+        const v = Math.floor(z0 * 0.41 - x0 * 0.31 + f * 3) % 8;
+        uv.setXY(idx, u + uv.getX(idx) * (f < 2 ? txD : txW), v + uv.getY(idx) * vRep);
       }
     }
     g.translate(x0 + w / 2, y0 + h / 2, z0 + d / 2);
@@ -168,14 +173,19 @@ export function createCity(scene) {
     const { bayW, floorH } = V[variant];
     const h = floors * floorH;
     const jit = 0.94 + rng() * 0.12;
-    wallBuckets[variant].push(wallGeo(bayW, floors / 2, x0, y0, z0, w, h, d, color, jit, groundAO));
+    if (variant === 'theaterBrick') color = new THREE.Color(color).multiply(new THREE.Color(0xc38a76));
+    wallBuckets[variant].push(wallGeo(bayW, Math.round(floors) / 2, x0, y0, z0, w, h, d, color, jit, groundAO));
     return h;
   }
 
   function addRoof(x0, z0, w, d, y, color = 0x34363a, opts = {}) {
     const capT = 0.35;
     const over = 0.2;
-    addBox(trimGeos, x0 - over, y, z0 - over, w + 2 * over, capT, d + 2 * over, color);
+    const roof = new THREE.BoxGeometry(w + 2 * over, capT, d + 2 * over);
+    roof.translate(x0 + w / 2, y + capT / 2, z0 + d / 2);
+    const { position, uv } = roof.attributes;
+    for (let i = 0; i < position.count; i++) uv.setXY(i, position.getX(i) / 9, position.getZ(i) / 9);
+    roofs.push(toNonIndexedClean(paint(roof, color)));
     // Solid rim: the cap's overhanging lip, plus the parapet wall when there is one.
     // The building collider already covers the roof slab inside the walls.
     {
@@ -423,7 +433,27 @@ export function createCity(scene) {
 
   dressStreets(scene, kit);
   lights.finish();
+  const steam = streetVents(scene, kit, mulberry32(676));
   const asph = createAsphaltTexture();
+  // Rooftop membrane and painted lane lines reuse the asphalt grain and puddles.
+  const roofGrain = asph.map.clone();
+  const roofWetness = asph.roughnessMap.clone();
+  commitBucket(
+    roofs,
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: roofGrain,
+      color: new THREE.Color(36, 36, 36),
+      bumpMap: roofGrain,
+      bumpScale: 0.21,
+      roughnessMap: roofWetness,
+      roughness: 0.88,
+      metalness: 0.08,
+      envMapIntensity: 0.56,
+    }),
+    true,
+    true,
+  );
   const lw = land.maxX - land.minX + 160;
   const ld = land.maxZ - land.minZ + 160;
   asph.map.repeat.set(lw / 20, ld / 20);
@@ -431,7 +461,9 @@ export function createCity(scene) {
   const groundMat = new THREE.MeshStandardMaterial({
     map: asph.map,
     roughnessMap: asph.roughnessMap,
-    roughness: 0.69,
+    bumpMap: asph.map,
+    bumpScale: 0.048,
+    roughness: 0.77,
     metalness: 0.22,
     envMapIntensity: 1.05,
   });
@@ -459,6 +491,8 @@ export function createCity(scene) {
   const plazaTex = createPlazaTexture();
   const plazaMat = new THREE.MeshStandardMaterial({
     map: plazaTex,
+    bumpMap: plazaTex,
+    bumpScale: 0.027,
     roughness: 0.62,
     metalness: 0.08,
     envMapIntensity: 0.85,
@@ -479,6 +513,8 @@ export function createCity(scene) {
   function addMarking(cx, cz, w, d, color) {
     const g = new THREE.BoxGeometry(w, 0.025, d);
     g.translate(cx, 0.02, cz);
+    const { position, uv } = g.attributes;
+    for (let i = 0; i < position.count; i++) uv.setXY(i, position.getX(i) / 5, position.getZ(i) / 5);
     paint(g, color);
     markingsGeos.push(toNonIndexedClean(g));
   }
@@ -520,14 +556,15 @@ export function createCity(scene) {
   cabin.computeVertexNormals();
   const body = [
     boxAt(1.85, 0.52, 4.4, 0, 0.57, 0, 0xffffff),
-    paint(cabin.translate(0, 1.14, -0.14).toNonIndexed(), 0x344866),
+
     boxAt(1.5, 0.085, 1.93, 0, 1.46, -0.25, 0xffffff),
     boxAt(1.86, 0.14, 4.44, 0, 0.34, 0, 0x242b35),
     boxAt(1, 0.24, 0.05, 0, 0.58, 2.21, 0x0f141a),
   ];
+  const trim = [paint(cabin.translate(0, 1.14, -0.14).toNonIndexed(), 0x243143)];
   const lamps = [];
   for (const s of [-1, 1]) {
-    body.push(boxAt(0.115, 0.58, 0.13, s * 0.785, 1.11, -0.26, 0x171e28));
+    trim.push(boxAt(0.115, 0.58, 0.13, s * 0.785, 1.11, -0.26, 0x171e28));
     body.push(boxAt(0.22, 0.12, 0.27, s * 0.93, 1, 0.87, 0xffffff));
     for (const z of [-1.36, 1.36]) {
       for (const [r, d, col] of [
@@ -535,9 +572,11 @@ export function createCity(scene) {
         [0.176, 0.26, 0xafbbc3],
       ]) {
         const wheel = new THREE.CylinderGeometry(r, r, d, 12).rotateZ(Math.PI / 2).translate(s * 0.865, 0.345, z);
-        body.push(paint(wheel.toNonIndexed(), col));
+        trim.push(paint(wheel.toNonIndexed(), col));
       }
     }
+    trim.push(boxAt(0.04, 0.39, 0.025, s * 0.93, 0.56, -0.25, 0x1a1c20));
+    for (const z of [-0.92, 0.03]) trim.push(boxAt(0.04, 0.05, 0.21, s * 0.94, 0.72, z, 0x989ba0));
     lamps.push(boxAt(0.36, 0.15, 0.06, s * 0.69, 0.67, 2.22, 0xffefc8));
     lamps.push(boxAt(0.43, 0.18, 0.06, s * 0.65, 0.67, -2.22, 0xff1024));
   }
@@ -588,6 +627,9 @@ export function createCity(scene) {
   trafficCars.forEach((car, i) => {
     carMesh.setColorAt(i, _col.set(car.color));
   });
+  const carTrim = new THREE.InstancedMesh(mergeGeometries(trim), carMat, trafficCars.length);
+  carTrim.frustumCulled = false;
+  carTrim.instanceMatrix = carMesh.instanceMatrix;
   const carLights = new THREE.InstancedMesh(
     mergeGeometries(lamps),
     new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.7, 2.5, 2.4) }),
@@ -600,7 +642,7 @@ export function createCity(scene) {
   );
   carLights.frustumCulled = taxiSigns.frustumCulled = false;
   carLights.instanceMatrix = carMesh.instanceMatrix;
-  scene.add(carMesh, carLights, taxiSigns);
+  scene.add(carMesh, carTrim, carLights, taxiSigns, vehicleSpill(trafficCars, carMesh.instanceMatrix));
 
   function updateTraffic(dt, tier = 0) {
     let taxiCount = 0;
@@ -649,7 +691,10 @@ export function createCity(scene) {
 
   const markingsMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.72,
+    bumpMap: roofGrain,
+    bumpScale: 0.025,
+    roughnessMap: roofWetness,
+    roughness: 0.83,
     polygonOffset: true,
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
@@ -663,7 +708,9 @@ export function createCity(scene) {
     signPositions,
     update(dt, player, tier = 0) {
       time += dt;
+      steam(time, tier);
       reflection.visible = tier === 0;
+      reflection.material.uniforms.rainTime.value = time;
       updateTraffic(dt, tier);
       for (const sign of signs) sign.update(time);
       plaza.update(time, player, tier);
