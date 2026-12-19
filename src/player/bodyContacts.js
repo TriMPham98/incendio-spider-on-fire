@@ -19,7 +19,7 @@ const WALL = 0.4; // player.js RADIUS: body centre to the wall while climbing
 const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
 const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far forward of it
-const WEB_PALM = 0.8; // rad: palm on the web, turned from facing the midline toward straight ahead
+const WEB_PALM = 0.35; // rad: palm on the web, turned from facing the midline toward straight ahead
 const WEB_FOREARM = 0.6; // share of the palm's turn taken by the forearm, the wrist does the rest
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -551,7 +551,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
 
   // Swinging arm: shoulder, wrist and web in one line, elbow out to the side, palm on the line.
   // Copying the box rig alone leaves the forearm off the line, and unwringShoulders() carries the
-  // palm round to face away from it, so the forearm and wrist turn back here.
+  // palm part of the way round to face off it, so the forearm and wrist turn back here.
   function armOnWeb(arm, i, c, dt, S) {
     const on = c.webHand === i;
     arm.web += ((on ? 1 : 0) - arm.web) * (1 - Math.exp(-dt * 15));

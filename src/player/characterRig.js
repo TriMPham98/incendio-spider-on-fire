@@ -53,6 +53,8 @@ function straightenHeels(scene) {
   scene.updateMatrixWorld(true);
 }
 
+const WEB_SHOULDER = 1.85; // rad of twist the shoulder keeps while that arm hangs from the web
+
 const limbs = (n) => [
   [n.upperArmL, (r) => r.armR.pivot],
   [n.forearmL, (r) => r.armR.fore],
@@ -651,7 +653,11 @@ function attach(rig, model, cfg) {
       r.twist += Math.atan2(Math.sin(twist - r.twist), Math.cos(twist - r.twist));
       // turning a bent arm carries the hand sideways, so do less of it
       const straight = 1 - THREE.MathUtils.smoothstep(Math.abs(arm.fore.rotation.x), 0.5, 1.4);
-      const turn = -r.twist * w * (0.5 + 0.35 * straight);
+      let turn = -r.twist * w * (0.5 + 0.35 * straight);
+      // The arm on the web keeps its outer side out: taken all the way back, the suit's outer
+      // panels end up against the head and stop lining up with the forearm and the palm. So it
+      // only loses what the shoulder cannot carry, which is more as the arm trails behind.
+      if (rig.contact.webHand === (side > 0 ? 0 : 1)) turn = Math.max(turn, -Math.max(0, r.twist - WEB_SHOULDER) * w);
       r.turn += THREE.MathUtils.clamp(turn - r.turn, -most, most);
       upper.quaternion.multiply(_q.setFromAxisAngle(axis, r.turn * side));
     }
