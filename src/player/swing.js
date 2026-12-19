@@ -101,7 +101,7 @@ export const SWING = {
 const S = WEB_SEGMENTS; // rope segments
 const MAX_WRAPS = 3;
 
-export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter) {
+export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter, resources = null) {
   const P = SWING;
   const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
   const getCharId = () => getCharacter?.() || 'incendio';
@@ -443,12 +443,16 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       ? (swingLaunch ? 'launch' : 'carry')
       : 'none';
     if (swingLaunch) launchCount++;
+    let wasPerfect = false;
     if (boost && wasLatched && !(wasZip && wasZipReleased)) {
       const speed = vel.length();
       const sf = Math.min(1, speed / 40);
       const q = releaseQuality(vel);
       lastReleaseQuality = q;
-      if (q >= P.PERFECT && speed > 15) perfectCount++;
+      if (q >= P.PERFECT && speed > 15) {
+        perfectCount++;
+        wasPerfect = true;
+      }
       const qb = 0.2 + q;
       const h = Math.hypot(vel.x, vel.z);
       if (h > 0.5) {
@@ -470,6 +474,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (!(wasZip && wasZipReleased)) {
       audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide(), swingLaunch);
     }
+    resources?.onSwingRelease?.({ wasZip, wasLatched, isPerfect: wasPerfect });
   }
   let lastTension = 0;
 
@@ -659,9 +664,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       }
     } else {
       vel.y -= GRAVITY * h;
+      const activeW = wDown && (!resources || resources.consumeReel(h));
       // reel: rest length shortens (phase-smart: full when falling/low, tapers on climb)
       let reel = P.REEL;
-      if (wDown) {
+      if (activeW) {
         const rt = Math.min(1, Math.max(0, (vel.y - 2) / 4));
         const reelFade = 1 - 0.8 * (rt * rt * (3 - 2 * rt));
         reel += P.REEL_W * reelFade;
@@ -703,7 +709,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       // active pull along the rope, only when close to taut, fading near the anchor
       if (d > L - 2) {
         const f = Math.min(1, Math.max(0, (d - 3) / P.PULL_FADE_D));
-        const pull = (P.PULL + (wDown ? P.PULL_W : 0)) * ramp * f * (f * (3 - 2 * f));
+        const pull = (P.PULL + (activeW ? P.PULL_W : 0)) * ramp * f * (f * (3 - 2 * f));
         vel.addScaledVector(nn, -pull * h);
         tv = Math.max(tv, 0.3 * ramp * f);
       }
@@ -713,7 +719,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         vel.multiplyScalar(keep).addScaledVector(nn, vr * (1 - keep)); // only along the arc, the rope is untouched
         pushOffWalls(pos, vel, h);
       }
-      if (wDown) { // pump along the tangent, strongest near the bottom of the arc under load
+      if (activeW) { // pump along the tangent, strongest near the bottom of the arc under load
         const vr = vel.dot(nn);
         _p.set(vel.x - nn.x * vr, vel.y - nn.y * vr, vel.z - nn.z * vr);
         const l = _p.length();
@@ -805,11 +811,34 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (firePressed || zipPressed) missArmed = true;
       if ((fire || zip) && !needRepress) {
         if (fire && !zip && ctx.grounded && !ctx.climbing) {
-          if (firePressed) { ctx.vel.y = P.HOP_V; hopWait = 0.12; }
+          if (firePressed) {
+            if (!resources || resources.canSwing()) {
+              ctx.vel.y = P.HOP_V;
+              hopWait = 0.12;
+            } else if (resources.reloading) {
+              resources.trySpendSwing(handSide());
+              missArmed = false;
+            }
+          }
         } else if (hopWait <= 0 && attemptCd <= 0) {
-          if (zip && downOK) attach(ctx, downTarget, downBox, true, true);
-          else if (pickAnchor(ctx, _e)) attach(ctx, _e, previewBox, zip);
-          else {
+          if (zip && downOK) {
+            if (!resources || resources.trySpendZip(handSide())) {
+              attach(ctx, downTarget, downBox, true, true);
+            } else {
+              attemptCd = 0.18;
+              missArmed = false;
+            }
+          } else if (pickAnchor(ctx, _e)) {
+            const allowed = !resources
+              ? true
+              : (zip ? resources.trySpendZip(handSide()) : resources.trySpendSwing(handSide()));
+            if (allowed) {
+              attach(ctx, _e, previewBox, zip);
+            } else {
+              if (resources?.reloading || zip) attemptCd = 0.18;
+              missArmed = false;
+            }
+          } else {
             attemptCd = 0.15;
             if (missArmed) { missArmed = false; audio?.miss?.(getCharId(), { side: handSide() }); }
           }
@@ -835,7 +864,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       release(ctx, true, isLaunch);
       return false;
     }
-    zipping = zip;
+    if (zip && !zipping) {
+      if (!resources || resources.trySpendZip(handSide())) zipping = true;
+    } else if (!zip) {
+      zipping = false;
+    }
     lastTension = tension;
 
     // rope integrity
@@ -896,7 +929,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     // kinetic swing state + street-skim sparks
-    pumping = !zipping && wDown;
+    pumping = !zipping && wDown && (!resources || (!resources.reloading && resources.web > 0.01));
     steerInput += (lat - steerInput) * Math.min(1, dt * 10);
     const hSpd = Math.hypot(ctx.vel.x, ctx.vel.z);
     const skimT = (!zipping && ctx.pos.y < 5.2 && hSpd > 11)
@@ -988,11 +1021,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       const dist = camera.position.distanceTo(preview);
       const pulse = 1 + Math.sin(time * 7) * 0.06;
       reticle.scale.setScalar(Math.max(0.45, dist * 0.032) * pulse);
-      reticle.material.color.setHex(0xeaf2ff);
+      const dry = Boolean(resources?.reloading);
+      reticle.material.color.setHex(dry ? 0xff7c66 : 0xeaf2ff);
+      reticle.material.opacity = dry ? 0.28 : 0.52;
       reticle.lookAt(camera.position);
     } else {
       reticle.visible = false;
       reticle.material.color.setHex(0xeaf2ff);
+      reticle.material.opacity = 0.52;
     }
     downMark.visible = !attached && downOK;
     if (downMark.visible) {

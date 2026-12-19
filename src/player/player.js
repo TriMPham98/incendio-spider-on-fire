@@ -10,6 +10,7 @@ import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
 import { createJump } from './jump.js';
+import { createResources } from './resources.js';
 import { createFootfalls } from './footfalls.js';
 import { GRAVITY, airSteer, applyDrag, postureDrag, spreadAmount } from './physics.js';
 
@@ -297,7 +298,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     moveBody,
   };
 
-  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted);
+  const resources = createResources({
+    getCharacter: () => skin.wanted,
+    audio,
+  });
+  const _resState = {
+    grounded: false,
+    wallRun: false,
+    climbing: false,
+    perching: false,
+    swinging: false,
+    zipping: false,
+    skimIntensity: 0,
+  };
+
+  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted, resources);
   abilities.register(swing);
 
   let combatHudCb = null;
@@ -317,6 +332,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     audio,
     vfx: attackVfx,
     getCharacter: () => skin.wanted,
+    resources,
     cancelSwing: () => swing.cancel(ctx),
     isSwinging: () => swing.active,
     onShake: (amt) => { shake = Math.max(shake, amt); },
@@ -328,6 +344,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       state.jumpAirReady = ji.airReady;
       state.jumpChain = ji.chain;
       state.jumpActive = jumpCtrl.active;
+      state.resources = resources.getHudState();
       if (!state.callout && ji.callout) state.callout = ji.callout;
       combatHudCb(state);
     },
@@ -395,6 +412,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     swing.cancel(ctx);
     combat.cancel();
     jumpCtrl.reset();
+    resources.reset();
     placeOnRoof();
     vel.set(0, 0, 0);
     climbing = false;
@@ -995,6 +1013,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     facing = Math.atan2(dx, dz);
     const ok = jumpCtrl.doPointLaunch(pos, vel, dx, dz, launchSpd);
     if (ok) {
+      resources.onPointLaunch();
       releaseLag = 1.0;
       attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
       onTimePulse?.(0.042, 0.38);
@@ -1216,6 +1235,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (away || probeOverhead(SPRING_HEADROOM, wallN)) {
       noClimbTimer = 0.35;
       jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true, keep);
+      resources.onWallKick();
       return;
     }
     noClimbTimer = springT = SPRING_TIME;
@@ -1478,7 +1498,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     attackVfx.dustBurst(pos, _dustDir, isLandingSave ? 1.05 : 0.7, 'roll');
     fovKick = Math.max(fovKick, isLandingSave ? 5.8 : 4.2);
     shake = Math.max(shake, isLandingSave ? 0.06 : 0.035);
-    if (isLandingSave) attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
+    if (isLandingSave) attackVfx.jumpBurst?.(pos, skin.wanted, 'chain', vel);
+    resources.onDodge(isLandingSave);
   }
 
   function onLanding(hasInput = false) {
@@ -1743,6 +1764,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           noClimbTimer = Math.max(noClimbTimer, 0.3);
           _dustPos.set(pos.x, pos.y + 1.0, pos.z);
           attackVfx.dustBurst(_dustPos, wallN, 0.75, 'wall');
+          resources.onWallKick();
         }
 
         const speed = sprint ? SPRINT : WALK;
@@ -1864,7 +1886,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       fovKick = Math.max(fovKick, 9);
       shake = Math.max(shake, 0.08);
       releaseLag = Math.max(releaseLag, 1.0);
-      attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
+      attackVfx.jumpBurst?.(pos, skin.wanted, 'chain', vel);
       attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
       onTimePulse?.(0.038, 0.42);
     }
@@ -1873,6 +1895,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       audio.pointLaunchReady?.(skin.wanted || 'incendio');
     }
     wasPointLaunchWindow = plWin;
+
+    _resState.grounded = grounded;
+    _resState.wallRun = wallRun;
+    _resState.climbing = climbing;
+    _resState.perching = perching;
+    _resState.swinging = swing.active;
+    _resState.zipping = swing.zipping;
+    _resState.skimIntensity = swing.skimIntensity;
+    resources.update(dt, _resState);
 
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
@@ -2065,6 +2096,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       attack: atkState,
       jump: jumpState,
       charId: skin.wanted,
+      grounded,
     });
 
     const speed3 = vel.length();
@@ -2624,6 +2656,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     swing,
     combat,
     jump: jumpCtrl,
+    resources,
     attackVfx,
     grid,
     getNetworkState,

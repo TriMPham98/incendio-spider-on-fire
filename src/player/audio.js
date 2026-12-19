@@ -619,6 +619,64 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     });
   }
 
+  // Dry web-shooter click + weak air sputter when trying to fire with empty/reloading cartridges
+  function webDry(profile = 'incendio', { side = 0 } = {}) {
+    if (!ready()) return;
+    const pitch = (PITCH[profile] || 1) * jitter(0.05);
+    const out = panned(side * 0.28);
+    wristClick(profile, pitch * 0.84, 0.22, out, 0);
+    noiseShot(0.045, 1900 * pitch, 650, 0.14, 2.4, 0.008, 0.02, 'bandpass', 0.002, out, true);
+    tone('triangle', 320 * pitch, 175 * pitch, 0.06, 0.002, 0.048, 0, 0, out, { type: 'lowpass', f: 900 });
+  }
+
+  // Cartridge eject latch + brief decompression hiss when Web Fluid hits 0
+  function webReloadStart(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = (PITCH[profile] || 1) * jitter(0.04);
+    wristClick(profile, pitch * 0.9, 0.18, panned(-0.22), 0);
+    wristClick(profile, pitch * 0.78, 0.14, panned(0.22), 0.038);
+    noiseShot(0.11, 2800 * pitch, 1200, 0.14, 1.8, 0.02, 0.03, 'bandpass', 0.006, master, true);
+  }
+
+  // Crisp mechanical snap-lock + pressurized prime when fresh web cartridge seats
+  function webReloadDone(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = (PITCH[profile] || 1) * jitter(0.03);
+    wristClick(profile, pitch * 1.15, 0.2, panned(-0.18), 0);
+    wristClick(profile, pitch * 1.32, 0.22, panned(0.18), 0.045);
+    noiseShot(0.075, 1400 * pitch, 3400 * pitch, 0.18, 2.0, 0.042, 0.05, 'bandpass', 0.004, master, true);
+    tone('triangle', 680 * pitch, 1020 * pitch, 0.05, 0.004, 0.08, 0.048, 0.06, master, { type: 'bandpass', f: 1400, q: 1.2 });
+  }
+
+  // Subtle character-textured lift when Combat Focus reaches 100% (Special Ready)
+  function focusReady(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = PITCH[profile] || 1;
+    if (profile === 'miles') {
+      crackleBurst(4, 0.14, 0.22, 0, master, 0.08);
+      tone('triangle', 523.25, 783.99, 0.065, 0.01, 0.22, 0.02, 0.1, master, { type: 'lowpass', f: 2200 });
+    } else if (profile === 'gwen') {
+      silkFlutter(0.22, 1100, 3600, 0.22, 0, master, 0.1);
+      tone('sine', 659.25, 987.77, 0.06, 0.012, 0.24, 0.02, 0.12, master);
+    } else if (profile === 'noir') {
+      leatherSnap(0.28, 0, master, 0.08);
+      tone('sawtooth', 196, 293.66, 0.06, 0.015, 0.24, 0.02, 0.1, master, { type: 'lowpass', f0: 540, f1: 880, q: 1.2 });
+    } else if (profile === 'peter') {
+      tone('triangle', 440, 659.25, 0.06, 0.01, 0.22, 0, 0.1, panned(-0.2), { type: 'lowpass', f: 1800 });
+      tone('triangle', 659.25, 880, 0.055, 0.01, 0.24, 0.055, 0.1, panned(0.2), { type: 'lowpass', f: 2000 });
+    } else {
+      emberBurst(3, 0.14, 0.22, 0, master, 0.08);
+      tone('triangle', 440 * pitch, 660 * pitch, 0.06, 0.01, 0.22, 0.02, 0.1, master, { type: 'lowpass', f: 1800 });
+    }
+  }
+
+  // Soft muted tick when trying to cast Special without full Focus
+  function focusDenied(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = (PITCH[profile] || 1) * jitter(0.04);
+    tone('triangle', 220 * pitch, 145 * pitch, 0.075, 0.003, 0.07, 0, 0.02, master, { type: 'lowpass', f: 650 });
+  }
+
   // Swing detach snap + upward launch pop (when Space-launching) + kinetic flourish on Perfect Release
   function release(profile = 'incendio', quality = 0, speed = 0, side = 0, isLaunch = false) {
     if (!ready()) return;
@@ -1220,6 +1278,11 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     miss,
     vault,
     pointLaunchReady,
+    webDry,
+    webReloadStart,
+    webReloadDone,
+    focusReady,
+    focusDenied,
     release,
     land,
     wallImpact,

@@ -128,6 +128,97 @@ const CSS = `
   color: rgba(255, 255, 255, 0.5);
 }
 .ch-row.locked .ch-tag { color: var(--ch-sec); }
+.ch-row.ready {
+  border-color: var(--ch-sec);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ch-sec) 32%, transparent);
+}
+.ch-row.ready .ch-tag { color: var(--ch-sec); }
+
+.ch-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 0 3px;
+}
+.ch-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
+}
+.ch-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.62);
+}
+.ch-meter-val {
+  color: rgba(255, 255, 255, 0.86);
+  font-variant-numeric: tabular-nums;
+}
+.ch-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ch-bar-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 999px;
+  transform-origin: left;
+  transform: scaleX(1);
+  transition: background 0.15s ease;
+}
+.ch-bar-fill.web {
+  background: linear-gradient(90deg, #b8dcff, #f2f8ff);
+  box-shadow: 0 0 8px rgba(190, 224, 255, 0.45);
+}
+.ch-meter.low .ch-bar-fill.web {
+  background: linear-gradient(90deg, #ff7a52, #ffd07a);
+  box-shadow: 0 0 8px rgba(255, 122, 82, 0.55);
+}
+.ch-meter.reloading .ch-bar-fill.web {
+  background: repeating-linear-gradient(
+    -45deg,
+    #ff6b52 0px,
+    #ff6b52 6px,
+    #ffae66 6px,
+    #ffae66 12px
+  );
+  box-shadow: 0 0 8px rgba(255, 107, 82, 0.55);
+}
+.ch-meter.reloading .ch-meter-val,
+.ch-meter.low .ch-meter-val {
+  color: #ff9c7a;
+}
+.ch-meter.flash .ch-bar-track {
+  border-color: #ff7a66;
+  box-shadow: 0 0 10px rgba(255, 107, 82, 0.65);
+}
+.ch-bar-fill.focus {
+  background: linear-gradient(90deg, var(--ch-accent), var(--ch-sec));
+}
+.ch-meter.full .ch-bar-fill.focus {
+  box-shadow: 0 0 10px var(--ch-sec);
+}
+.ch-meter.full .ch-meter-val {
+  color: var(--ch-sec);
+}
+.ch-bar-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 30%;
+  width: 1.5px;
+  background: rgba(10, 10, 15, 0.72);
+  pointer-events: none;
+}
 
 .ch-suit-hint {
   font-size: 9.5px; letter-spacing: 0.1em; text-transform: uppercase;
@@ -152,6 +243,25 @@ export function createCombatHud() {
         <span class="ch-hero">Miles</span>
         <span class="ch-chain"></span>
         <span class="ch-pips"><i class="ch-pip"></i><i class="ch-pip"></i><i class="ch-pip"></i><i class="ch-pip"></i></span>
+      </div>
+      <div class="ch-meters">
+        <div class="ch-meter" data-meter="web">
+          <div class="ch-meter-head">
+            <span>Web Fluid</span>
+            <span class="ch-meter-val" data-val="web">100%</span>
+          </div>
+          <div class="ch-bar-track"><div class="ch-bar-fill web" data-fill="web"></div></div>
+        </div>
+        <div class="ch-meter" data-meter="focus">
+          <div class="ch-meter-head">
+            <span>Focus</span>
+            <span class="ch-meter-val" data-val="focus">35%</span>
+          </div>
+          <div class="ch-bar-track">
+            <div class="ch-bar-fill focus" data-fill="focus"></div>
+            <span class="ch-bar-tick" title="Empowered Heavy threshold"></span>
+          </div>
+        </div>
       </div>
       <div class="ch-moves">
         <div class="ch-row" data-row="melee">
@@ -200,6 +310,12 @@ export function createCombatHud() {
   const tagJump = root.querySelector('[data-tag="jump"]');
   const cdPull = root.querySelector('[data-cd="pull"]');
   const cdSpecial = root.querySelector('[data-cd="special"]');
+  const meterWeb = root.querySelector('[data-meter="web"]');
+  const meterFocus = root.querySelector('[data-meter="focus"]');
+  const fillWeb = root.querySelector('[data-fill="web"]');
+  const fillFocus = root.querySelector('[data-fill="focus"]');
+  const valWeb = root.querySelector('[data-val="web"]');
+  const valFocus = root.querySelector('[data-val="focus"]');
 
   let lastCharId = '';
   let lastCallout = '';
@@ -222,10 +338,45 @@ export function createCombatHud() {
     nameSpecial.textContent = state.specialLabel;
     if (state.jumpLabel) nameJump.textContent = state.jumpLabel;
 
+    const res = state.resources;
+    if (res) {
+      const webScale = res.reloading ? res.reloadFrac : res.webFrac;
+      fillWeb.style.transform = `scaleX(${webScale.toFixed(3)})`;
+      meterWeb.classList.toggle('reloading', Boolean(res.reloading));
+      meterWeb.classList.toggle('low', Boolean(res.webLow));
+      meterWeb.classList.toggle('flash', res.dryFlash > 0.15);
+      if (res.reloading) {
+        valWeb.textContent = 'Reloading';
+      } else if (res.spamStack > 0) {
+        valWeb.textContent = `${Math.round(res.webFrac * 100)}% · Hot`;
+      } else {
+        valWeb.textContent = `${Math.round(res.webFrac * 100)}%`;
+      }
+
+      fillFocus.style.transform = `scaleX(${res.focusFrac.toFixed(3)})`;
+      meterFocus.classList.toggle('full', Boolean(res.focusReady));
+      meterFocus.classList.toggle('flash', res.focusDenyFlash > 0.15);
+      valFocus.textContent = res.focusReady ? 'MAX' : `${Math.round(res.focus)}%`;
+    }
+
     const comboMax = state.comboMax ?? 4;
-    tagMelee.textContent = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
-    tagPull.textContent = state.pullCdFrac > 0.01 ? 'Reeling' : state.hasLock ? 'Locked' : 'Sling';
-    tagSpecial.textContent = state.specialCdFrac > 0.01 ? 'Charging' : 'Ready';
+    if (state.meleeRecovering) {
+      tagMelee.textContent = 'Recover';
+    } else {
+      const baseMeleeTag = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
+      const isHeavyPreview = baseMeleeTag === 'Heavy Branch' || baseMeleeTag === 'Reel Chain' || baseMeleeTag === 'Air Dive';
+      tagMelee.textContent = isHeavyPreview && state.heavyReady ? `${baseMeleeTag} ⚡` : baseMeleeTag;
+    }
+
+    if (res?.reloading) tagPull.textContent = 'Reload';
+    else if (state.pullNeedsWeb) tagPull.textContent = 'Low Web';
+    else if (state.pullCdFrac > 0.01) tagPull.textContent = 'Reeling';
+    else tagPull.textContent = state.hasLock ? 'Locked' : 'Sling';
+
+    if (state.specialCdFrac > 0.01) tagSpecial.textContent = 'Cooling';
+    else if (state.specialNeedsFocus) tagSpecial.textContent = res ? `${Math.round(res.focus)}%` : 'Focus';
+    else tagSpecial.textContent = 'Ready';
+
     if (state.isAir) {
       tagJump.textContent = state.jumpAirReady ? '2x Jump' : 'Used';
     } else if (state.jumpChain > 0) {
@@ -236,17 +387,24 @@ export function createCombatHud() {
 
     const meleeKinds = state.activeKind === 'melee' || state.activeKind === 'air' || state.activeKind === 'air_combo'
       || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain';
+    const pullBlocked = state.pullCdFrac > 0.01 || Boolean(state.pullNeedsWeb);
+    const specialBlocked = state.specialCdFrac > 0.01 || Boolean(state.specialNeedsFocus);
     rowMelee.classList.toggle('active', meleeKinds);
+    rowMelee.classList.toggle('cooling', Boolean(state.meleeRecovering) && !meleeKinds);
     rowPull.classList.toggle('active', state.activeKind === 'pull');
-    rowPull.classList.toggle('locked', state.hasLock && state.pullCdFrac <= 0.01);
-    rowPull.classList.toggle('cooling', state.pullCdFrac > 0.01);
+    rowPull.classList.toggle('locked', state.hasLock && !pullBlocked);
+    rowPull.classList.toggle('cooling', pullBlocked);
     rowSpecial.classList.toggle('active', state.activeKind === 'special');
-    rowSpecial.classList.toggle('cooling', state.specialCdFrac > 0.01);
+    rowSpecial.classList.toggle('ready', !specialBlocked);
+    rowSpecial.classList.toggle('cooling', specialBlocked);
     rowJump.classList.toggle('active', Boolean(state.jumpActive));
     rowJump.classList.toggle('cooling', Boolean(state.isAir && !state.jumpAirReady));
 
     cdPull.style.transform = `scaleX(${state.pullCdFrac.toFixed(3)})`;
-    cdSpecial.style.transform = `scaleX(${state.specialCdFrac.toFixed(3)})`;
+    const specialFill = state.specialCdFrac > 0.01
+      ? state.specialCdFrac
+      : (state.specialNeedsFocus && res ? res.focusFrac : 0);
+    cdSpecial.style.transform = `scaleX(${specialFill.toFixed(3)})`;
 
     for (let i = 0; i < pips.length; i++) {
       pips[i].classList.toggle('hidden', i >= comboMax);

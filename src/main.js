@@ -196,6 +196,9 @@ function frame() {
     lock: playerRef.combat.hasLock || bossRef.aimLock,
     sweetSpot: playerRef.swing.active && !playerRef.swing.zipping && playerRef.swing.latched ? playerRef.swing.releaseHint : 0,
     pointLaunch: playerRef.swing.pointLaunchWindow,
+    webLow: playerRef.resources.webLow,
+    webReloading: playerRef.resources.reloading,
+    webReloadFrac: playerRef.resources.reloadFrac,
   });
   if (started) {
     // "Click to continue" owns the screen until the pointer is captured; a boss fight is no time for lessons

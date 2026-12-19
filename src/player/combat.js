@@ -23,6 +23,9 @@ const PULL_CHAIN_WINDOW = 0.85;
 const CHAIN_DECAY_TIME = 1.75;
 const BUFFER_TIME = 0.24;
 const PULL_COOLDOWN = 0.62;
+const SPECIAL_FLOOR_CD = 1.2;
+const COMBO_END_RECOVER = 0.36; // brief beat after finishers unless bridged by movement/dodge/pull
+const WHIFF_CANCEL_PENALTY = 0.10;
 const BOSS_RANGE_FALLBACK = 92; // long-range energy flick when pressing F aimed at Kingpin from afar
 
 export function createCombat({
@@ -32,6 +35,7 @@ export function createCombat({
   audio,
   vfx,
   getCharacter,
+  resources = null,
   cancelSwing,
   isSwinging,
   onShake,
@@ -45,6 +49,8 @@ export function createCombat({
   // Active attack state
   let activeId = null;
   let activeSpec = null;
+  let activeEmpowered = false;
+  let activeWhiffed = false;
   let elapsed = 0;
   let seq = 0;
   let hitFired = false;
@@ -55,6 +61,7 @@ export function createCombat({
   let comboStep = 0;
   let comboResetTimer = 0;
   let sinceMeleeEnd = 0;
+  let meleeRecoverTimer = 0;
   let airComboStep = 0;
   let pullChainTimer = 0;
   let chainCount = 0;
@@ -65,7 +72,7 @@ export function createCombat({
   let bufferTimer = 0;
   let pullCd = 0;
   let specialCd = 0;
-  let specialMaxCd = 2.4;
+  let specialMaxCd = SPECIAL_FLOOR_CD;
 
   // Edge detection for attack keys
   let prevF = false, prevR = false, prevC = false;
@@ -97,6 +104,7 @@ export function createCombat({
   const _imp = new THREE.Vector3();
   const _hitPos = new THREE.Vector3();
   const _attackState = { id: null, u: 0, seq: 0, target: null };
+  const _hitAttack = {};
 
   let hudTimer = 0;
   let calloutText = '';
@@ -209,8 +217,25 @@ export function createCombat({
       const targets = getTargets();
       if (targets.some((t) => t.kind === 'boss' && t.defeated)) return false;
       if (pullCd > 0) return false;
+      if (resources && !resources.trySpendPull(0)) {
+        calloutText = resources.reloading ? 'Reloading Webs' : 'Low Web Fluid';
+        calloutTimer = 0.72;
+        return false;
+      }
+      meleeRecoverTimer = 0;
     }
-    if (kind === 'special' && specialCd > 0) return false;
+    if (kind === 'special') {
+      if (specialCd > 0) return false;
+      if (resources && !resources.trySpendSpecial()) {
+        calloutText = 'Need Full Focus';
+        calloutTimer = 0.75;
+        return false;
+      }
+      meleeRecoverTimer = 0;
+    }
+    if (kind === 'melee' && !activeSpec && meleeRecoverTimer > 0 && ctx.grounded && pullChainTimer <= 0) {
+      return false;
+    }
 
     // Cancel swing smoothly so attacks feel instant even mid-swing
     if (isSwinging?.()) cancelSwing?.();
@@ -218,9 +243,14 @@ export function createCombat({
 
     const prevSpec = activeSpec;
     let nextId;
+    let empowered = false;
     if (kind === 'melee') {
       const pick = resolveNextMeleeId(ctx, kit, wantHeavy);
       nextId = pick.id;
+      const isFocusSpender = pick.mode === 'heavy' || pick.mode === 'pull_chain' || pick.mode === 'air_dive';
+      if (isFocusSpender) {
+        empowered = resources ? resources.trySpendHeavyEmpower() : true;
+      }
       if (pick.mode === 'heavy' && ctx.counterReady) ctx.consumeCounter();
       if (pick.mode === 'pull_chain') {
         pullChainTimer = 0;
@@ -254,6 +284,7 @@ export function createCombat({
       sinceMeleeEnd = 0;
     } else if (kind === 'special') {
       nextId = kit.special;
+      empowered = true;
       comboStep = 0;
       airComboStep = 0;
       pullChainTimer = 0;
@@ -270,6 +301,8 @@ export function createCombat({
 
     activeId = nextId;
     activeSpec = spec;
+    activeEmpowered = empowered;
+    activeWhiffed = false;
     elapsed = 0;
     seq++;
     hitFired = false;
@@ -279,7 +312,7 @@ export function createCombat({
     bufferTimer = 0;
 
     if (kind === 'special') {
-      specialMaxCd = spec.cooldown ?? 2.4;
+      specialMaxCd = resources ? SPECIAL_FLOOR_CD : (spec.cooldown ?? 2.4);
       specialCd = specialMaxCd;
     }
 
@@ -347,7 +380,9 @@ export function createCombat({
       if (spec.lift > 0) ctx.vel.y = Math.max(ctx.vel.y, spec.lift);
     }
 
-    calloutText = chainCount >= 3 ? `${spec.label} · ${chainCount}x` : spec.label;
+    const isHeavyKind = spec.kind === 'heavy' || spec.kind === 'pull_chain' || spec.kind === 'air';
+    const tag = isHeavyKind && activeEmpowered ? ' · Focused' : '';
+    calloutText = chainCount >= 3 ? `${spec.label}${tag} · ${chainCount}x` : `${spec.label}${tag}`;
     calloutTimer = 0.90;
     return true;
   }
@@ -357,8 +392,21 @@ export function createCombat({
     const charId = currentCharId();
     const style = getCharacterStyle(charId);
 
-    onShake?.(spec.shake ?? 0.08);
-    onFovKick?.(spec.fovKick ?? 4);
+    const isHeavyKind = spec.kind === 'heavy' || spec.kind === 'pull_chain' || spec.kind === 'air';
+    const dmgMul = spec.kind === 'special'
+      ? (resources?.specialDmgMul ?? 1.0)
+      : isHeavyKind
+        ? (activeEmpowered ? (resources?.heavyDmgMul ?? 1.25) : 0.65)
+        : 1.0;
+    const kbMul = isHeavyKind ? (activeEmpowered ? 1.12 : 0.72) : 1.0;
+    const fxScale = isHeavyKind ? (activeEmpowered ? 1.18 : 0.74) : 1.0;
+
+    Object.assign(_hitAttack, spec);
+    _hitAttack.damage = Math.max(1, Math.round((spec.damage ?? 3) * dmgMul));
+    _hitAttack.empowered = activeEmpowered;
+
+    onShake?.((spec.shake ?? 0.08) * fxScale);
+    onFovKick?.((spec.fovKick ?? 4) * fxScale);
 
     const fwdX = Math.sin(attackFacing);
     const fwdZ = Math.cos(attackFacing);
@@ -401,7 +449,8 @@ export function createCombat({
         }
       } else if (pullHasTarget) {
         // City surface / free web-whip snap!
-        vfx.triggerShockwave(pullTarget, charId, 2.8, 0.32);
+        vfx.impact(pullTarget, charId, 1.2);
+        vfx.burst(pullTarget, charId, 28, 9, 3.5);
         if (pullHitSurface && !ctx.grounded) {
           // Mid-air web-sling snap gives an agile tug toward the wall point
           _to.subVectors(pullTarget, ctx.pos);
@@ -437,17 +486,18 @@ export function createCombat({
       if (!isAoE && horizDist > 1.3 && dot < 0.15) continue;
 
       landedAny = true;
-      _imp.set((dx / len) * spec.knockback, spec.knockUp ?? 4, (dz / len) * spec.knockback);
+      _imp.set((dx / len) * spec.knockback * kbMul, (spec.knockUp ?? 4) * kbMul, (dz / len) * spec.knockback * kbMul);
       _hitPos.set(
         t.pos.x - (dx / len) * Math.min(t.radius ?? 0.5, len * 0.4),
         Math.min(t.pos.y + (t.height ?? 1.5) * 0.7, ctx.pos.y + 1.35),
         t.pos.z - (dz / len) * Math.min(t.radius ?? 0.5, len * 0.4),
       );
-      const pCount = spec.kind === 'special' ? 36 : spec.isFinisher ? 28 : 22;
-      vfx.burst(_hitPos, charId, pCount, 10, 3.5);
+      const pCount = Math.round((spec.kind === 'special' ? 36 : spec.isFinisher ? 28 : 22) * fxScale);
+      vfx.burst(_hitPos, charId, pCount, 10 * fxScale, 3.5);
+      vfx.impact(_hitPos, charId, (spec.kind === 'special' ? 1.7 : spec.isFinisher ? 1.35 : 0.85) * fxScale);
       onAttackHit?.({
         target: t,
-        attack: spec,
+        attack: _hitAttack,
         charId,
         impulse: _imp,
         isPull: false,
@@ -464,7 +514,7 @@ export function createCombat({
         _imp.set(fwdX * 6, 2, fwdZ * 6);
         onAttackHit?.({
           target: bossLock,
-          attack: spec,
+          attack: _hitAttack,
           charId,
           impulse: _imp,
           isPull: false,
@@ -475,26 +525,33 @@ export function createCombat({
       }
     }
 
+    let hitWall = false;
     if (landedAny) {
-      const strength = spec.kind === 'special' ? 1.15
+      const strength = (spec.kind === 'special' ? 1.15
         : spec.isFinisher ? 1.05
-        : 0.72 + (spec.comboIndex ?? 0) * 0.10;
+        : 0.72 + (spec.comboIndex ?? 0) * 0.10) * fxScale;
       audio?.attackHit?.(strength, style.audioProfile);
-    } else if (spec.kind === 'special' || spec.kind === 'heavy') {
-      // Heavy & special finishers pulse a tactile shockwave even in open space
-      _origin.set(ctx.pos.x, ctx.pos.y + 0.14, ctx.pos.z);
-      const rad = spec.kind === 'special' ? (spec.slash?.radius ?? 4.8) : (spec.slash?.radius ?? 2.4);
-      vfx.triggerShockwave(_origin, charId, rad, spec.kind === 'special' ? 0.42 : 0.28);
-    } else {
+    } else if (spec.kind !== 'special' && spec.kind !== 'heavy') {
       // Check if melee struck a nearby wall for tactile sparks
       _origin.set(ctx.pos.x, ctx.pos.y + 1.25, ctx.pos.z);
       _to.set(fwdX, 0, fwdZ);
       const wallHit = grid.raycast(_origin, _to, spec.range * 0.85);
       if (wallHit) {
+        hitWall = true;
         vfx.burst(wallHit.point, charId, 16, 7, 2.5);
+        vfx.impact(wallHit.point, charId, 0.8);
         audio?.attackHit?.(0.55, style.audioProfile, { surface: 'wall' });
       }
     }
+
+    activeWhiffed = !landedAny && !hitWall && spec.kind !== 'special';
+    resources?.onCombatHit?.({
+      kind: spec.kind,
+      comboIndex: spec.comboIndex ?? 0,
+      isFinisher: Boolean(spec.isFinisher),
+      hitEntity: landedAny,
+      hitWall,
+    });
   }
 
   // Called inside player.js ability loop. Returns true while combat drives body movement.
@@ -510,6 +567,7 @@ export function createCombat({
 
     pullCd = Math.max(0, pullCd - dt);
     specialCd = Math.max(0, specialCd - dt);
+    meleeRecoverTimer = Math.max(0, meleeRecoverTimer - dt);
     calloutTimer = Math.max(0, calloutTimer - dt);
     pullChainTimer = Math.max(0, pullChainTimer - dt);
 
@@ -548,9 +606,10 @@ export function createCombat({
         startAttack(ctx, reqKind, shiftHeld);
       } else {
         const u = elapsed / activeSpec.duration;
-        const cancelAt = activeSpec.kind === 'pull' && reqKind === 'melee'
+        const whiffAdd = activeWhiffed && reqKind === 'melee' ? WHIFF_CANCEL_PENALTY : 0;
+        const cancelAt = (activeSpec.kind === 'pull' && reqKind === 'melee'
           ? 0.54
-          : (activeSpec.cancelAt ?? 0.65);
+          : (activeSpec.cancelAt ?? 0.65)) + whiffAdd;
         if (u >= cancelAt) {
           startAttack(ctx, reqKind, shiftHeld);
         } else {
@@ -597,6 +656,7 @@ export function createCombat({
     if (isSwinging?.()) {
       activeId = null;
       activeSpec = null;
+      meleeRecoverTimer = 0;
       return false;
     }
 
@@ -610,6 +670,7 @@ export function createCombat({
       bufferedKind = null;
       bufferedHeavy = false;
       bufferTimer = 0;
+      meleeRecoverTimer = 0;
       return false;
     }
 
@@ -649,7 +710,7 @@ export function createCombat({
       const charId = currentCharId();
       const style = getCharacterStyle(charId);
       _origin.set(ctx.pos.x, ctx.pos.y + 0.08, ctx.pos.z);
-      vfx.triggerShockwave(_origin, charId, activeSpec.slash?.radius ?? 3.6, 0.38);
+      vfx.triggerShockwave(_origin, charId, activeSpec.slash?.radius ?? 3.6, 0.55);
       audio?.attackHit?.(1.05, style.audioProfile);
       onShake?.(0.18);
       if (!hitFired) {
@@ -659,9 +720,10 @@ export function createCombat({
     }
 
     // Consume buffered follow-up right at cancel window
-    const cancelWindow = activeSpec.kind === 'pull' && bufferedKind === 'melee'
+    const whiffAdd = activeWhiffed && bufferedKind === 'melee' ? WHIFF_CANCEL_PENALTY : 0;
+    const cancelWindow = (activeSpec.kind === 'pull' && bufferedKind === 'melee'
       ? 0.54
-      : (activeSpec.cancelAt ?? 0.65);
+      : (activeSpec.cancelAt ?? 0.65)) + whiffAdd;
     if (bufferedKind && u >= cancelWindow) {
       const next = bufferedKind;
       const nextHeavy = bufferedHeavy;
@@ -673,8 +735,13 @@ export function createCombat({
     }
 
     if (elapsed >= activeSpec.duration) {
+      if (activeSpec.isFinisher || activeSpec.kind === 'heavy' || activeSpec.kind === 'air' || activeSpec.kind === 'special') {
+        meleeRecoverTimer = COMBO_END_RECOVER;
+      }
       activeId = null;
       activeSpec = null;
+      activeEmpowered = false;
+      activeWhiffed = false;
       sinceMeleeEnd = 0;
       return false;
     }
@@ -716,6 +783,10 @@ export function createCombat({
       activeKind: activeSpec?.kind ?? null,
       pullCdFrac: pullCd > 0 ? Math.min(1, pullCd / PULL_COOLDOWN) : 0,
       specialCdFrac: specialCd > 0 ? Math.min(1, specialCd / specialMaxCd) : 0,
+      meleeRecovering: meleeRecoverTimer > 0.02,
+      pullNeedsWeb: Boolean(resources && !resources.canPull()),
+      specialNeedsFocus: Boolean(resources && !resources.canSpecial()),
+      heavyReady: Boolean(!resources || resources.heavyReady),
       hasLock: Boolean(hoverLockTarget),
       callout: calloutTimer > 0 ? calloutText : '',
     });
@@ -733,6 +804,9 @@ export function createCombat({
   function cancel() {
     activeId = null;
     activeSpec = null;
+    activeEmpowered = false;
+    activeWhiffed = false;
+    meleeRecoverTimer = 0;
     bufferedKind = null;
     bufferedHeavy = false;
     bufferTimer = 0;

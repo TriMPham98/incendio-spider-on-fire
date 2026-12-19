@@ -23,6 +23,11 @@ const CSS = `
 #reticle.point-launch .dot { fill: var(--rt-lock); }
 #reticle .ticks { stroke: #fff; stroke-width: 2; opacity: 0; }
 #reticle.hit .ticks { opacity: 1; }
+#reticle .res-ring { fill: none; stroke: #ff8c66; stroke-width: 1.8; stroke-linecap: round; opacity: 0; transform: rotate(-90deg); transition: opacity .12s; }
+#reticle.web-low .res-ring { opacity: .65; stroke: #ffb566; stroke-dasharray: 18 82; animation: rt-web-low .7s ease-in-out infinite alternate; }
+#reticle.web-reload .res-ring { opacity: .95; stroke: #ff6e54; animation: none; }
+#reticle.web-reload .mark { opacity: .42; }
+@keyframes rt-web-low { from { opacity: .3; } to { opacity: .82; } }
 @keyframes rt-point-pulse { from { transform: scale(1); } to { transform: scale(1.06); } }
 
 #reticle .volt-ring { stroke-dasharray: 28 12; }
@@ -51,7 +56,7 @@ const CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   #reticle .mark, #reticle .mark * { transition: none; }
-  #reticle.lock .volt-arc, #reticle.point-launch { animation: none; }
+  #reticle.lock .volt-arc, #reticle.point-launch, #reticle.web-low .res-ring { animation: none; }
 }
 `;
 
@@ -96,10 +101,12 @@ export function createReticle() {
   root.id = 'reticle';
   root.setAttribute('aria-hidden', 'true');
   root.innerHTML = `<svg viewBox="-32 -32 64 64"><g class="mark"></g>
+    <circle class="res-ring" r="19" pathLength="100"/>
     <path class="ticks" d="M13 13L19 19M-13 13L-19 19M13 -13L19 -19M-13 -13L-19 -19"/>
     <circle class="dot" r="1.5"/></svg>`;
   document.body.appendChild(root);
   const mark = root.querySelector('.mark');
+  const resRing = root.querySelector('.res-ring');
 
   let current = null;
   let hitTimer = 0;
@@ -107,7 +114,7 @@ export function createReticle() {
   return {
     /** Flash the hit ticks. Call when an attack lands. */
     hit() { hitTimer = HIT_TIME; },
-    update(dt, { visible, charId, lock, sweetSpot = 0, pointLaunch = false }) {
+    update(dt, { visible, charId, lock, sweetSpot = 0, pointLaunch = false, webLow = false, webReloading = false, webReloadFrac = 0 }) {
       const spec = getCharacterStyle(charId).reticle;
       if (spec !== current) {
         current = spec;
@@ -120,6 +127,14 @@ export function createReticle() {
       root.classList.toggle('lock', lock);
       root.classList.toggle('sweet', sweetSpot >= 0.72 && !lock);
       root.classList.toggle('point-launch', Boolean(pointLaunch));
+      root.classList.toggle('web-low', Boolean(webLow && !webReloading));
+      root.classList.toggle('web-reload', Boolean(webReloading));
+      if (webReloading) {
+        const fill = Math.max(4, Math.min(100, webReloadFrac * 100));
+        resRing.style.strokeDasharray = `${fill.toFixed(1)} ${(100 - fill).toFixed(1)}`;
+      } else {
+        resRing.style.strokeDasharray = '';
+      }
       root.classList.toggle('hit', hitTimer > 0);
       hitTimer -= dt;
     },
