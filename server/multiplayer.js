@@ -38,7 +38,12 @@ function sanitizeState(raw) {
     fl: finite(raw.fl, 0),     // flip angle
     g: Boolean(raw.g),         // grounded
     cl: Boolean(raw.cl),       // climbing
-    cv: finite(raw.cv, 0),     // climbVel
+    cv: finite(raw.cv, 0),
+    cr: finite(raw.cr, 0),
+    dv: Boolean(raw.dv),
+    sr: Math.max(0, Math.min(1, finite(raw.sr, 0))),
+    rc: Math.max(0, Math.min(1, finite(raw.rc, 0))),
+    rs: Math.max(-1, Math.min(1, finite(raw.rs, 0))),
     sp: Boolean(raw.sp),       // sprint
     sw: swinging,              // swinging
     zp: Boolean(raw.zp),       // zipping
@@ -56,6 +61,12 @@ function sanitizeState(raw) {
     }
   }
   if (swinging) {
+    state.sh = raw.sh === 0 ? 0 : 1;
+    state.th = Boolean(raw.th);
+    state.pm = Boolean(raw.pm);
+    state.sk = Math.max(0, Math.min(1, finite(raw.sk, 0)));
+    state.st = Math.max(-1, Math.min(1, finite(raw.st, 0)));
+    state.sv = Math.max(0, Math.min(2, Math.floor(finite(raw.sv, 0))));
     state.ax = finite(raw.ax, state.x);
     state.ay = finite(raw.ay, state.y + 10);
     state.az = finite(raw.az, state.z);

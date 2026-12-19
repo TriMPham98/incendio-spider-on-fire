@@ -35,6 +35,9 @@ function fly({ y = 150, v = [0, 0, 0], keys = [], tap = null, time = 1, fps = 60
 }
 
 let failed = 0;
+const manual = [[], ['KeyA'], ['KeyD']].map(keys => fly({ keys, tap: 'KeyX', time: 0.1 }).net.jp);
+if (manual.some(id => !id) || new Set(manual).size !== 3) throw Error('Manual tricks: ' + manual.join(', '));
+console.log('ok   directional X tricks', manual);
 function check(name, value, min, max) {
   const ok = value >= min && value <= max;
   if (!ok) failed++;

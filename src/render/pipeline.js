@@ -136,9 +136,10 @@ export function createPipeline(renderer, scene, camera) {
   composer.addPass(finalGrade);
 
   const q = new URLSearchParams(location.search).get('quality');
-  const fixed = { low: 3, med: 2, medium: 2, high: 0 }[q];
+  const levels = { low: 3, med: 2, medium: 2, high: 1, ultra: 0 };
+  const fixed = Object.hasOwn(levels, q) ? levels[q] : undefined;
   let tier = fixed ?? 0;
-  const adaptive = fixed === undefined;
+  let adaptive = fixed === undefined;
   let w = size.x, h = size.y;
 
   function applyTier(log) {
@@ -160,15 +161,21 @@ export function createPipeline(renderer, scene, camera) {
   }
   applyTier(true);
 
-  let acc = 0, n = 0, cooldown = 90;
+  let acc = 0, n = 0, cooldown = 90, stable = 0;
   function monitor(dt) {
-    if (!adaptive || tier >= TIERS.length - 1) return;
+    if (!adaptive) return;
     if (cooldown > 0) { cooldown--; return; }
     acc += dt; n++;
     if (n >= 60) {
       const avg = acc / n;
       acc = 0; n = 0;
-      if (avg > 1 / 52) {
+      stable = avg < 1 / 58 ? stable + 1 : 0;
+      if (tier > 0 && stable >= 10) {
+        stable = 0;
+        tier--;
+        cooldown = 180;
+        applyTier(true);
+      } else if (tier < TIERS.length - 1 && avg > 1 / 54) {
         tier++;
         cooldown = 120;
         applyTier(true);
@@ -179,6 +186,15 @@ export function createPipeline(renderer, scene, camera) {
   const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last = performance.now();
   return {
+    get quality() { return adaptive ? 'auto' : ['ultra', 'high', 'medium', 'low'][tier]; },
+    setQuality(value) {
+      if (value !== 'auto' && !Object.hasOwn(levels, value)) return;
+      adaptive = value === 'auto';
+      tier = levels[value] ?? tier;
+      acc = n = stable = 0;
+      cooldown = 90;
+      applyTier(false);
+    },
     get tier() { return tier; },
     render(dt, { speedBlur = 0 } = {}) {
       const now = performance.now();

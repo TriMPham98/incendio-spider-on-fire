@@ -570,6 +570,12 @@ export function animate(rig, dt, s) {
     lean = _atkPose.lean; twist = _atkPose.twist; torsoZ = _atkPose.torsoZ;
     bob = _atkPose.bob;
     hipsY = _atkPose.hipsY;
+    // Load the rear leg before contact and rotate the pelvis ahead of the ribs.
+    const phase = u - (atkSpec.hitTime ?? 0.4);
+    const transfer = Math.sin(clamp(phase * 6 + 0.7, -Math.PI, Math.PI)) * Math.sin(Math.PI * u);
+    hipsPZ += 0.085 * transfer;
+    hipsY += clamp(twist, -1, 1) * 0.24 * transfer;
+    bob -= 0.055 * Math.abs(transfer);
     bodyPitch = _atkPose.bodyPitch;
     bodyRoll = _atkPose.bodyRoll;
     w = atkSpec.w ?? 32;
@@ -905,6 +911,19 @@ export function animate(rig, dt, s) {
       freeArmOut *= 1 - 0.35 * heavy;
       bob -= 0.07 * heavy;
       headX += 0.14 * heavy;
+      // Let the unloaded side trail the catch, then open diagonally on the climb.
+      const reach = sp * (1 - castW) * (charId === 'noir' ? 0.68 : charId === 'miles' ? 1.15 : 1);
+      const stretch = reach * (0.4 + 0.6 * rig._load);
+      const coil = reach * through * (1 - 0.4 * heavy);
+      trailLeg += 0.33 * stretch;
+      leadLeg -= 0.38 * coil;
+      leadKnee += 0.42 * coil;
+      trailKnee *= 1 - 0.35 * stretch;
+      trailFoot += (charId === 'gwen' ? 0.42 : 0.22) * reach;
+      freeArmOut += 0.4 * stretch + 0.17 * coil;
+      freeArm += 0.28 * reach * (1 - through);
+      lean += 0.16 * coil - 0.14 * stretch;
+      hipsZ += (swingHand ? 1 : -1) * 0.13 * stretch;
       // the wind never lets the trailing limbs sit still
       const buffet = sp * sp * 0.035;
       leadLeg += Math.sin(s.time * 8.3) * buffet;
@@ -1377,28 +1396,23 @@ export function animate(rig, dt, s) {
   } else if (move === MOVE.PERCH) {
     // low on a ledge over the city. Feet and hands are placed by bodyContacts.js
     const p = LEDGE_POSES[charId] ?? LEDGE_POSES.incendio;
-    const scan = rig._scan ??= { t: 0.9, yaw: 0, pitch: 0, tilt: 0, side: 1, over: 0, in: 0 };
-    if ((scan.t -= dt) < 0) { // sweep the streets, one side then the other, sometimes straight down
-      scan.side = -scan.side;
-      scan.t = p.scan[1] * (0.7 + Math.random() * 0.8);
-      scan.yaw = scan.side * p.scan[0] * (0.25 + Math.random() * 0.75);
-      scan.pitch = Math.random() < 0.35 ? 0.35 : 0;
-      scan.tilt = Math.random() < 0.4 ? (Math.random() < 0.5 ? -1 : 1) * p.tilt : 0;
-    }
-    // to look straight down they hang the whole body further out, then ease back over their feet
-    scan.over = damp(scan.over, scan.pitch > 0 ? 1 : 0, dt, 1.7);
-    // dropping into the squat the weight carries on out over the street before the toes catch it
-    scan.in += dt;
-    const catchIt = Math.sin(Math.min(scan.in * 4.2, Math.PI)) * Math.exp(-scan.in * 1.6);
-    const sway = (Math.sin(s.time * 0.7) * 0.6 + Math.sin(s.time * 1.13 + 1) * 0.4) * p.sway;
-    const o = scan.over;
-    hipsX = p.pelvis + 0.06 * o;
-    hipsPX = p.hips[0] + 0.012 * sway + 0.02 * scan.yaw; hipsPZ = p.hips[2] + p.over[0] * o + 0.05 * catchIt;
-    bob = -p.hips[1] + 0.012 * rig.breath - 0.04 * catchIt;
-    lean = p.lean + 0.012 * sway + p.over[1] * o + 0.14 * catchIt - 0.03 * rig.breath; torsoZ = (p.side ?? 0) + 0.02 * sway - 0.06 * scan.yaw;
-    rig.contact.perchHeel = p.over[2] * o + 0.2 * catchIt + 0.03 * sway;
-    twist = p.twist + scan.yaw * 0.16;
-    headX = p.scan[2] - p.pelvis + scan.pitch; headY = scan.yaw; headZ = scan.tilt;
+    // Settle once. Keep both feet planted while the chest breathes and the eyes scan.
+    rig._perchAge = (rig._perchAge ?? 0) + dt;
+    const age = rig._perchAge;
+    const settle = Math.sin(Math.min(age * 4.2, Math.PI)) * Math.exp(-age * 1.6);
+    const glance = Math.sin(age / p.scan[1]) ** 5;
+    const sway = Math.sin(age * 0.78) * p.sway;
+    hipsX = p.pelvis;
+    hipsPX = p.hips[0] + 0.004 * sway;
+    hipsPZ = p.hips[2] + 0.035 * settle;
+    bob = -p.hips[1] + 0.005 * rig.breath - 0.03 * settle;
+    lean = p.lean - 0.12 + 0.1 * settle - 0.012 * rig.breath;
+    torsoZ = (p.side ?? 0) + 0.006 * sway;
+    rig.contact.perchHeel = 0.15 * settle;
+    twist = p.twist;
+    headX = p.scan[2] - p.pelvis + 0.06 + 0.035 * Math.abs(glance);
+    headY = 0.24 * p.scan[0] * glance;
+    headZ = 0.2 * p.tilt * glance;
     // knees up and out
     lLeg = -1.9; rLeg = -1.9; lLegZ = -0.25 - 0.4 * p.open; rLegZ = -lLegZ; lKnee = 2.2; rKnee = 2.2;
     if (p.feet[1][0] > 0.5) { rLeg = -0.25; rLegZ = 1.05; rKnee = 0.1; rLegY = 0.5; } // leg drawn out to the side
@@ -1531,7 +1545,7 @@ export function animate(rig, dt, s) {
     }
   }
   gaze.w = damp(gaze.w, gazeOn, dt, 6);
-  if (gaze.w > 0.01) {
+  if (gaze.w > 0.01 && move !== MOVE.PERCH) {
     // the chest gives a little, the neck does the rest
     if (!atkSpec) twist += gaze.yaw * 0.2 * gaze.w;
     headY += (gaze.yaw - (hips.rotation.y + torso.rotation.y) * 0.4 - headY) * gaze.w;
@@ -1714,6 +1728,16 @@ export function animate(rig, dt, s) {
     g.position.y -= (0.55 - 0.2 * over * over) * smooth(0, 0.25, mu) * (1 - smooth(0.82, 1, mu));
   }
 
+  // Impact drives the ribs first, then the free limbs through their springs.
+  const recoil = s.recoil ?? 0;
+  if (recoil && !atkSpec && !s.swinging && !s.climbing && move === MOVE.NONE) {
+    lean -= 0.65 * recoil;
+    torsoZ -= 0.6 * recoil * (s.recoilSide ?? 0);
+    headX += 0.48 * recoil;
+    lArmZ -= 0.8 * recoil; rArmZ += 0.8 * recoil;
+    lKnee += 0.58 * recoil; rKnee += 0.32 * recoil;
+  }
+  rig.recoil = recoil;
   // ---- trunk
   hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || zipPose || land > 0.3 ? 26 : 18, zipPose ? 0.68 : 0.85);
   hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed || zipPose ? 26 : 14, zipPose ? 0.68 : 0.82, false);
@@ -1821,6 +1845,7 @@ export function animate(rig, dt, s) {
   // loose limbs answer to the world as well as to the pose (ragdoll.js); a hand on the line does not
   const doll = rig.ragdoll ??= createRagdoll();
   doll.update(dt, {
+    impact: freeAir ? recoil : 0,
     on: rig._wasSwing && s.swingLatched !== false,
     carry: !s.swinging && !s.grounded && !s.climbing && !wallRun && !atkSpec && !jumpSpec && flip <= 0 && move === MOVE.NONE,
     vx, vy, vz, body: g, pitch: g.rotation.x - rig._flipPrev, charId,
@@ -1848,11 +1873,15 @@ export function animate(rig, dt, s) {
   const foreW = (aim) => (zipArm ? 30 : aim ? 22 : w), foreZ = (aim) => (zipArm ? 0.72 : aim ? 0.9 : z);
   const lBend = limb(armL.pivot, 'lArm', 'lFore', 'lArmZ', lArmZ, lArm, lFore, true, aimL || zipArm, lArmW, lArmZt, foreW(aimL), foreZ(aimL), 0);
   const rBend = limb(armR.pivot, 'rArm', 'rFore', 'rArmZ', rArmZ, rArm, rFore, true, aimR || zipArm, rArmW, rArmZt, foreW(aimR), foreZ(aimR), 1);
-  const foreMax = zipArm ? -0.05 : limp ? 0 : Infinity; // elbows do not bend backwards when thrown about
-  armL.fore.rotation.x = Math.min(foreMax, lBend);
-  armR.fore.rotation.x = Math.min(foreMax, rBend);
+  const foreMax = zipArm ? -0.05 : 0; // elbows do not bend backwards when thrown about
+  armL.fore.rotation.x = clamp(lBend, -2.65, foreMax);
+  armR.fore.rotation.x = clamp(rBend, -2.65, foreMax);
   legL.shin.rotation.x = Math.max(0, limb(legL.pivot, 'lLeg', 'lKnee', 'lLegZ', lLegZ, lLeg, lKnee, false, false, w, z, w, z, 0)); // knees never hyperextend
   legR.shin.rotation.x = Math.max(0, limb(legR.pivot, 'rLeg', 'rKnee', 'rLegZ', rLegZ, rLeg, rKnee, false, false, w, z, w, z, 1));
+  legL.shin.rotation.x = Math.min(2.72, legL.shin.rotation.x);
+  legR.shin.rotation.x = Math.min(2.72, legR.shin.rotation.x);
+  // Feed the measured fold back into the next physics step.
+  rig.tuck = smooth(0.45, 2.25, (legL.shin.rotation.x + legR.shin.rotation.x) * 0.5);
   armL.pivot.rotation.y = spring(rig, 'lArmY', aimL ? 0 : lArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   legL.pivot.rotation.y = spring(rig, 'lLegY', lLegY, dt, 14, 0.85);
@@ -1901,7 +1930,7 @@ function updateContact(rig, dt, s, p) {
     if (!l || Math.hypot(root.x - l.x, root.z - l.z) > 0.04 || Math.abs(yaw - l.yaw) > 0.1) {
       c.lip = readLedge(s.grid, root, yaw, l ?? { dir: new THREE.Vector3() });
     }
-  } else { c.lip = null; c.perchHeel = 0; rig._scan = null; }
+  } else { c.lip = null; c.perchHeel = 0; rig._perchAge = 0; }
   rig._squat = c.perch ? damp(rig._squat ?? 0, 1, dt, 7) : 0;
   if (c.perch) c.crouch = Math.max(c.crouch, c.perch.open * rig._squat);
   c.hang = s.swinging && rig._hang > 0 ? HANGS[p.charId] ?? HANGS.incendio : null;

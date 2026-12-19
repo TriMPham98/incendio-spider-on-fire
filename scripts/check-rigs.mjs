@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import * as THREE from 'three';
+import { animate, buildHero, MOVE } from '../src/player/hero.js';
+import { createCharacterSkin } from '../src/player/characterRig.js';
+
+// Exercise GLTFLoader, skeleton retargeting and contact IK with the actual assets.
+// Only image decoding and browser URL resolution are substituted.
+globalThis.self = globalThis;
+globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
+globalThis.ProgressEvent ??= class extends Event {};
+globalThis.Request = class extends Request {
+  constructor(url, init) { super(new URL(url, 'https://local.invalid'), init); }
+};
+const originalFetch = fetch;
+globalThis.fetch = async request => {
+  const url = new URL(request.url ?? request);
+  if (url.protocol === 'blob:') return originalFetch(request);
+  assert.match(url.pathname, /^\/models\/\w+\.glb$/);
+  return new Response(await readFile(new URL('../public' + url.pathname, import.meta.url)));
+};
+
+for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
+  const rig = buildHero(), root = new THREE.Group();
+  root.add(rig.group);
+  let skin;
+  await new Promise(resolve => {
+    skin = createCharacterSkin(rig, { onChange: resolve });
+    skin.set(charId);
+  });
+  assert.equal(skin.id, charId);
+  const bones = [], meshes = [];
+  root.traverse(o => {
+    if (o.isBone) bones.push(o);
+    if (o.isSkinnedMesh) meshes.push(o);
+  });
+  const feet = bones.filter(b => /^(foot[LR]|LeftFoot|RightFoot|Bip001_?[LR]_?Foot)/i.test(b.name));
+  assert.equal(feet.length, 2);
+  for (const mesh of meshes) {
+    const { position, tailoring } = mesh.geometry.attributes;
+    assert.equal(tailoring.count, position.count);
+    assert.ok(mesh.geometry.attributes.muscle.array.every(Number.isFinite));
+    assert.ok(tailoring.array.every(Number.isFinite));
+    const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+    mesh.material.onBeforeCompile(shader);
+    // An offset before skinning is amplified 100x by Peter's armature.
+    const skinAt = shader.vertexShader.indexOf('#include <skinning_vertex>');
+    const offsetAt = shader.vertexShader.indexOf('transformed += objectNormal');
+    assert.ok(skinAt >= 0 && offsetAt > skinAt, 'apply suit relief after bone scale');
+    assert.ok(shader.vertexShader.includes('length(mat3(modelMatrix) * objectNormal)'));
+    assert.ok(shader.fragmentShader.includes('float relief'));
+  }
+  const anchors = feet.map(() => new THREE.Vector3());
+  const knees = feet.map(() => new THREE.Vector3());
+  const hips = new THREE.Vector3();
+  const fps = 30;
+  for (let i = 0; i <= 30 * fps; i++) {
+    const time = i / fps;
+    animate(rig, 1 / fps, { time, move: MOVE.PERCH, moveU: 0, charId, grounded: true, hSpeed: 0, tilt: 0 });
+    skin.update(1 / fps);
+    root.updateMatrixWorld(true);
+    for (const b of bones) assert.ok(Number.isFinite(b.matrixWorld.elements[13]), charId + ' ' + b.name);
+    if (time < 2) continue;
+    if (time === 2) hips.copy(rig.hips.position);
+    assert.ok(hips.distanceTo(rig.hips.position) < 0.025, charId + ' shifted out of crouch');
+    feet.forEach((foot, j) => {
+      const p = foot.getWorldPosition(new THREE.Vector3());
+      const knee = foot.parent.getWorldPosition(new THREE.Vector3());
+      if (time === 2) { anchors[j].copy(p); knees[j].copy(knee); }
+      assert.ok(p.y > 0 && p.distanceTo(anchors[j]) < 0.02, charId + ' foot moved at ' + time);
+      assert.ok(knee.distanceTo(knees[j]) < 0.06, charId + ' knee moved at ' + time);
+    });
+  }
+  for (let i = 0; i < 120; i++) {
+    const t = i / 60;
+    animate(rig, 1 / 60, {
+      charId, time: t, grounded: false, swinging: true, swingHand: i < 60 ? 0 : 1,
+      swingAge: t, swingLatchAge: t, swingLatched: true, anchor: new THREE.Vector3(4, 14, 10),
+      tension: 1, pumping: true, tilt: 0.4, hSpeed: 26, vz: 26, vy: 24 * (t - 1),
+    });
+    skin.update(1 / 60);
+    root.updateMatrixWorld(true);
+    for (const bone of bones) assert.ok(bone.matrixWorld.elements.every(Number.isFinite));
+  }
+  skin.dispose();
+  console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
+}

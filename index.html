@@ -1100,7 +1100,7 @@
       <div class="controls-tips">
         <span class="controls-tip">Look where you want the swing to carry you.</span>
         <span class="controls-tip">Release when the rope glows bright on the upswing to fling farther &amp; flip.</span>
-        <span class="controls-tip">Chain jumps on landing for flow tricks, kick off walls mid-air, or tap Space again for each hero's signature air leap.</span>
+        <span class="controls-tip">Chain jumps on landing for flow tricks, kick off walls mid-air, or tap Space again for each hero's signature air leap. Press X in freefall for a trick, with A or D for variations. Press I to inspect your suit. Orbit with the mouse and zoom with the wheel. Press I again to exit.</span>
       </div>
 
       <div class="menu-game-section" data-game-only>
@@ -1114,6 +1114,18 @@
             <span class="menu-setting-label">Sound</span>
             <button type="button" id="menu-mute-btn" class="menu-toggle-btn" aria-pressed="false">On</button>
           </div>
+        </div>
+        <div class="menu-settings-row">
+          <label class="menu-setting"><span class="menu-setting-label">Graphics</span>
+            <select class="menu-toggle-btn" id="quality">
+              <option value="auto">Adaptive</option><option value="low">Low</option>
+              <option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option>
+            </select>
+          </label>
+          <label class="menu-setting"><input id="fabric" type="checkbox" checked>Suit detail</label>
+          <label class="menu-setting"><span class="menu-setting-label">Camera motion</span>
+            <input id="motion" type="range" min="0" max="100" value="100" style="accent-color:#ff6a1a">
+          </label>
         </div>
         <div class="menu-suit-row">
           <span class="menu-setting-label">Suit</span>

@@ -186,6 +186,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let seenAttach = 0, seenLatch = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
   let seenLaunch = 0, seenHeavyCatch = 0, wasPointLaunchWindow = false;
   const baseFov = camera.fov;
+  let inspecting = false, inspectionDistance = 2.25, cameraMotion = 1, idleFrame = 0;
+  const cameraRay = new THREE.Vector3(), cameraOrigin = new THREE.Vector3();
+  domElement.addEventListener('wheel', e => {
+    if (!inputEnabled || !inspecting) return;
+    e.preventDefault();
+    inspectionDistance = THREE.MathUtils.clamp(inspectionDistance * Math.exp(e.deltaY * 0.0015), 0.65, 5);
+  }, { passive: false });
 
   const keys = {};
   // easter-egg point pose: a world-space target to aim the arm at, or null
@@ -198,7 +205,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let inputEnabled = true;
   let mouseSensitivity = 1.0;
 
+  let manualTrick = false, counterTime = 0, recoil = 0, recoilSide = 0;
   function clearInputs() {
+    manualTrick = false;
     for (const k in keys) keys[k] = false;
     jumpQueued = false;
     dodgeQueued = false;
@@ -221,6 +230,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   const onKeyDown = (e) => {
     if (!inputEnabled) return;
     if (e.target?.matches?.('input, textarea')) return;
+    if (e.code === 'KeyI' && !e.repeat) inspecting = !inspecting;
+    if (e.code === 'KeyX' && !e.repeat) manualTrick = true;
     if (e.code === 'Space') {
       e.preventDefault();
       if (!keys.Space) jumpQueued = true;
@@ -268,6 +279,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   };
   const ctx = {
     pos, vel, colliders, grid, keys, camera,
+    get tuck() { return rig.tuck ?? 0; },
+    get counterReady() { return counterTime > 0; },
+    consumeCounter() { counterTime = 0; },
     jumpPressed: false,
     get grounded() { return grounded; },
     get yaw() { return yaw; },
@@ -374,6 +388,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   }
 
   function respawn() {
+    inspecting = false;
+    counterTime = recoil = 0;
     cancelMoves();
     swing.cancel(ctx);
     combat.cancel();
@@ -430,6 +446,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       tn: r2(swing.tension),
       wr: swing.wrapped,
       ac: swing.attachCount,
+      rc: r2(recoil), rs: r2(recoilSide),
     };
     if (pointing) {
       s.pt = true;
@@ -445,6 +462,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       s.fx = r2(swing.finalAnchor.x);
       s.fy = r2(swing.finalAnchor.y);
       s.fz = r2(swing.finalAnchor.z);
+      s.st = r2(swing.steerInput);
       s.sh = swing.hand;
       s.th = swing.twoHanded ? 1 : 0;
       s.pm = swing.pumping ? 1 : 0;
@@ -1450,6 +1468,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     tumbleT = 0;
     dodgeDur = DODGE_TIME;
     dodgeActive = true;
+    counterTime = DODGE_TIME + 0.32;
     dodgeCd = DODGE_CD;
     dodgeBuffer = 0;
     facing = Math.atan2(dx, dz);
@@ -1479,7 +1498,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       _dustDir.set(-vel.x, 0, -vel.z);
       attackVfx.dustBurst(pos, _dustDir, 0.9, 'roll');
     } else if (impact > HARD_LAND) {
-      recoverDur = recoverT = 0.15 + 0.3 * Math.min(1, (impact - HARD_LAND) / 38);
+      recoverDur = recoverT = (0.15 + 0.3 * Math.min(1, (impact - HARD_LAND) / 38)) * (1 - 0.22 * ctx.tuck);
       vel.x *= 0.4; vel.z *= 0.4;
       shake = Math.max(shake, Math.min(0.25, impact * 0.005));
       audio.land(prof, impact, 'hard');
@@ -1603,6 +1622,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // ---------------------------------------------------------------- update
   function update(dt) {
     time += dt;
+    counterTime = Math.max(0, counterTime - dt);
+    recoil *= Math.exp(-dt * 6);
+    if (manualTrick && !grounded && !climbing && !wallRun && !swing.active && !combat.active && mantleT < 0) {
+      jumpCtrl.manualTrick(keys.KeyA ? 0 : keys.KeyD ? 1 : 2);
+    }
+    manualTrick = false;
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     springT = Math.max(0, springT - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
@@ -1703,7 +1728,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         const leapt = jump && grounded && perching && leapOffLedge(hasInput);
         if (jump) { perching = false; stillT = 0; }
         const jr = jumpCtrl.updateFree(dt, {
-          pos, vel, grounded,
+          pos, vel, grounded, tuck: ctx.tuck,
           jumpPressed: jump && !leapt,
           spaceHeld: !!keys.Space,
           moveDir: _move,
@@ -1980,7 +2005,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const jumpState = jumpCtrl.getJumpState();
     const wallYawNow = Math.atan2(-wallN.x, -wallN.z);
     const wallWrapVal = climbing && wrapT >= 0 ? Math.sin(Math.PI * wrapU) * Math.sign(wrapTurn) : 0;
-    animate(rig, dt, {
+    animate(rig, dt, { recoil, recoilSide,
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
@@ -2446,7 +2471,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     shake *= Math.exp(-dt * 6);
     releaseLag *= Math.exp(-dt * 5.5);
     const tens = swing.tension;
-    const fov = baseFov + sf * 18 + fovKick + tens * 3 + diveCam * 4.5 - spreadCam * 2.5;
+    const motion = inspecting ? 0 : cameraMotion;
+    const trick = jumpCtrl.active ? Math.sin(Math.PI * jumpCtrl.progress) : 0;
+    const fov = inspecting ? 48 : baseFov + motion * (sf * 18 + fovKick + tens * 3 + diveCam * 4.5 - spreadCam * 2.5);
     if (Math.abs(fov - camera.fov) > 0.01) {
       camera.fov += (fov - camera.fov) * (dt > 0 ? 1 - Math.exp(-dt * 7) : 0);
       camera.updateProjectionMatrix();
@@ -2454,13 +2481,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
     const isArcSwing = swing.active && swing.latched && !swing.zipping;
     // camera lags the hero and looks ahead along velocity (looser vertical damping in arc swings)
-    const k = 1 - Math.exp(-dt * (12 - 5 * sf));
-    const kY = 1 - Math.exp(-dt * (isArcSwing ? (6.5 - 2.5 * sf) : (12 - 5 * sf)));
+    const k = 1 - motion * Math.exp(-dt * (12 - 5 * sf));
+    const kY = 1 - motion * Math.exp(-dt * (isArcSwing ? (6.5 - 2.5 * sf) : (12 - 5 * sf)));
     camTarget.x += (pos.x - camTarget.x) * k;
     camTarget.y += (pos.y + CAM_HEIGHT - camTarget.y) * kY;
     camTarget.z += (pos.z - camTarget.z) * k;
     const kl = 1 - Math.exp(-dt * 4);
-    const la = 0.14; // seconds of look-ahead
+    const la = 0.14 * motion; // seconds of look-ahead
     const lx = THREE.MathUtils.clamp(vel.x * la, -5, 5);
     const ly = THREE.MathUtils.clamp(vel.y * la * 0.5, -3, 3);
     const lz = THREE.MathUtils.clamp(vel.z * la, -5, 5);
@@ -2486,12 +2513,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       wallRunCamRem -= stepYaw;
     } else {
       wallRunCamRem = 0;
-      if (isArcSwing && mouseIdleT > 0.75 && Math.hypot(vel.x, vel.z) > 8) {
+      if (motion && isArcSwing && mouseIdleT > 0.75 && Math.hypot(vel.x, vel.z) > 8) {
         const wantYaw = Math.atan2(-vel.x, -vel.z);
         const deltaYaw = Math.atan2(Math.sin(wantYaw - yaw), Math.cos(wantYaw - yaw));
         if (Math.abs(deltaYaw) < 1.35) {
           const idleRamp = THREE.MathUtils.smoothstep(mouseIdleT, 0.75, 1.4);
-          const rate = 1.3 * idleRamp * Math.min(1, sf * 1.4);
+          const rate = motion * 1.3 * idleRamp * Math.min(1, sf * 1.4);
           yaw += deltaYaw * (1 - Math.exp(-dt * rate));
         }
       }
@@ -2517,30 +2544,45 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
     // shoulder offset, pulled in when a wall is beside the hero
     _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
-    let wantShoulder = CAM_SHOULDER + swingCamSide;
+    let wantShoulder = CAM_SHOULDER + motion * swingCamSide;
     const sideHit = grid.raycast(camTarget, _camRight, Math.max(CAM_SHOULDER, wantShoulder) + 0.4);
     if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
     shoulder = wantShoulder < shoulder ? wantShoulder : shoulder + (wantShoulder - shoulder) * (1 - Math.exp(-dt * 4));
     camPivot.copy(camTarget).add(wallCamOff).addScaledVector(_camRight, shoulder);
-    // on a perch the camera sinks to the hero's level and eases back to take in the city
+    // Ease in when stationary. Inspection uses the same orbit and collision tests.
     perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
-    camPivot.y += swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
+    camPivot.y += motion * swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
 
-    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam + wallCamDist + releaseLag * 1.35;
+    idleFrame += ((grounded && speed3 < 0.4 && !combat.active ? 1 : 0) - idleFrame) * (1 - Math.exp(-dt * 2));
+    camPivot.y -= 0.28 * idleFrame + 0.19 * perchCam;
+    camPivot.y += motion * (0.18 * trick - 0.16 * diveCam);
+    if (inspecting) {
+      camPivot.copy(pos);
+      camPivot.y += (moveId === MOVE.PERCH ? 0.44 : 1.05) + Math.max(0, 1.8 - inspectionDistance) * 0.35;
+      lead.set(0, 0, 0);
+    }
+    const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
+      + motion * (sf * 4 + swingCamPull + diveCam * 0.9 - 0.9 * idleFrame - 0.55 * perchCam + releaseLag * 1.35 + 0.65 * trick);
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
     // The street plane (y = 0) has no collider box, so shorten camDist along _dir when
     // pitching up near ground level instead of flattening the upward look angle.
     if (_dir.y < -1e-4) want = Math.min(want, (camPivot.y - 0.4) / -_dir.y);
-    want = Math.max(CAM_MIN_DIST, want);
+    // Probe both edges of the near plane when orbiting past building corners.
+    for (const sign of [-1, 1]) {
+      cameraOrigin.copy(camPivot).addScaledVector(_camRight, sign * 0.19);
+      const edge = grid.raycast(cameraOrigin, _dir, want + 0.3);
+      if (edge) want = Math.min(want, edge.distance - 0.23);
+    }
+    want = Math.max(inspecting || hit ? 0.32 : CAM_MIN_DIST, want);
     if (want < camDist) camDist = want;
     else camDist += (want - camDist) * (1 - Math.exp(-dt * 3));
 
     camera.position.copy(camPivot).addScaledVector(_dir, camDist);
     // camera swings out slightly with the lead so the hero stays framed
     camera.position.x += lead.x * 0.6; camera.position.y += lead.y * 0.6; camera.position.z += lead.z * 0.6;
-    const sh = shake + tens * 0.02 * sf + diveCam * 0.011;
+    const sh = motion * (shake + tens * 0.02 * sf + diveCam * 0.011);
     if (sh > 0.0005) {
       camera.position.x += Math.sin(time * 61) * sh;
       camera.position.y += Math.sin(time * 77 + 1.3) * sh;
@@ -2558,11 +2600,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const carveRoll = isArcSwing ? -(swing.steerInput || 0) * 0.045 * Math.min(1, sf * 1.4) : 0;
     const rollT = THREE.MathUtils.clamp(-turnRate * 0.05, -0.1, 0.1) * Math.min(1, sf * 1.5) + carveRoll;
     roll += (rollT - roll) * (1 - Math.exp(-dt * 5));
-    camera.rotateZ(roll);
+    camera.rotateZ(motion * (roll + 0.032 * trick));
+    // Verify the final offset camera, including the look-ahead displacement.
+    cameraRay.subVectors(camera.position, camPivot);
+    const len = cameraRay.length();
+    const block = grid.raycast(camPivot, cameraRay.normalize(), len);
+    if (block) camera.position.copy(camPivot).addScaledVector(cameraRay, Math.max(0.1, block.distance - 0.22));
 
     // radial blur only fits motion along the view, not a swing seen from the side
     const along = speed3 > 1 ? Math.abs(vel.dot(camera.getWorldDirection(_dir))) / speed3 : 0;
-    const blurT = THREE.MathUtils.smoothstep(speedSmooth, 20, 50) * along * along;
+    const blurT = motion * THREE.MathUtils.smoothstep(speedSmooth, 20, 50) * along * along;
     speedBlur += (blurT - speedBlur) * (1 - Math.exp(-dt * 6));
 
     updateSpeedLines(dt, Math.min(1, Math.max(0, (speedSmooth - 18) / 38) + diveCam * 0.22));
@@ -2582,6 +2629,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     setSlotAppearance,
     setCombatHudHandler: (fn) => { combatHudCb = fn; },
     onCombatHitReceived(impulse, charId, isPull = false) {
+      recoil = isPull ? 0.4 : 1;
+      recoilSide = Math.tanh((impulse.x * Math.cos(facing) - impulse.z * Math.sin(facing)) / 9);
       if (swing.active) swing.cancel(ctx);
       cancelMoves();
       vel.x = (isPull ? 0 : vel.x * 0.35) + (impulse.x || 0);
@@ -2596,6 +2645,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       audio.attackHit?.(0.95, charId || 'incendio');
     },
     setInputEnabled,
+    setCameraMotion(value) { cameraMotion = THREE.MathUtils.clamp(value, 0, 1); },
+    get inspecting() { return inspecting; },
     setSensitivity,
     getSensitivity: () => mouseSensitivity,
     setMuted: (m) => audio.setMuted(m),
@@ -2614,6 +2665,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     get pointTargetId() { return pointing ? pointTargetId : null; },
     /** Shove the hero (boss hits): knocks them off walls and into the air. */
     knock(vx, vy, vz) {
+      recoil = Math.min(1, Math.hypot(vx, vy, vz) / 12);
+      recoilSide = Math.tanh((vx * Math.cos(facing) - vz * Math.sin(facing)) / 9);
       cancelMoves();
       vel.x += vx; vel.y += vy; vel.z += vz;
       if (vy > 0) grounded = false;

@@ -37,6 +37,19 @@ function check(name, value, want) {
 }
 const perched = (g) => g.state().mv === MOVE.PERCH;
 
+{
+  const g = start(roof(60), [0, 60, 10]);
+  g.run(0.5);
+  key('keydown', 'KeyI'); key('keyup', 'KeyI');
+  g.run(0.3);
+  check('inspection on', g.player.inspecting, true);
+  key('keydown', 'KeyI'); key('keyup', 'KeyI');
+  check('inspection off', g.player.inspecting, false);
+  key('keydown', 'KeyV'); key('keyup', 'KeyV');
+  g.run(0.5);
+  key('keydown', 'KeyF'); g.run(0.05); key('keyup', 'KeyF');
+  check('dodge to heavy counter', g.state().at, 'incendio_heavy');
+}
 { // standing still by an edge
   const g = start(roof(60), [0, 60, 0.8]);
   key('keydown', 'KeyW'); g.run(0.03); key('keyup', 'KeyW'); // face the edge
@@ -45,6 +58,7 @@ const perched = (g) => g.state().mv === MOVE.PERCH;
   check('idle near an edge: distance to it (m)', g.pos.z, [0.15, 0.25]);
   const z = g.pos.z;
   g.run(5);
+  check('perch stays in its resting pose', g.state().mu, 0);
   check('perch holds still (m)', Math.abs(g.pos.z - z), [0, 0.001]);
   key('keydown', 'KeyS'); g.run(0.5); key('keyup', 'KeyS');
   check('walking back leaves the perch: on the roof', perched(g) || !g.player.grounded || g.pos.z < 1, false);

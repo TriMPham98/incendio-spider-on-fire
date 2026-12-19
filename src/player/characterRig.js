@@ -1,3 +1,4 @@
+import { dress } from './suit.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -346,6 +347,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
 
   function detach() {
     if (!current) return;
+    current.dispose();
     current.holder.removeFromParent();
     rig.gauntlets.forEach((g, i) => {
       const h = home[i];
@@ -388,7 +390,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
     set,
     get id() { return currentId; },
     get wanted() { return wanted; },
-    update(dt = 1 / 60) { current?.update(dt); },
+    update(dt = 1 / 60, distance = 0) { current?.update(dt, distance); },
     dispose() { token++; detach(); },
   };
 }
@@ -489,7 +491,16 @@ function attach(rig, model, cfg) {
       rest,
       get: (out) => {
         relQuat(driver, g, out);
-        if (frac < 1 && parent) out.slerp(relQuat(parent, g, _q2), 1 - frac);
+        if (frac < 1 && parent) {
+          out.slerp(relQuat(parent, g, _q2), 1 - frac);
+          // Round the lumbar region without changing the chest or head endpoint.
+          if (key === 'torso') {
+            const curve = Math.sin(Math.PI * frac);
+            out.multiply(_q2.setFromEuler(_e.set(
+              curve * (0.14 * driver.rotation.x + 0.018 * rig.breath),
+              -curve * driver.rotation.y * 0.13, curve * driver.rotation.z * 0.12)));
+          }
+        }
         return out;
       },
     });
@@ -505,9 +516,9 @@ function attach(rig, model, cfg) {
       rest,
       get: (q) => {
         _a.set(0, -1, 0).applyQuaternion(arm.pivot.quaternion); // where the upper arm points
-        const lift = Math.max(0, _a.y + 0.45) * 0.32 + rig.breath * 0.022;
+        const lift = Math.max(0, _a.y + 0.45) * 0.39 + rig.breath * 0.022;
         relQuat(rig.torso, g, q);
-        return q.multiply(_q2.setFromEuler(_e.set(0, -out * _a.z * 0.22, out * lift)));
+        return q.multiply(_q2.setFromEuler(_e.set(0, -out * _a.z * 0.3, out * lift)));
       },
     });
   }
@@ -580,6 +591,7 @@ function attach(rig, model, cfg) {
       },
     },
   });
+  const suit = cfg === RIGS.kingpin ? null : dress(skinnedMeshes, rig, headBone, [...legs, ...arms]);
   const cloth = cfg.cloth && createCloth({
     chains: cfg.cloth.chains.map(chain).filter((c) => c.length), meshes: skinnedMeshes, legs, cfg: cfg.cloth,
   });
@@ -634,6 +646,23 @@ function attach(rig, model, cfg) {
   // reused per-frame quaternions to avoid allocs in the recursion
   const pool = [];
   let poolI = 0;
+  // IK owns the final perch angles. Carry them through the first frames of
+  // standing or launching so releasing the contacts cannot pop the limbs.
+  const release = [...arms, ...legs].flatMap(({ upper, lower, end }) =>
+    [upper, lower, end].map(bone => ({ bone, from: new THREE.Quaternion() })));
+  let releaseTime = 0;
+  function releaseContacts(dt) {
+    if (rig.contact.perch) {
+      for (const { bone, from } of release) from.copy(bone.quaternion);
+      releaseTime = 0.18;
+    } else if (releaseTime > 0) {
+      releaseTime = Math.max(0, releaseTime - dt);
+      const weight = THREE.MathUtils.smoothstep(releaseTime, 0, 0.18);
+      for (const { bone, from } of release) bone.quaternion.slerp(from, weight);
+      g.updateMatrixWorld(true);
+    }
+  }
+
   function apply(bone, parentQ) {
     const d = drive.get(bone);
     if (d) {
@@ -653,7 +682,9 @@ function attach(rig, model, cfg) {
   }
   return {
     holder,
-    update(dt) {
+    dispose() { suit?.dispose(); },
+    update(dt, distance) {
+      suit?.update(dt, distance);
       hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt));
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
@@ -663,6 +694,7 @@ function attach(rig, model, cfg) {
         .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
       bobRoot.bone.position.copy(hipRest).add(hipOffset);
       contacts.update(dt);
+      releaseContacts(dt);
       for (const { bone, leader, offset } of loose) {
         leader.getWorldQuaternion(_q).multiply(offset);
         bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);

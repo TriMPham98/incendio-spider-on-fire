@@ -294,7 +294,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let swingHand = 1;
   let twoHanded = false;
   let pumping = false;
-  let skim = 0;
+  let skim = 0, steer = 0, recoil = 0, recoilSide = 0, poseTime = 0;
   let swingVariant = 0;
   let swingAge = 0;
   let pointing = false;
@@ -364,6 +364,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
 
     moveId = s.mv || MOVE.NONE;
     moveU = s.mu || 0;
+    steer = s.st || 0;
+    recoil = s.rc || 0;
+    recoilSide = s.rs || 0;
 
     if (typeof s.jp === 'string' && getJumpTrick(s.jp)) {
       jumpId = s.jp;
@@ -489,7 +492,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (jumpId) {
       const jSpec = getJumpTrick(jumpId);
       if (jSpec) {
-        jumpU = Math.min(1, jumpU + dt / jSpec.duration);
+        jumpU = Math.min(1, jumpU + dt * (1 + 0.24 * (rig.tuck ?? 0)) / jSpec.duration);
         _jumpState.id = jumpId;
         _jumpState.u = jumpU;
         _jumpState.seq = jumpSeq;
@@ -507,49 +510,55 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const wallYawRemote = Math.abs(Math.atan2(Math.sin(facing - cardinalYaw), Math.cos(facing - cardinalYaw))) < 0.14
       ? cardinalYaw
       : facing;
-    animate(rig, dt, {
-      swinging,
-      zipping,
-      swingHand,
-      twoHanded,
-      swingAge,
-      swingLatched: extend >= 0.99,
-      swingLatchAge: remoteLatchAge,
-      zipLatched: extend >= 0.99,
-      zipLatchAge: remoteLatchAge,
-      zipReleased: remoteZipReleased,
-      zipReleaseAge: remoteZipReleased ? remoteLatchAge - SWING.ZIP_PULL_TIME : 0,
-      pumping,
-      skim,
-      swingVariant,
-      anchor: swinging ? anchor : null,
-      tension,
-      vx: vel.x,
-      vy: vel.y,
-      vz: vel.z,
-      look,
-      flip,
-      tilt,
-      hSpeed: runSpeed,
-      grounded,
-      climbing,
-      climbVel,
-      climbRoll: climbing ? climbRoll : 0,
-      wallYaw: wallYawRemote,
-      grid,
-      climbSide: climbing ? vel.x * Math.cos(wallYawRemote) - vel.z * Math.sin(wallYawRemote) : 0,
-      sprint,
-      diving,
-      spread,
-      time,
-      point: activePoint,
-      attack: atkState,
-      jump: jumpState,
-      move: moveId,
-      moveU,
-      charId: skin.wanted,
-    });
-    skin.update(dt);
+    const distance = camera ? camera.position.distanceTo(curPos) : 0;
+    poseTime += dt;
+    if (distance < 35 || poseTime >= (distance < 85 ? 1 / 30 : 1 / 15)) {
+      animate(rig, poseTime, {
+        steer, recoil, recoilSide,
+        swinging,
+        zipping,
+        swingHand,
+        twoHanded,
+        swingAge,
+        swingLatched: extend >= 0.99,
+        swingLatchAge: remoteLatchAge,
+        zipLatched: extend >= 0.99,
+        zipLatchAge: remoteLatchAge,
+        zipReleased: remoteZipReleased,
+        zipReleaseAge: remoteZipReleased ? remoteLatchAge - SWING.ZIP_PULL_TIME : 0,
+        pumping,
+        skim,
+        swingVariant,
+        anchor: swinging ? anchor : null,
+        tension,
+        vx: vel.x,
+        vy: vel.y,
+        vz: vel.z,
+        look,
+        flip,
+        tilt,
+        hSpeed: runSpeed,
+        grounded,
+        climbing,
+        climbVel,
+        climbRoll: climbing ? climbRoll : 0,
+        wallYaw: wallYawRemote,
+        grid,
+        climbSide: climbing ? vel.x * Math.cos(wallYawRemote) - vel.z * Math.sin(wallYawRemote) : 0,
+        sprint,
+        diving,
+        spread,
+        time,
+        point: activePoint,
+        attack: atkState,
+        jump: jumpState,
+        move: moveId,
+        moveU,
+        charId: skin.wanted,
+      });
+      skin.update(poseTime, distance);
+      poseTime = 0;
+    }
     root.updateMatrixWorld(true);
 
     // Show a floating comic 👉 callout above pointing remote heroes so it reads at any angle/distance

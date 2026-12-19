@@ -36,11 +36,11 @@ function roseWindow() {
 }
 
 export function buildCathedral(scene, { box, solid, geo, beam, collider, pool }, random) {
-  const stonework = limestone(scene,random);
+  const stonework = limestone(scene, random);
   const glasswork = stainedGlass(scene);
-  function masonry(...args){
+  function masonry(...args) {
     stonework.stone(...args);
-    collider(...args.slice(0,6));
+    collider(...args.slice(0, 6));
   }
   const ivory = 0xfff0d9,
     pearl = 0xe0d6c9,
@@ -67,7 +67,8 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   // A round beam leaning in x, with a staircase of colliders along it.
   function raker(a, b, r, color, steps) {
     beam(a, b, r, color);
-    const dx = (b[0] - a[0]) / steps, dy = (b[1] - a[1]) / steps;
+    const dx = (b[0] - a[0]) / steps,
+      dy = (b[1] - a[1]) / steps;
     const w = 2 * r * Math.hypot(1, dx / dy);
     for (let i = 0; i < steps; i++)
       collider(a[0] + dx * (i + 0.5), a[1] + dy * i, a[2], Math.max(w, Math.abs(dx)), dy, 2 * r);
@@ -84,7 +85,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     s.quadraticCurveTo(a, t + w * 0.4, 0, h);
     s.quadraticCurveTo(-a, t + w * 0.4, -a, t);
     s.closePath();
-    glasswork.pane(new THREE.ShapeGeometry(s, 5),w,color).rotateY(angle).translate(x,y,z);
+    glasswork.pane(new THREE.ShapeGeometry(s, 5), w, color).rotateY(angle).translate(x, y, z);
     const point = (u, v) => [x + Math.cos(angle) * u, y + v, z - Math.sin(angle) * u];
     const outline = s.getPoints(5);
     for (let i = 1; i < outline.length; i++) {
@@ -178,7 +179,8 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     }
     // Pitched copper roof. Its collider steps track the top face and are low enough to walk up.
     beam([0, 32, -7], [15 * s, 23, -7], 0.55, slate, 44);
-    const ROOF_STEPS = 26, tread = 15.28 / ROOF_STEPS;
+    const ROOF_STEPS = 26,
+      tread = 15.28 / ROOF_STEPS;
     for (let i = 0; i < ROOF_STEPS; i++)
       collider(s * tread * (i + 0.5), 23, -7, tread, 9.64 - 0.6 * tread * (i + 1), 44);
     for (const z of [-29.1, 15]) beam([0, 32, z], [15 * s, 23, z], 0.42, ivory);
@@ -237,68 +239,84 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   }
   // Inlaid runner, carved pew ends and paired banks of pendant lanterns.
   for (const s of sides) {
-    for(const edge of [1.62,1.82]) box(s*edge,1.412,-4,.05,.008,36,0xe5aa45);
-    for(let i=0;i<10;i++){
-      const z=9-i*2.9;
-      box(s*5,2.54,z+.32,5.52,.09,.23,0xb67936);
-      for(const x of [2.36,7.64]){
-        solid(s*x,1.38,z,.19,1.31,1,0x4a241c);
-        geo(new THREE.SphereGeometry(.15,8,6).translate(s*x,2.74,z+.32),0xb67936);
+    for (const edge of [1.62, 1.82]) box(s * edge, 1.412, -4, 0.05, 0.008, 36, 0xe5aa45);
+    for (let i = 0; i < 10; i++) {
+      const z = 9 - i * 2.9;
+      box(s * 5, 2.54, z + 0.32, 5.52, 0.09, 0.23, 0xb67936);
+      for (const x of [2.36, 7.64]) {
+        solid(s * x, 1.38, z, 0.19, 1.31, 1, 0x4a241c);
+        geo(new THREE.SphereGeometry(0.15, 8, 6).translate(s * x, 2.74, z + 0.32), 0xb67936);
       }
     }
-    for(let i=0;i<6;i++){
-      const z=6-i*6, x=s*6;
-      box(x,10,z,.065,13,.065,0x282339);
-      geo(new THREE.CylinderGeometry(.48,.34,1.4,8).translate(x,9.4,z),0xffae42,true);
-      for(const y of [8.7,10.1]) geo(new THREE.CylinderGeometry(.55,.55,.12,8).translate(x,y,z),0x865428);
-      for(const dx of [-.32,.32])box(x+dx,8.7,z+.24,.045,1.4,.05,0x412d25);
-      pool(s*10,1.394,z,7,8,[0xff6425,0x367bff,0xd32b42][i%3],.27);
+    for (let i = 0; i < 6; i++) {
+      const z = 6 - i * 6,
+        x = s * 6;
+      box(x, 10, z, 0.065, 13, 0.065, 0x282339);
+      geo(new THREE.CylinderGeometry(0.48, 0.34, 1.4, 8).translate(x, 9.4, z), 0xffce8a, true);
+      for (const y of [8.7, 10.1]) geo(new THREE.CylinderGeometry(0.55, 0.55, 0.12, 8).translate(x, y, z), 0x865428);
+      for (const dx of [-0.32, 0.32]) box(x + dx, 8.7, z + 0.24, 0.045, 1.4, 0.05, 0x412d25);
+      pool(s * 10, 1.394, z, 7, 8, [0xff6425, 0x367bff, 0xd32b42][i % 3], 0.27);
     }
     // Deep reveals around the main door and fluted shafts on each tower.
-    for(const dx of [-2.78,0,2.78]){
-      const x=s*11.6+dx;
-      solid(x,2,16.2,.28,35,.38,ivory);
-      for(const y of [2,9.8,21,23,35.7,37.4])box(x,y,16.36,.61,.36,.56,trim);
+    for (const dx of [-2.78, 0, 2.78]) {
+      const x = s * 11.6 + dx;
+      solid(x, 2, 16.2, 0.28, 35, 0.38, ivory);
+      for (const y of [2, 9.8, 21, 23, 35.7, 37.4]) box(x, y, 16.36, 0.61, 0.36, 0.56, trim);
     }
-    for(const y of [2.6,10.5,22.5,36.5]){
-      box(s*11.6,y,12,8.5,.14,8.9,trim);
-      box(s*11.6,y+.14,12,8.4,.13,8.8,ivory);
+    for (const y of [2.6, 10.5, 22.5, 36.5]) {
+      box(s * 11.6, y, 12, 8.5, 0.14, 8.9, trim);
+      box(s * 11.6, y + 0.14, 12, 8.4, 0.13, 8.8, ivory);
     }
-    for(let i=0;i<6;i++){
-      const y=40+i*3.5;
-      const r=(63-y)*.17;
-      geo(new THREE.CylinderGeometry(r+.12,r+.2,.23,8).translate(s*11.6,y,12),trim);
+    for (let i = 0; i < 6; i++) {
+      const y = 40 + i * 3.5;
+      const r = (63 - y) * 0.17;
+      geo(new THREE.CylinderGeometry(r + 0.12, r + 0.2, 0.23, 8).translate(s * 11.6, y, 12), trim);
     }
-    for(const y of [3.2,8.6]){
-      box(s*5.6,y,15.5,.53,.93,.42,0xffae47,true);
-      for(const dy of [-.05,.93])box(s*5.6,y+dy,15.5,.73,.12,.65,0x714319);
-      pool(s*5.6,y+.45,15.78,4,5,0xff8d24,.65,true);
+    for (const y of [3.2, 8.6]) {
+      box(s * 5.6, y, 15.5, 0.53, 0.93, 0.42, 0xffcc83, true);
+      for (const dy of [-0.05, 0.93]) box(s * 5.6, y + dy, 15.5, 0.73, 0.12, 0.65, 0x714319);
+      pool(s * 5.6, y + 0.45, 15.78, 4, 5, 0xff8d24, 0.65, true);
     }
-    for(const z of [14.2,15.3]) {
-      box(s*3.62,1.39,z,.18,8.58,.2,0x724624);
-      for(const y of [1.39,9.55])box(s*3.8,y,z,.65,.4,.48,ivory);
+    for (const z of [14.2, 15.3]) {
+      box(s * 3.62, 1.39, z, 0.18, 8.58, 0.2, 0x724624);
+      for (const y of [1.39, 9.55]) box(s * 3.8, y, z, 0.65, 0.4, 0.48, ivory);
     }
-    for(let i=0;i<5;i++){
-      const x=s*(5+i*1.28);
-      const h=11-Math.abs(i-1)*1.6;
-      solid(x,1.4,-27.32,.95,h,.5,0x50352c);
-      box(x,1.4,-27,.11,h,.1,0xd9a25e);
-      pinnacle(x,1.4+h,-27.32,.65,2);
+    for (let i = 0; i < 5; i++) {
+      const x = s * (5 + i * 1.28);
+      const h = 11 - Math.abs(i - 1) * 1.6;
+      solid(x, 1.4, -27.32, 0.95, h, 0.5, 0x50352c);
+      box(x, 1.4, -27, 0.11, h, 0.1, 0xd9a25e);
+      pinnacle(x, 1.4 + h, -27.32, 0.65, 2);
     }
-    box(s*2.75,1.4,-21.96,.23,1.26,.13,0xbd8b43);
-    for(const y of [1.45,2.51])box(0,y,-21.94,5.6,.11,.12,0xbd8b43);
+    box(s * 2.75, 1.4, -21.96, 0.23, 1.26, 0.13, 0xbd8b43);
+  }
+  for (const y of [1.45, 2.51]) box(0, y, -21.94, 5.6, 0.11, 0.12, 0xbd8b43);
+  // Recessed fanlight above the open portal.
+  geo(new THREE.CircleGeometry(2.38, 32, 0, Math.PI).translate(0, 10.04, 14.54), 0x432920);
+  for (let i = 0; i < 13; i++) {
+    const a = (i * Math.PI) / 12;
+    beam([0, 10.07, 14.59], [2.32 * Math.cos(a), 10.07 + 2.32 * Math.sin(a), 14.59], 0.045, 0xffc36b);
+  }
+  for (const r of [0.81, 1.57, 2.34]) {
+    geo(new THREE.TorusGeometry(r, 0.067, 6, 40, Math.PI).translate(0, 10.07, 14.61), 0xf9c780);
   }
   // Radiating spokes around the sanctuary cross.
-  for(let i=0;i<48;i++){
-    const a=i*Math.PI/24,r=i%2?4.3:5.1;
-    beam([Math.cos(a)*.8,9+Math.sin(a)*.8,-27.6],[Math.cos(a)*r,9+Math.sin(a)*r,-27.6],.034,0xd29539);
+  for (let i = 0; i < 48; i++) {
+    const a = (i * Math.PI) / 24,
+      r = i % 2 ? 4.3 : 5.1;
+    beam(
+      [Math.cos(a) * 0.8, 9 + Math.sin(a) * 0.8, -27.6],
+      [Math.cos(a) * r, 9 + Math.sin(a) * r, -27.6],
+      0.034,
+      0xd29539,
+    );
   }
-  pool(0,9,-27.24,11,12,0xff991d,.46,true);
-  pool(0,18.6,15.22,14,14,0xffb75d,.18,true);
-  pool(0,.2,21.6,19,9,0xff982a,.29);
-  for(const x of [-11.6,11.6]) {
-    pool(x,5,16.58,8,15,0xff9734,.23,true);
-    pool(x,28,16.58,8,17,0xffbc4b,.19,true);
+  pool(0, 9, -27.24, 11, 12, 0xff991d, 0.46, true);
+  pool(0, 18.6, 15.22, 14, 14, 0xffb75d, 0.18, true);
+  pool(0, 0.2, 21.6, 19, 9, 0xff982a, 0.29);
+  for (const x of [-11.6, 11.6]) {
+    pool(x, 5, 16.58, 8, 15, 0xff9734, 0.23, true);
+    pool(x, 28, 16.58, 8, 17, 0xffbc4b, 0.19, true);
   }
   stonework.finish();
   glasswork.finish();

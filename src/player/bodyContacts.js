@@ -245,7 +245,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const homeYaw = (perch ? Math.atan2(lipDir.x, lipDir.z) : Math.atan2(fwd.x, fwd.z)) + side * (perch ? perch[2] : i === 0 ? toeR : toeL);
     if (perch) {
       // the ball of the foot goes on the lip; the ankle stands behind it, by less the higher the heel
-      onLip(side * perch[0] * S, perch[1] * S, 0, leg.home);
+      onLip(side * (perch[0] + 0.04) * S, (perch[1] - 0.045) * S, 0, leg.home);
       const back = ballAhead(leg, c.perch.heel[i]) * S;
       leg.home.x -= Math.sin(homeYaw) * back; leg.home.z -= Math.cos(homeYaw) * back;
     }

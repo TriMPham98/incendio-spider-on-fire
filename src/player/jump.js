@@ -425,7 +425,7 @@ export function createJump({
    * Per-frame jump logic called from player.js when not swinging/climbing/attacking.
    * Returns { jumped: boolean, gravityScale: number, airControl: number }.
    */
-  function updateFree(dt, { pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw }) {
+  function updateFree(dt, { tuck = 0, pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw }) {
     wallKickCd = Math.max(0, wallKickCd - dt);
     calloutTimer = Math.max(0, calloutTimer - dt);
 
@@ -487,7 +487,7 @@ export function createJump({
 
     // Advance active trick clock
     if (trickSpec) {
-      trickElapsed += dt;
+      trickElapsed += dt * (1 + 0.24 * tuck);
       if (trickElapsed >= trickSpec.duration) clearTrick();
     }
 
@@ -558,6 +558,11 @@ export function createJump({
   }
 
   return {
+    manualTrick(index) {
+      if (trickSpec) return;
+      const pool = getJumpProfile(currentCharId()).chainTricks;
+      startTrick(pool[index % pool.length], true);
+    },
     updateFree,
     tickPassive,
     doWallKick,

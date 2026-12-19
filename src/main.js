@@ -1,3 +1,4 @@
+import { suitSettings } from './player/suit.js';
 import * as THREE from 'three';
 import { pickLook } from './player/attention.js';
 import { createEnvironment } from './world/environment.js';
@@ -153,6 +154,24 @@ try {
     setSize(nw, nh) { renderer.setSize(nw, nh); },
   };
 }
+
+function bindPreference(id, initial, apply) {
+  const element = document.getElementById(id);
+  const field = element.type === 'checkbox' ? 'checked' : 'value';
+  const key = 'incendio.' + id;
+  let value;
+  try { value = JSON.parse(localStorage.getItem(key)); } catch {}
+  if (id === 'quality' && new URLSearchParams(location.search).has('quality')) value = initial;
+  element[field] = value ?? initial;
+  apply(element[field]);
+  element.addEventListener('input', () => {
+    apply(element[field]);
+    try { localStorage.setItem(key, JSON.stringify(element[field])); } catch {}
+  });
+}
+bindPreference('quality', pipeline.quality ?? 'auto', v => pipeline.setQuality?.(v));
+bindPreference('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 100, v => player.setCameraMotion(Number(v) / 100));
+bindPreference('fabric', true, v => suitSettings.detail = v);
 
 function renderMultiplayerStatus(info) {
   characterSelect.render(info);
@@ -314,6 +333,7 @@ const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
   timer.update(); const dt = Math.min(timer.getDelta(), 0.05);
   const gameDt = hitStop.step(dt);
+  suitSettings.tier = pipeline.tier ?? 2;
   environment.update(dt, pipeline.tier);
   city.update(dt, player, pipeline.tier);
   pointMeme.update(dt);
@@ -330,7 +350,7 @@ renderer.setAnimationLoop(() => {
   boss.update(gameDt, started);
   const bossSt = boss.state;
   reticle.update(dt, {
-    visible: started && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
+    visible: started && !player.inspecting && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
     charId: player.character,
     lock: player.combat.hasLock || boss.aimLock,
     sweetSpot: player.swing.active && !player.swing.zipping && player.swing.latched ? player.swing.releaseHint : 0,

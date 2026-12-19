@@ -85,7 +85,7 @@ export function createRagdoll() {
      * falling: 0..1, how much of the fall the limbs are free to feel. spread: 0..1, the air-brake.
      * yawAt, rollAt: where the trunk faces and how far it is tipped sideways, hips and chest included (rad).
      */
-    update(dt, { on, carry, vx, vy, vz, body, pitch, charId, jolt, falling = 0, spread = 0, yawAt = 0, rollAt = 0 }) {
+    update(dt, { on, carry, vx, vy, vz, body, pitch, charId, jolt, impact = 0, falling = 0, spread = 0, yawAt = 0, rollAt = 0 }) {
       if (!(dt > 0)) return;
       if (!primed) { prevVel.set(vx, vy, vz); prevPitch = pitch; prevRate = 0; yaw.at = yawAt; roll.at = rollAt; primed = true; }
       const ease = 1 - Math.exp(-dt * 20);
@@ -99,8 +99,10 @@ export function createRagdoll() {
       track(roll, rollAt, dt);
 
       const limp = 1 - (TONE[charId] ?? TONE.incendio);
-      const want = on ? Math.min(1, limp * (1 + 0.5 * jolt)) : 0;
-      loose += (want - loose) * (1 - Math.exp(-dt * (on ? 12 : carry ? 2.5 : 25)));
+      // A hit lets acceleration pull the limbs behind the torso. The springs
+      // regain control as the impulse decays or a new contact takes hold.
+      const want = on ? Math.min(1, limp * (1 + 0.5 * jolt)) : impact * limp;
+      loose += (want - loose) * (1 - Math.exp(-dt * (impact > loose ? 28 : on ? 12 : carry ? 2.5 : 25)));
       if (loose < 0.002) loose = 0;
 
       fall += (falling * limp - fall) * (1 - Math.exp(-dt * (falling * limp > fall ? 5 : 14)));

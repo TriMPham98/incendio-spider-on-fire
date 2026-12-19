@@ -14,7 +14,6 @@
 //            over the edge, { touch: [side, over] } arm hanging, fingers toward the stone, { knee: side } forearm over a knee, or null
 //          arms: [x, z, elbow] for hands that rest nowhere
 //          scan: [widest look to the side (rad), seconds per look, resting head pitch]
-//          over: [hips forward (m), extra lean, extra heel lift] when leaning out to look straight down
 // HANGS    feet: per foot, height up the line it grips (m above the soles line, measured on
 //            the upright body), or null for a free leg
 //          grip: per hand, height at which it holds the line, or null for a free hand
@@ -29,34 +28,34 @@ export const LEDGE_POSES = {
     feet: [[0.09, 0, 0.5], [0.09, -0.02, 0.5]], heel: [0.7, 0.7], toes: 0.8, open: 1,
     hips: [0, 0.7, -0.1], pelvis: 0.2, lean: 1.1, twist: -0.08, side: 0.08, tilt: 0.14,
     hands: [{ touch: [0.0, -0.02] }, { knee: 1 }],
-    scan: [0.85, 2.2, -0.2], over: [0.05, 0.12, 0.1], sway: 1,
+    scan: [0.85, 2.2, -0.2], sway: 1,
   },
   // looser and more upright, both wrists hanging off his knees over nothing
   miles: {
     feet: [[0.1, 0.01, 0.4], [0.11, -0.05, 0.5]], heel: [0.7, 0.6], toes: 0.8, open: 0.8,
     hips: [0, 0.69, -0.1], pelvis: 0.15, lean: 0.95, twist: 0.06, tilt: 0.13,
     hands: [{ knee: 0 }, { knee: 1 }],
-    scan: [0.7, 1.8, -0.2], over: [0.05, 0.14, 0.12], sway: 1.5,
+    scan: [0.7, 1.8, -0.2], sway: 1.5,
   },
   // neat and tall on her toes, the other hand down
   gwen: {
     feet: [[0.07, 0, 0.55], [0.07, 0, 0.55]], heel: [0.85, 0.85], toes: 0.7, open: 0.9,
     hips: [0, 0.69, -0.08], pelvis: 0.2, lean: 1.0, side: -0.08, twist: 0.1, tilt: 0.08,
     hands: [{ knee: 0 }, { touch: [0.0, -0.02] }],
-    scan: [0.75, 2.8, -0.2], over: [0.05, 0.12, 0.05], sway: 0.7,
+    scan: [0.75, 2.8, -0.2], sway: 0.7,
   },
   // heavier and wider, elbows on his knees, hat low
   noir: {
     feet: [[0.13, 0.01, 0.4], [0.13, -0.03, 0.4]], heel: [0.45, 0.45], toes: 0.75, open: 0.9,
     hips: [0, 0.68, -0.12], pelvis: 0.18, lean: 1.1, twist: 0.08, tilt: 0,
     hands: [{ knee: 0 }, { knee: 1 }],
-    scan: [0.55, 4.5, -0.1], over: [0.04, 0.1, 0.08], sway: 0.4,
+    scan: [0.55, 4.5, -0.1], sway: 0.4,
   },
   incendio: {
     feet: [[0.12, 0, 0.4], [0.12, 0, 0.4]], heel: [0.6, 0.6], toes: 0.8, open: 0.8,
     hips: [0, 0.6, -0.12], pelvis: 0, lean: 0.75, twist: -0.12, tilt: 0.05,
     hands: [{ knee: 0 }, { knee: 1 }],
-    scan: [0.7, 2.6, -0.15], over: [0.05, 0.14, 0.1], sway: 0.8,
+    scan: [0.7, 2.6, -0.15], sway: 0.8,
   },
 };
 

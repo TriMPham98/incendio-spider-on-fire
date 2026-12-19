@@ -56,7 +56,7 @@ export function createCity(scene) {
       roughnessMap: t.roughnessMap,
       emissiveMap: t.emissiveMap,
       emissive: 0xffffff,
-      emissiveIntensity: (t.emissiveBoost ?? 1.0) * (k==="storefront"?.64:.58),
+      emissiveIntensity: (t.emissiveBoost ?? 1.0) * (k === 'storefront' ? 0.64 : 0.58),
       vertexColors: true,
       roughness: 1,
       metalness: t.glass ? 0.16 : 0.04,
@@ -316,8 +316,8 @@ export function createCity(scene) {
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(_up, delta.normalize()));
     geo(g.translate(...start.lerp(end, 0.5).toArray()), color);
   }
-  const lights=lightPools(scene);
-  const kit = { box, collider, solid, beam, geo, pool:lights.pool };
+  const lights = lightPools(scene);
+  const kit = { box, collider, solid, beam, geo, pool: lights.pool };
   const signs = [];
   const sidewalkSlabs = [];
   const plazaSlabs = [{ x: 0, z: 0, w: 80, d: 80 }];
@@ -404,7 +404,7 @@ export function createCity(scene) {
       }
   }
 
-  dressStreets(scene,kit);
+  dressStreets(scene, kit);
   lights.finish();
   const asph = createAsphaltTexture();
   const lw = land.maxX - land.minX + 160;
@@ -492,34 +492,37 @@ export function createCity(scene) {
   };
 
   // Sloped windshield and rear glass, with the cab silhouette shared across all lanes.
-  const cabin = new THREE.BoxGeometry(1.71,.62,2.98);
+  const cabin = new THREE.BoxGeometry(1.71, 0.62, 2.98);
   const vertices = cabin.attributes.position;
-  for(let i=0;i<vertices.count;i++){
-    if(vertices.getY(i)>0) {
-      vertices.setX(i,vertices.getX(i)*.84);
-      vertices.setZ(i,vertices.getZ(i)*.61-.11);
+  for (let i = 0; i < vertices.count; i++) {
+    if (vertices.getY(i) > 0) {
+      vertices.setX(i, vertices.getX(i) * 0.84);
+      vertices.setZ(i, vertices.getZ(i) * 0.61 - 0.11);
     }
   }
   cabin.computeVertexNormals();
   const body = [
-    boxAt(1.85,.52,4.4,0,.57,0,0xffffff),
-    paint(cabin.translate(0,1.14,-.14).toNonIndexed(),0x344866),
-    boxAt(1.5,.085,1.93,0,1.46,-.25,0xffffff),
-    boxAt(1.86,.14,4.44,0,.34,0,0x242b35),
-    boxAt(1,.24,.05,0,.58,2.21,0x0f141a),
+    boxAt(1.85, 0.52, 4.4, 0, 0.57, 0, 0xffffff),
+    paint(cabin.translate(0, 1.14, -0.14).toNonIndexed(), 0x344866),
+    boxAt(1.5, 0.085, 1.93, 0, 1.46, -0.25, 0xffffff),
+    boxAt(1.86, 0.14, 4.44, 0, 0.34, 0, 0x242b35),
+    boxAt(1, 0.24, 0.05, 0, 0.58, 2.21, 0x0f141a),
   ];
-  const lamps=[];
-  for(const s of [-1,1]){
-    body.push(boxAt(.115,.58,.13,s*.785,1.11,-.26,0x171e28));
-    body.push(boxAt(.22,.12,.27,s*.93,1,.87,0xffffff));
-    for(const z of [-1.36,1.36]){
-      for(const [r,d,col] of [[.345,.24,0x141519],[.176,.26,0xafbbc3]]) {
-        const wheel=new THREE.CylinderGeometry(r,r,d,12).rotateZ(Math.PI/2).translate(s*.865,.345,z);
-        body.push(paint(wheel.toNonIndexed(),col));
+  const lamps = [];
+  for (const s of [-1, 1]) {
+    body.push(boxAt(0.115, 0.58, 0.13, s * 0.785, 1.11, -0.26, 0x171e28));
+    body.push(boxAt(0.22, 0.12, 0.27, s * 0.93, 1, 0.87, 0xffffff));
+    for (const z of [-1.36, 1.36]) {
+      for (const [r, d, col] of [
+        [0.345, 0.24, 0x141519],
+        [0.176, 0.26, 0xafbbc3],
+      ]) {
+        const wheel = new THREE.CylinderGeometry(r, r, d, 12).rotateZ(Math.PI / 2).translate(s * 0.865, 0.345, z);
+        body.push(paint(wheel.toNonIndexed(), col));
       }
     }
-    lamps.push(boxAt(.36,.15,.06,s*.69,.67,2.22,0xffefc8));
-    lamps.push(boxAt(.43,.18,.06,s*.65,.67,-2.22,0xff1024));
+    lamps.push(boxAt(0.36, 0.15, 0.06, s * 0.69, 0.67, 2.22, 0xffefc8));
+    lamps.push(boxAt(0.43, 0.18, 0.06, s * 0.65, 0.67, -2.22, 0xff1024));
   }
   const carGeo = mergeGeometries(body);
   const carMat = new THREE.MeshStandardMaterial({
@@ -567,16 +570,22 @@ export function createCity(scene) {
   trafficCars.forEach((car, i) => {
     carMesh.setColorAt(i, _col.set(car.color));
   });
-  const carLights = new THREE.InstancedMesh(mergeGeometries(lamps),
-    new THREE.MeshBasicMaterial({vertexColors:true,color:new THREE.Color(2.7,2.5,2.4)}),trafficCars.length);
-  const taxiSigns = new THREE.InstancedMesh(new THREE.BoxGeometry(.66,.25,.28).translate(0,1.62,-.18),
-    new THREE.MeshBasicMaterial({color:0xffc15f}),trafficCars.length);
-  carLights.frustumCulled=taxiSigns.frustumCulled=false;
-  carLights.instanceMatrix=carMesh.instanceMatrix;
-  scene.add(carMesh,carLights,taxiSigns);
+  const carLights = new THREE.InstancedMesh(
+    mergeGeometries(lamps),
+    new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.7, 2.5, 2.4) }),
+    trafficCars.length,
+  );
+  const taxiSigns = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.66, 0.25, 0.28).translate(0, 1.62, -0.18),
+    new THREE.MeshBasicMaterial({ color: 0xffc15f }),
+    trafficCars.length,
+  );
+  carLights.frustumCulled = taxiSigns.frustumCulled = false;
+  carLights.instanceMatrix = carMesh.instanceMatrix;
+  scene.add(carMesh, carLights, taxiSigns);
 
   function updateTraffic(dt, tier = 0) {
-    let taxiCount=0;
+    let taxiCount = 0;
     for (let i = 0; i < trafficCars.length; i++) {
       const c = trafficCars[i];
       if (c.moving) {
@@ -584,7 +593,6 @@ export function createCity(scene) {
         c.coord += c.dir * c.speed * dt;
         if (c.dir > 0 && c.coord > c.maxC) c.coord = c.minC;
         else if (c.dir < 0 && c.coord < c.minC) c.coord = c.maxC;
-
       }
       if (c.axis === 'z') {
         _p.set(c.fixed, 0.02, c.coord);
@@ -596,10 +604,10 @@ export function createCity(scene) {
       _s.setScalar(c.hidden ? 0 : 1);
       _m.compose(_p, _q, _s);
       carMesh.setMatrixAt(i, _m);
-      if(c.isTaxi&&!c.hidden)taxiSigns.setMatrixAt(taxiCount++,_m);
+      if (c.isTaxi && !c.hidden) taxiSigns.setMatrixAt(taxiCount++, _m);
     }
-    taxiSigns.count=taxiCount;
-    taxiSigns.instanceMatrix.needsUpdate=carMesh.instanceMatrix.needsUpdate=true;
+    taxiSigns.count = taxiCount;
+    taxiSigns.instanceMatrix.needsUpdate = carMesh.instanceMatrix.needsUpdate = true;
   }
   updateTraffic(0);
 

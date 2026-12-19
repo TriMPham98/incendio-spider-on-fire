@@ -180,6 +180,10 @@ export function createCombat({
       return { id: airPool[idx], mode: idx === airPool.length - 1 ? 'air_dive' : 'air_combo' };
     }
 
+    if (!activeSpec && ctx.counterReady && kit.heavy) {
+      return { id: kit.heavy, mode: 'heavy' };
+    }
+
     // 3. Ground Sprint / Dash Opener (Shift + F while moving fast at combo start)
     if (comboStep === 0 && !activeSpec && shiftHeld && hSpeed >= 7.5 && kit.dash) {
       return { id: kit.dash, mode: 'dash' };
@@ -217,6 +221,7 @@ export function createCombat({
     if (kind === 'melee') {
       const pick = resolveNextMeleeId(ctx, kit, wantHeavy);
       nextId = pick.id;
+      if (pick.mode === 'heavy' && ctx.counterReady) ctx.consumeCounter();
       if (pick.mode === 'pull_chain') {
         pullChainTimer = 0;
         if (ctx.grounded) {

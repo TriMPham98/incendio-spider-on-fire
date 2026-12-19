@@ -719,7 +719,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         const l = _p.length();
         const nadir = Math.max(0, 1 - Math.abs(vel.y) / 22);
         const pumpEff = (0.2 + 0.8 * nadir) * (0.25 + 0.75 * lineLoad);
-        if (l > 1) vel.addScaledVector(_p, (P.PUMP * pumpEff * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
+        if (l > 1) vel.addScaledVector(_p, (P.PUMP * pumpEff * (0.94 + 0.22 * (ctx.tuck ?? 0)) * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
       }
       const steerLoad = 0.4 + 0.6 * lineLoad;
       if (lat !== 0) { // steer along camera right (horizontal), scaled by rope load
