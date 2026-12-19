@@ -363,18 +363,12 @@ export function createCity(scene) {
     WORLD.mapFootprints.push({ x0: x - 18, z0: z - 18, x1: x + 18, z1: z + 18, h: height, kind: 'building' });
     for (const y of [retail, height - 1]) box(x, y, z, 36.15, 0.23, 36.15, 0xff193c, true);
     if (sign) {
-      signPositions.push(new THREE.Vector3(x - east * 18.25, height * (south < 0 ? 0.8 : 0.58), z - south * 18.25));
-      signs.push(
-        makeSign(
-          scene,
-          kit,
-          sign,
-          x - east * 18.25,
-          height * (south < 0 ? 0.8 : 0.58),
-          z - south * 18.25,
-          Math.atan2(-east, -south),
-        ),
-      );
+      const y = height * (south < 0 ? 0.8 : 0.58);
+      const wallX = x - east * 18,
+        wallZ = z - south * 18;
+      signPositions.push(new THREE.Vector3(wallX, y, wallZ));
+      signs.push(makeSign(scene, kit, sign, wallX, y, wallZ, -east, -south));
+      tagSurface(colliders.length - 1, { surface: 'metal' });
     }
     if (east < 0 && south > 0) {
       for (const dz of [-10, 0, 10]) {
@@ -431,7 +425,9 @@ export function createCity(scene) {
       }
   }
 
+  const shopsFrom = colliders.length;
   dressStreets(scene, kit);
+  tagSurface(shopsFrom, { surface: 'metal' });
   lights.finish();
   const steam = streetVents(scene, kit, mulberry32(676));
   const asph = createAsphaltTexture();

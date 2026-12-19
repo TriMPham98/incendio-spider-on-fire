@@ -2,24 +2,32 @@ import { walkers } from './walkers.js';
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
 
-export function makeSign(scene, { box }, text, x, y, z, angle) {
+// A lit cabinet bolted to a facade. (x, y, z) is the middle of the sign on the wall plane and
+// (nx, nz) the wall's outward normal. The cabinet is solid, so heroes land on it and climb it.
+const SIGN = { w: 31, h: 14, depth: 0.6, rim: 0.4, lip: 0.06 };
+export function makeSign(scene, { box, collider }, text, x, y, z, nx, nz) {
+  const { w, h, depth, rim, lip } = SIGN;
+  const screenW = w - 2 * rim,
+    screenH = h - 2 * rim;
   const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 448;
+  canvas.width = 2048;
+  canvas.height = Math.round((2048 * screenH) / screenW);
   const c = canvas.getContext('2d');
+  c.scale(2, 2);
+  const H = canvas.height / 2;
   c.fillStyle = '#081a3a';
-  c.fillRect(0, 0, 1024, 448);
+  c.fillRect(0, 0, 1024, H);
   c.fillStyle = '#e61937';
   for (let i = -2; i < 13; i++) {
     c.beginPath();
     c.moveTo(i * 100, 0);
     c.lineTo(i * 100 + 80, 0);
-    c.lineTo(i * 100 - 120, 448);
-    c.lineTo(i * 100 - 200, 448);
+    c.lineTo(i * 100 - 120, H);
+    c.lineTo(i * 100 - 200, H);
     c.fill();
   }
   c.fillStyle = '#081a3a';
-  c.fillRect(0, 40, 1024, 368);
+  c.fillRect(0, 40, 1024, H - 80);
   c.textAlign = 'center';
   c.fillStyle = '#ff3940';
   c.font = 'bold 44px sans-serif';
@@ -29,12 +37,26 @@ export function makeSign(scene, { box }, text, x, y, z, angle) {
   c.fillText(text, 512, 330, 920);
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(30, 13), new THREE.MeshBasicMaterial({ map }));
-  mesh.position.set(x, y, z);
-  mesh.rotation.y = angle;
+  map.anisotropy = 8;
+
+  // u runs along the wall, v out of it; bottom is measured from the middle of the sign.
+  const panel = (u, bottom, v, pw, ph, pd, color, lit) =>
+    box(x + nz * u + nx * v, y + bottom, z - nx * u + nz * v, nx ? pd : pw, ph, nx ? pw : pd, color, lit);
+  panel(0, -h / 2 + 0.02, (depth - 0.02) / 2, w - 0.04, h - 0.04, depth - 0.02, 0x161b26);
+  // The glowing rim stands just proud of the screen and wraps the cabinet's front edge.
+  const rimD = 0.24,
+    rimV = depth + lip - rimD / 2;
+  for (const s of [-1, 1]) {
+    panel(0, s < 0 ? -h / 2 : h / 2 - rim, rimV, w, rim, rimD, 0xff1733, true);
+    panel((s * (w - rim)) / 2, -h / 2 + rim, rimV, rim, screenH, rimD, 0xff1733, true);
+  }
+  const d = depth + lip;
+  collider(x + (nx * d) / 2, y - h / 2, z + (nz * d) / 2, nx ? d : w, h, nx ? w : d);
+
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(screenW, screenH), new THREE.MeshBasicMaterial({ map }));
+  mesh.position.set(x + nx * depth, y, z + nz * depth);
+  mesh.rotation.y = Math.atan2(nx, nz);
   scene.add(mesh);
-  const side = Math.abs(Math.sin(angle)) > 0.5;
-  for (const dy of [-7, 7]) box(x, y + dy, z, side ? 0.4 : 31, 0.24, side ? 31 : 0.4, 0xff1733, true);
   return {
     update(t) {
       mesh.material.color.setScalar(1.16 + 0.16 * Math.sin(t * 2 + x + z));
