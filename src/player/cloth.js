@@ -8,6 +8,9 @@ import * as THREE from 'three';
 // ===========================================================================
 
 const STEP = 1 / 60;
+const LIE = 0.065; // m the middle of cloth lies above what it rests on: its own folds, and flashing on a roof
+const FACE = 0.05; // m it hangs off the inner face of a parapet
+const CROOK_SAG = 1.2; // m cloth drops per metre it reaches in behind a parapet corner
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 
 const _m1 = new THREE.Vector3(), _m2 = new THREE.Vector3();
@@ -122,13 +125,28 @@ export function createCloth({ chains, meshes, legs, cfg }) {
 
   // Cloth pools on the stone and falls down behind it. Its front edge stops at the lip: a chain is
   // too coarse to fold round the corner and would cut through it.
-  function offLedge(p, top, ledge) {
+  function offLedge({ p, base }, top, ledge) {
     if (ledge.corner && Math.abs(p.x * ledge.dir.z - p.z * ledge.dir.x - ledge.tipSide) > ledge.front - p.dot(ledge.dir) + 0.02) return; // out past a side face
     if (p.y < top + 0.25) p.addScaledVector(ledge.dir, Math.min(0, ledge.front - 0.02 - p.dot(ledge.dir)));
-    const back = p.dot(ledge.dir) - ledge.back + 0.02, under = top - p.y;
-    if (under <= 0 || back <= 0) return;
-    if (under <= back - (ledge.corner ? 0 : 0.22)) p.y = top; // cloth over the back half slides off it
-    else p.addScaledVector(ledge.dir, -back);
+    if (ledge.corner) {
+      // Two parapets meet here, and the lower roof only starts in the crook between them. Cloth lies over both
+      // and sags into the crook, deeper the further it is from either: hung straight down, the flaps beside it
+      // would be cut by the stone.
+      const across = Math.abs(p.x * ledge.dir.z - p.z * ledge.dir.x - ledge.tipSide);
+      const clear = (ledge.back - p.dot(ledge.dir) - across) * Math.SQRT1_2; // from the nearer inner face
+      p.y = Math.max(p.y, top - CROOK_SAG * Math.max(0, clear));
+      return;
+    }
+    const past = ledge.back - p.dot(ledge.dir); // how far behind the inner face
+    if (past < FACE) {
+      const under = top - p.y;
+      if (under <= 0) return;
+      if (under <= FACE - past) { p.y = top; return; }
+      p.addScaledVector(ledge.dir, past - FACE); // nearer to the face than to the top
+    }
+    // it bends over the edge, so the stretch from the joint before may not cut the corner off
+    const on = base.dot(ledge.dir) - ledge.back;
+    if (on > 0) p.y = Math.max(p.y, base.y + ((top - base.y) * (on + Math.max(past, FACE))) / on);
   }
 
   function step(S, floor, share, wall, ledge) {
@@ -179,8 +197,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             const side = _b.dot(_d), lat2 = _b.addScaledVector(_d, -side).lengthSq();
             if (lat2 < r * r) s.p.addScaledVector(_d, Math.max(0, Math.sqrt(r * r - lat2) - side));
           }
-          if (ledge) offLedge(s.p, floor + 0.02 * S, ledge);
-          else if (s.p.y < floor + 0.02 * S) s.p.y = floor + 0.02 * S;
+          if (ledge) offLedge(s, floor + LIE * S, ledge);
+          else if (s.p.y < floor + LIE * S) s.p.y = floor + LIE * S;
           if (wall) {
             const dist = _b.copy(s.p).sub(wall.point).dot(wall.normal);
             if (dist < 0) s.p.addScaledVector(wall.normal, -dist);

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 import { animate, buildHero, MOVE } from '../src/player/hero.js';
 import { createCharacterSkin } from '../src/player/characterRig.js';
+import { createColliderGrid } from '../src/world/colliderGrid.js';
 
 // Exercise GLTFLoader, skeleton retargeting and contact IK with the actual assets.
 // Only image decoding and browser URL resolution are substituted.
@@ -127,6 +128,49 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
       assert.ok(off < 25, `${charId} hand ${swingHand} ${j ? 'forearm' : 'upper arm'} ${off.toFixed(0)} deg round from the same swing`);
     });
   }
+  if (charId === 'noir') coatOnParapets(rig, root, skin, meshes);
   skin.dispose();
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
+}
+
+// Perched on a parapet, or where two meet on any corner of a roof, the coat stays out of the stone.
+function coatOnParapets(rig, root, skin, meshes) {
+  const edge = 0.2, wide = 0.4, high = 0.9, p = new THREE.Vector3();
+  const box = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+  const coat = meshes.flatMap(mesh => {
+    const { skinIndex: J, skinWeight: W, position } = mesh.geometry.attributes, at = [];
+    for (let i = 0; i < position.count; i++) {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (mesh.skeleton.bones[J.getComponent(i, k)].name.startsWith('coat')) w += W.getComponent(i, k);
+      if (w > 0.9) at.push(i);
+    }
+    return at.length ? [{ mesh, at }] : [];
+  });
+  assert.ok(coat.length, 'noir has a coat');
+  for (const [x, z] of [[0, 1], [1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+    // the rims of a roof whose edges are 0.2 m out from the hero toward x and z, butted together like city.js has them
+    const span = (s, from, to) => (s < 0 ? [-to, -from] : [from, to]);
+    const [x0, x1] = x ? span(x, -8, edge) : [-8, 8], [z0, z1] = span(z, edge - wide, edge);
+    const rims = [box(x0, -high, z0, x1, 0, z1)];
+    if (x) {
+      const [a0, a1] = span(x, edge - wide, edge), [b0, b1] = span(z, -8, edge - wide);
+      rims.push(box(a0, -high, b0, a1, 0, b1));
+    }
+    const grid = createColliderGrid(rims), yaw = Math.atan2(x, z);
+    let worst = 0;
+    for (let i = 0; i < 420; i++) {
+      rig.group.rotation.y = yaw;
+      animate(rig, 1 / 60, { charId: 'noir', time: i / 60, yaw, grid, grounded: true, hSpeed: 0, tilt: 0, ...(i < 60 ? {} : { move: MOVE.PERCH, moveU: 0 }) });
+      skin.update(1 / 60);
+      root.updateMatrixWorld(true);
+      if (i < 180 || i % 20) continue;
+      for (const { mesh, at } of coat) for (const v of at) {
+        mesh.localToWorld(mesh.getVertexPosition(v, p));
+        for (const { min, max } of rims) worst = Math.max(worst, Math.min(p.x - min.x, max.x - p.x, p.z - min.z, max.z - p.z, max.y - p.y));
+      }
+    }
+    assert.equal(rig.contact.lip.corner, x !== 0);
+    console.log(`    coat in the parapet toward ${x},${z}: ${(worst * 100).toFixed(1)} cm`);
+    assert.ok(worst < (x ? 0.03 : 0.08), `noir's coat is ${(worst * 100).toFixed(1)} cm into the parapet toward ${x},${z}`);
+  }
 }

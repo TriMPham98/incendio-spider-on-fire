@@ -13,6 +13,9 @@ const shops = [
   ['METRO RECORDS', '#271741', '#ff6592', 0x673362],
   ['PARK FLORIST', '#143a35', '#f9f0d2', 0x207668],
 ];
+// Metres of the lettered face of a shop fascia and of a street blade.
+const FASCIA = { w: 11.65, h: 1.13 };
+const BLADE = { w: 2.7, h: 0.59 };
 const names = ['E 51 St', 'E 49 St', '5 Av', 'Madison Av'];
 
 function lettering(scene) {
@@ -24,25 +27,36 @@ function lettering(scene) {
   const stride = 160;
   rows.forEach(([name, back, ink], i) => {
     const street = i >= shops.length;
+    const face = street ? BLADE : FASCIA;
+    // Draw in the proportions of the finished sign, squeezed into the row, so letters are not stretched.
+    const W = ((stride - 6) * face.w) / face.h;
     ctx.save();
     ctx.translate(0, stride * i);
+    ctx.scale(canvas.width / W, 1);
     ctx.fillStyle = back;
-    ctx.fillRect(0, 0, 1024, stride);
+    ctx.fillRect(0, 0, W, stride);
     ctx.strokeStyle = ink;
     ctx.lineWidth = street ? 6 : 3;
-    ctx.strokeRect(11, 10, 1002, 140);
+    ctx.strokeRect(11, 10, W - 22, 140);
     ctx.fillStyle = ink;
     ctx.font = street ? 'bold 116px sans-serif' : i % 3 === 1 ? 'bold 98px Georgia' : '900 106px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.shadowColor = ink;
     ctx.shadowBlur = street ? 0 : 12;
-    ctx.fillText(name, 512, 86, 910);
+    ctx.fillText(name, W / 2, 86, W - 70);
     ctx.restore();
   });
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
+  // The lettering lies a centimetre or two off its backing: bias it forward so it never flickers from afar.
+  const labelMat = new THREE.MeshBasicMaterial({
+    map,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -4,
+  });
   const pieces = [];
   function place(index, x, y, z, w, h, angle) {
     const g = new THREE.PlaneGeometry(w, h).rotateY(angle).translate(x, y, z);
@@ -51,12 +65,12 @@ function lettering(scene) {
     pieces.push(g);
   }
   function finish() {
-    scene.add(new THREE.Mesh(mergeGeometries(pieces), new THREE.MeshBasicMaterial({ map })));
+    scene.add(new THREE.Mesh(mergeGeometries(pieces), labelMat));
   }
   return { place, finish };
 }
 
-export function dressStreets(scene, { box, geo, pool }) {
+export function dressStreets(scene, { box, geo, pool, collider }) {
   const labels = lettering(scene);
   const iron = 0x212637;
   for (const [i, street] of WORLD.streets.entries())
@@ -69,8 +83,8 @@ export function dressStreets(scene, { box, geo, pool }) {
           box(x, 5.85, z, 2.7, 0.6, 0.14, 0x075539);
           box(x, 6.49, z, 0.14, 0.6, 2.7, 0x075539);
           for (const s of [-1, 1]) {
-            labels.place(shops.length + j, x, 6.15, z + s * 0.08, 2.7, 0.59, s === 1 ? 0 : Math.PI);
-            labels.place(shops.length + 2 + i, x + s * 0.08, 6.79, z, 2.7, 0.59, (s * Math.PI) / 2);
+            labels.place(shops.length + j, x, 6.15, z + s * 0.08, BLADE.w, BLADE.h, s === 1 ? 0 : Math.PI);
+            labels.place(shops.length + 2 + i, x + s * 0.08, 6.79, z, BLADE.w, BLADE.h, (s * Math.PI) / 2);
           }
         }
     }
@@ -83,7 +97,7 @@ export function dressStreets(scene, { box, geo, pool }) {
       box(x + nz * u + nx * v, y, z - nx * u + nz * v, nx ? d : w, h, nx ? w : d, col, lit);
     }
     panel(0, 3.96, 0.17, 12, 1.24, 0.38, iron);
-    labels.place(index, x + nx * 0.38, 4.57, z + nz * 0.38, 11.65, 1.13, angle);
+    labels.place(index, x + nx * 0.38, 4.57, z + nz * 0.38, FASCIA.w, FASCIA.h, angle);
     panel(0, 3.64, 0.84, 12, 0.23, 1.7, awning);
     panel(0, 3.37, 1.64, 12, 0.45, 0.13, awning);
     for (let k = -5.75; k < 6; k += 1) {
@@ -108,14 +122,20 @@ export function dressStreets(scene, { box, geo, pool }) {
         const index = (i * 3 + k + 1 + (nx ? 3 : 0)) % shops.length;
         storefront(x + 18 * nx + 12 * k * nz, z + 18 * nz - 12 * k * nx, nx, nz, index);
       }
+      // The run of awnings and the fascia above it are solid, so nobody climbs through the lettering.
+      for (const [y, h, d] of [
+        [3.6, 0.295, 1.71],
+        [3.895, 1.305, 0.38],
+      ])
+        collider(x + nx * (18 + d / 2), y, z + nz * (18 + d / 2), nx ? d : 36, h, nx ? 36 : d);
     }
     // Flashing and drainage seams on the launch decks leave the takeoff edge clear.
     for (const s of [-1, 1]) {
-      box(x + 17.8 * s, height, z, 0.43, 0.045, 36, 0x84909e);
-      box(x, height, z + 17.8 * s, 35, 0.045, 0.43, 0x84909e);
+      box(x + 17.8 * s, height, z, 0.43, 0.02, 36, 0x84909e);
+      box(x, height, z + 17.8 * s, 35, 0.02, 0.43, 0x84909e);
       for (let k = -15; k <= 15; k += 5) {
-        box(x + 17.8 * s, height + 0.046, z + k, 0.12, 0.014, 1.3, 0xff3649, true);
-        box(x + k, height + 0.046, z + 17.8 * s, 1.3, 0.014, 0.12, 0xff3649, true);
+        box(x + 17.8 * s, height + 0.021, z + k, 0.12, 0.008, 1.3, 0xff3649, true);
+        box(x + k, height + 0.021, z + 17.8 * s, 1.3, 0.008, 0.12, 0xff3649, true);
       }
     }
     for (let k = -16; k <= 16; k += 4) {

@@ -410,12 +410,50 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio', 'someone new
     step(24, coast(8)); // still close to the top
     check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, 2.3);
     check(`${charId} hand ${hand} coast: knees apart (rad)`, knees(), 0.35, 1.2);
-    step(60, { swinging: false, vy: -20 });
-    check(`${charId} hand ${hand} coast: gone in the fall`, rig._soar, 0, 0.02);
+    // then the follow-through: still chest down, no running legs, nothing snapping on the way
+    let pop = 0, scissor = 0, kick = 0, upright = 9, last = null;
+    for (let i = 24; i < 110; i++) {
+      step(1, { ...coast(8)(i), time: i * dt });
+      const now = [rig.armL.pivot, rig.armR.pivot, rig.legL.pivot, rig.legR.pivot].flatMap((p) => [p.rotation.x, p.rotation.z]);
+      if (last) pop = Math.max(pop, ...now.map((x, j) => Math.abs(x - last[j])));
+      last = now;
+      const legs = [rig.legL, rig.legR].map((l) => l.pivot.rotation.x);
+      scissor = Math.max(scissor, Math.abs(legs[0] - legs[1]));
+      kick = Math.max(kick, rig.legL.shin.rotation.x + legs[0], rig.legR.shin.rotation.x + legs[1]);
+      upright = Math.min(upright, rig.group.rotation.x + rig.torso.rotation.x);
+    }
+    check(`${charId} hand ${hand} fall: chest stays down (rad)`, upright, 0.75, 1.8);
+    check(`${charId} hand ${hand} fall: no running legs (rad between thighs)`, scissor, 0, 0.6);
+    check(`${charId} hand ${hand} fall: no heel kicked up (rad behind the body)`, kick, 0, 1.35);
+    check(`${charId} hand ${hand} fall: no popping (rad per frame)`, pop, 0, 0.16);
+    check(`${charId} hand ${hand} fall: knees still apart (rad)`, knees(), 0.2, 1.2);
     step(60, onWeb);
     const { swingTricks } = getJumpProfile(charId);
     step(40, (i) => ({ swinging: false, vy: 14 - GRAVITY * i * dt, jump: { id: swingTricks[0], u: Math.min(1, i / 39), seq: 1 } }));
     check(`${charId} hand ${hand} release flip opens into the soar`, rig._soar, 0.9, 1);
+  }
+}
+// However he leaves a web, the drop is the same one; only touching something ends it.
+{
+  const line = { swinging: true, anchor: new THREE.Vector3(0, 30, 12), tension: 0.4, swingAge: 1, swingHand: 0 };
+  const ways = {
+    'a line dropped before it caught': [[4, { ...line, swingLatched: false, vy: 2 }]],
+    'a zip let go': [[20, { ...line, zipping: true, swingLatched: true, swingLatchAge: 0.3, vy: 5 }]],
+    'a double jump after a swing': [[30, { ...line, swingLatched: true, swingLatchAge: 1, vy: 8 }], [30, { vy: 4, jump: { id: 'peter_web_zip', u: 0.5, seq: 1 } }]],
+    'a launch off a ledge after a zip': [[20, { ...line, zipping: true, swingLatched: true, swingLatchAge: 0.3, vy: 5 }], [15, { vy: 3, move: 3, moveU: 0.5 }], [30, { vy: 9, jump: { id: 'peter_twist_flip', u: 0.5, seq: 2 } }]],
+    'a landing': [[30, { ...line, swingLatched: true, swingLatchAge: 1, vy: 8 }], [20, { vy: 0, grounded: true }]],
+  };
+  for (const [name, steps] of Object.entries(ways)) {
+    const rig = buildHero(), root = new THREE.Group();
+    root.add(rig.group);
+    let t = 0;
+    for (const [n, state] of [...steps, [45, { vy: -12 }]]) {
+      for (let i = 0; i < n; i++) {
+        animate(rig, 1 / 60, { swinging: false, zipping: false, flip: 0, tilt: 0, hSpeed: 18, vx: 0, vz: 18, grounded: false, climbing: false, sprint: false, time: t += 1 / 60, steer: 0, charId: 'peter', ...state });
+      }
+    }
+    const on = name === 'a landing' ? 0 : 1;
+    check(`follow-through after ${name}`, rig._soar, on - 0.05, on + 0.05);
   }
 }
 for (const [time, flips] of [[1.45, 0], [2, 1]]) {

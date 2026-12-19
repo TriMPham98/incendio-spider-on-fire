@@ -211,6 +211,7 @@ function build(seed, { wall = 215, hgt = 150, rough = 225, wallFn, bayFn, nStren
     }
   }
   return {
+    bays,
     map: tex(L.c.canvas, true),
     normalMap: tex(toNormal(L.h, nStrength), false),
     roughnessMap: tex(L.r.canvas, false),

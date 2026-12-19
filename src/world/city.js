@@ -1,3 +1,5 @@
+import { addInteriors } from './city/interiors.js';
+import { drive } from './city/traffic.js';
 import { streetVents } from './city/vents.js';
 import { dressStreets } from './city/streets.js';
 import { lightPools } from './city/finishes.js';
@@ -63,6 +65,7 @@ export function createCity(scene) {
       metalness: t.glass ? 0.16 : 0.04,
       envMapIntensity: t.glass ? 1.55 : 0.4,
     });
+    if (t.bays) addInteriors(mats[k], t.bays);
   }
 
   const trimMat = new THREE.MeshStandardMaterial({
@@ -178,6 +181,7 @@ export function createCity(scene) {
     return h;
   }
 
+  const fans = [];
   function addRoof(x0, z0, w, d, y, color = 0x34363a, opts = {}) {
     const capT = 0.35;
     const over = 0.2;
@@ -233,6 +237,11 @@ export function createCity(scene) {
       }
       addGeo(trimGeos, new THREE.CylinderGeometry(1.45, 1.45, 2.9, 10).translate(cx, yy + 4.05, cz), 0x6f5136);
       addGeo(trimGeos, new THREE.ConeGeometry(1.65, 1.15, 10).translate(cx, yy + 6.05, cz), 0x3b3835);
+      for (const dy of [2.78, 3.65, 4.55, 5.32]) {
+        addGeo(metalGeos, new THREE.CylinderGeometry(1.48, 1.48, .08, 10, 1, true).translate(cx, yy + dy, cz), 0x333641);
+      }
+      for (const side of [-1, 1])
+        beam([cx - .95, yy, cz + side * .95], [cx + .95, yy + 2.6, cz + side * .95], .065, 0x403932);
       collideBox(cx - 1.1, yy, cz - 1.1, 2.2, 2.6, 2.2); // stilts
       collideBox(cx - 1.45, yy + 2.6, cz - 1.45, 2.9, 4.0, 2.9); // tank + cone
       tagSurface(colliders.length - 2, { surface: 'metal' });
@@ -241,8 +250,20 @@ export function createCity(scene) {
       for (let i = 0; i < opts.ac; i++) {
         const ux = x0 + 2.2 + rng() * Math.max(0.5, w - 5.5);
         const uz = z0 + 2.2 + rng() * Math.max(0.5, d - 5.5);
-        addBox(metalGeos, ux, y + capT, uz, 2.0, 1.2, 1.8, 0x82878e);
-        addBox(metalGeos, ux + 0.2, y + capT + 1.2, uz + 0.2, 1.6, 0.12, 1.4, 0x454950);
+        const base = y + capT;
+        const fx = ux + 1, fz = uz + .9;
+        addBox(trimGeos, ux, base, uz, 2, 1.15, 1.8, 0x82878e);
+        for (const side of [-1, 1]) {
+          for (let j = 0; j < 6; j++)
+            box(fx, base + .25 + j * .12, fz + side * .9, 1.72, .065, .05, 0x27313f);
+        }
+        geo(new THREE.CylinderGeometry(.73, .73, .06, 20).translate(fx, base + 1.18, fz), 0x131c28);
+        geo(new THREE.TorusGeometry(.7, .035, 5, 24).rotateX(Math.PI / 2).translate(fx, base + 1.27, fz), 0x9ba5af);
+        geo(new THREE.CylinderGeometry(.14, .14, .1, 10).translate(fx, base + 1.26, fz), 0x68737d);
+        for (const angle of [0, Math.PI / 2])
+          geo(new THREE.BoxGeometry(1.4, .025, .035).rotateY(angle).translate(fx, base + 1.30, fz), 0x58616c);
+        fans.push(new THREE.Vector3(fx, base + 1.24, fz));
+
         collideBox(ux, y + capT, uz, 2.0, 1.32, 1.8);
         tagSurface(colliders.length - 1, { surface: 'metal' });
       }
@@ -363,18 +384,12 @@ export function createCity(scene) {
     WORLD.mapFootprints.push({ x0: x - 18, z0: z - 18, x1: x + 18, z1: z + 18, h: height, kind: 'building' });
     for (const y of [retail, height - 1]) box(x, y, z, 36.15, 0.23, 36.15, 0xff193c, true);
     if (sign) {
-      signPositions.push(new THREE.Vector3(x - east * 18.25, height * (south < 0 ? 0.8 : 0.58), z - south * 18.25));
-      signs.push(
-        makeSign(
-          scene,
-          kit,
-          sign,
-          x - east * 18.25,
-          height * (south < 0 ? 0.8 : 0.58),
-          z - south * 18.25,
-          Math.atan2(-east, -south),
-        ),
-      );
+      const y = height * (south < 0 ? 0.8 : 0.58);
+      const wallX = x - east * 18,
+        wallZ = z - south * 18;
+      signPositions.push(new THREE.Vector3(wallX, y, wallZ));
+      signs.push(makeSign(scene, kit, sign, wallX, y, wallZ, -east, -south));
+      tagSurface(colliders.length - 1, { surface: 'metal' });
     }
     if (east < 0 && south > 0) {
       for (const dz of [-10, 0, 10]) {
@@ -431,7 +446,21 @@ export function createCity(scene) {
       }
   }
 
+  // One draw for all rotors. The casing and grille stay in the static batches.
+  const blades = Array.from({ length: 5 }, (_, i) =>
+    new THREE.BoxGeometry(.49, .025, .15).rotateX(.21).translate(.37, 0, 0).rotateY(i * Math.PI * .4));
+  const rotors = new THREE.InstancedMesh(mergeGeometries(blades), new THREE.MeshStandardMaterial({ color: 0x929da8 }), fans.length);
+  rotors.frustumCulled = false;
+  scene.add(rotors);
+  function spinFans(t) {
+    fans.forEach((center, i) => rotors.setMatrixAt(i, _m.makeRotationY(i + t * (3 + i % 5)).setPosition(center)));
+    rotors.instanceMatrix.needsUpdate = true;
+  }
+  spinFans(0);
+
+  const shopsFrom = colliders.length;
   dressStreets(scene, kit);
+  tagSurface(shopsFrom, { surface: 'metal' });
   lights.finish();
   const steam = streetVents(scene, kit, mulberry32(676));
   const asph = createAsphaltTexture();
@@ -530,6 +559,8 @@ export function createCity(scene) {
     }
     for (const cross of WORLD.streets)
       for (const s of [-1, 1]) {
+        addMarking(c + s * 3, cross + s * 14.45, 5.8, 0.38, 0xf0f0ef);
+        addMarking(cross + s * 14.45, c - s * 3, 0.38, 5.8, 0xf0f0ef);
         for (let k = -9; k <= 9; k += 1.5) {
           addMarking(c + k, cross + s * 12, 0.75, 3, 0xf0f0ef);
           addMarking(cross + s * 12, c + k, 3, 0.75, 0xf0f0ef);
@@ -562,7 +593,7 @@ export function createCity(scene) {
     boxAt(1, 0.24, 0.05, 0, 0.58, 2.21, 0x0f141a),
   ];
   const trim = [paint(cabin.translate(0, 1.14, -0.14).toNonIndexed(), 0x243143)];
-  const lamps = [];
+  const lamps = [], brakes = [];
   for (const s of [-1, 1]) {
     trim.push(boxAt(0.115, 0.58, 0.13, s * 0.785, 1.11, -0.26, 0x171e28));
     body.push(boxAt(0.22, 0.12, 0.27, s * 0.93, 1, 0.87, 0xffffff));
@@ -578,7 +609,7 @@ export function createCity(scene) {
     trim.push(boxAt(0.04, 0.39, 0.025, s * 0.93, 0.56, -0.25, 0x1a1c20));
     for (const z of [-0.92, 0.03]) trim.push(boxAt(0.04, 0.05, 0.21, s * 0.94, 0.72, z, 0x989ba0));
     lamps.push(boxAt(0.36, 0.15, 0.06, s * 0.69, 0.67, 2.22, 0xffefc8));
-    lamps.push(boxAt(0.43, 0.18, 0.06, s * 0.65, 0.67, -2.22, 0xff1024));
+    brakes.push(boxAt(0.43, 0.18, 0.06, s * 0.65, 0.67, -2.22, 0xff1024));
   }
   const carGeo = mergeGeometries(body);
   const carMat = new THREE.MeshStandardMaterial({
@@ -592,6 +623,7 @@ export function createCity(scene) {
   const CAB_PALETTE = [0xf7b801, 0xf7b801, 0xf7b801, 0xf2ad00, 0xf7b801, 0x181b20, 0x20252d, 0xdedfe3, 0x26384d];
   const trafficCars = [];
   const addLaneCars = (axis, fixed, minC, maxC, dir, count, speedBase) => {
+    const first = trafficCars.length;
     const span = maxC - minC;
     for (let i = 0; i < count; i++) {
       const color = pick(rng, CAB_PALETTE);
@@ -603,6 +635,8 @@ export function createCity(scene) {
         maxC,
         dir,
         speed: speedBase,
+        cruise: speedBase + (i % 3) * 0.42,
+        leader: first + (i + dir + count) % count,
         color,
         isTaxi: color === 0xf7b801 || color === 0xf2ad00,
         moving: true,
@@ -635,6 +669,15 @@ export function createCity(scene) {
     new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.7, 2.5, 2.4) }),
     trafficCars.length,
   );
+  trafficCars.forEach((c, i) => carLights.setColorAt(i, _col.setScalar(c.moving ? 1 : 0.055)));
+  const brakeLights = new THREE.InstancedMesh(
+    mergeGeometries(brakes), new THREE.MeshBasicMaterial({ vertexColors: true }), trafficCars.length,
+  );
+  brakeLights.setColorAt(0, _col.setScalar(1));
+  brakeLights.instanceColor.setUsage(THREE.DynamicDrawUsage);
+  brakeLights.instanceMatrix = carMesh.instanceMatrix;
+  brakeLights.frustumCulled = false;
+  scene.add(brakeLights);
   const taxiSigns = new THREE.InstancedMesh(
     new THREE.BoxGeometry(0.66, 0.25, 0.28).translate(0, 1.62, -0.18),
     new THREE.MeshBasicMaterial({ color: 0xffc15f }),
@@ -642,17 +685,16 @@ export function createCity(scene) {
   );
   carLights.frustumCulled = taxiSigns.frustumCulled = false;
   carLights.instanceMatrix = carMesh.instanceMatrix;
-  scene.add(carMesh, carTrim, carLights, taxiSigns, vehicleSpill(trafficCars, carMesh.instanceMatrix));
+  scene.add(carMesh, carTrim, carLights, taxiSigns, vehicleSpill(trafficCars, carMesh.instanceMatrix, brakeLights.instanceColor));
 
+  let time = 0;
   function updateTraffic(dt, tier = 0) {
+    if (dt > 0) drive(trafficCars, dt, time);
     let taxiCount = 0;
     for (let i = 0; i < trafficCars.length; i++) {
       const c = trafficCars[i];
       if (c.moving) {
         c.hidden = tier >= 2 && i % (tier === 3 ? 4 : 2) !== 0;
-        c.coord += c.dir * c.speed * dt;
-        if (c.dir > 0 && c.coord > c.maxC) c.coord = c.minC;
-        else if (c.dir < 0 && c.coord < c.minC) c.coord = c.maxC;
       }
       if (c.axis === 'z') {
         _p.set(c.fixed, 0.02, c.coord);
@@ -664,8 +706,10 @@ export function createCity(scene) {
       _s.setScalar(c.hidden ? 0 : 1);
       _m.compose(_p, _q, _s);
       carMesh.setMatrixAt(i, _m);
+      brakeLights.setColorAt(i, _col.setScalar(c.braking ? 5 : c.moving ? 0.95 : 0.08));
       if (c.isTaxi && !c.hidden) taxiSigns.setMatrixAt(taxiCount++, _m);
     }
+    brakeLights.instanceColor.needsUpdate = true;
     taxiSigns.count = taxiCount;
     taxiSigns.instanceMatrix.needsUpdate = carMesh.instanceMatrix.needsUpdate = true;
   }
@@ -701,7 +745,6 @@ export function createCity(scene) {
   });
   commitBucket(markingsGeos, markingsMat, false, true);
 
-  let time = 0;
   return {
     colliders,
     trafficCars,
@@ -709,6 +752,7 @@ export function createCity(scene) {
     update(dt, player, tier = 0) {
       time += dt;
       steam(time, tier);
+      if (tier < 2) spinFans(time);
       reflection.visible = tier === 0;
       reflection.material.uniforms.rainTime.value = time;
       updateTraffic(dt, tier);

@@ -32,10 +32,27 @@ export function walkers(scene) {
     heads.setColorAt(i, new THREE.Color([0xb87652, 0x96532e, 0xe6ac82, 0x79412b, 0xd39360][i % 5]));
     umbrellas.setColorAt(i, new THREE.Color(canopyColors[i % canopyColors.length]));
   }
+  // Keep contact shadows on the paving even as the walkers bob mid-stride.
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(0,0,0,.68)');
+  gradient.addColorStop(.48, 'rgba(0,0,0,.32)');
+  gradient.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  const shadows = new THREE.InstancedMesh(
+    new THREE.PlaneGeometry(1, 1.45).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }),
+    limit,
+  );
+  shadows.frustumCulled = false;
+  scene.add(shadows);
   const part = new THREE.Object3D();
   return function update(t, tier) {
     const count = [48, 36, 24, 12][tier];
-    coats.count = heads.count = umbrellas.count = count;
+    shadows.count = coats.count = heads.count = umbrellas.count = count;
     arms.count = legs.count = 2 * count;
     for (let i = 0; i < count; i++) {
       // Opposing walking lanes on each side of the plaza. Ease into each turn.
@@ -57,6 +74,7 @@ export function walkers(scene) {
         part.updateMatrix();
         mesh.setMatrixAt(index, part.matrix);
       }
+      place(shadows, i, 0, .19 - y, 0);
       place(coats, i, 0, 1.04, 0);
       place(heads, i, 0, 1.57, 0.025);
       place(umbrellas, i, 0.15, 1.84, 0.1);
@@ -66,6 +84,6 @@ export function walkers(scene) {
         place(arms, j, s * 0.195, 1.31, 0, s === 1 ? -1.03 : stride * 0.37);
       }
     }
-    for (const mesh of [coats, heads, legs, arms, umbrellas]) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of [coats, heads, legs, arms, umbrellas, shadows]) mesh.instanceMatrix.needsUpdate = true;
   };
 }
