@@ -51,9 +51,26 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   const sides = [-1, 1];
   WORLD.mapFootprints.push({ x0: -15, x1: 15, z0: -29, z1: 16, h: 64, kind: 'landmark' });
 
+  // Stack boxes inside a cone so a body meets the stone, not the air around it.
   function pinnacle(x, y, z, radius, h) {
+    for (let i = 0; i < 3; i++) {
+      const w = 1.4 * radius * (1 - (i + 0.5) / 3);
+      collider(x, y + (i * h) / 3, z, w, h / 3, w);
+    }
+    spike(x, y, z, radius, h);
+  }
+  function spike(x, y, z, radius, h) {
     geo(new THREE.ConeGeometry(radius, h, 8).translate(x, y + h / 2, z), ivory);
     geo(new THREE.SphereGeometry(Math.min(0.19, radius * 0.4), 6, 4).translate(x, y + h, z), gold, true);
+  }
+
+  // A round beam leaning in x, with a staircase of colliders along it.
+  function raker(a, b, r, color, steps) {
+    beam(a, b, r, color);
+    const dx = (b[0] - a[0]) / steps, dy = (b[1] - a[1]) / steps;
+    const w = 2 * r * Math.hypot(1, dx / dy);
+    for (let i = 0; i < steps; i++)
+      collider(a[0] + dx * (i + 0.5), a[1] + dy * i, a[2], Math.max(w, Math.abs(dx)), dy, 2 * r);
   }
 
   // Orient a lancet along the facade tangent. Layering narrow panes leaves stone mullions.
@@ -100,30 +117,33 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     for (const y of [2, 10, 21, 23, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
     for (const dx of [-3.5, 3.5])
       for (const z of [8, 16]) {
-        box(x + dx, 1.38, z, 1, 38, 1, ivory);
+        solid(x + dx, 1.38, z, 1, 38, 1, ivory);
         pinnacle(x + dx, 39, z, 0.84, 5);
       }
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
+      // The tower is narrower in x than in z. Sills on the nave side start above the roof.
+      const sill = i === 2 ? 27.4 : i === (s > 0 ? 3 : 1) ? 29 : 24;
       for (const offset of [-1.25, 1.25]) {
-        const px = x + Math.sin(a) * 4.06 + Math.cos(a) * offset;
+        const px = x + Math.sin(a) * 3.86 + Math.cos(a) * offset;
         const pz = 12 + Math.cos(a) * 4.06 - Math.sin(a) * offset;
-        lancet(px, 24, pz, 1.8, 11, a, gold);
+        lancet(px, sill, pz, 1.8, 35 - sill, a, gold);
         lancet(px, 11, pz, 1.8, 9, a, 0x498aed);
       }
     }
     lancet(x, 3, 16.08, 3.8, 6, 0, gold);
-    pinnacle(x, 38, 12, 4.25, 25);
+    spike(x, 38, 12, 4.25, 25);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
       beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, trim);
     }
-    for (let i = 0; i < 5; i++) {
-      const w = 7.5 - i * 1.5;
-      collider(x, 38 + i * 5, 12, w, 5, w);
+    // Follow the spire in short steps, no wider than the tower so a climber can pass the eaves.
+    for (let i = 0; i < 20; i++) {
+      const w = 2 * Math.min(3.8, (25 - i * 1.25) * 0.17);
+      collider(x, 38 + i * 1.25, 12, w, 1.25, w);
     }
-    for (const y of [12, 26, 39, 48]) {
-      const r = y < 38 ? 3.6 : (63 - y) * 0.17;
+    for (const y of [39, 48]) {
+      const r = (63 - y) * 0.17;
       geo(new THREE.CylinderGeometry(r, r + 0.2, 0.32, 8).translate(x, y, 12), ivory);
     }
     // Side galleries, flying buttresses and stained glass on both sides of the masonry.
@@ -144,8 +164,8 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       const bz = z - 3;
       masonry(18 * s, 0.18, bz, 1.3, 10, 1.4, pearl);
       pinnacle(18 * s, 10, bz, 0.96, 4);
-      beam([18 * s, 9, bz], [14.5 * s, 18, bz], 0.54, ivory);
-      box(15 * s, 1.38, bz, 1.1, 23, 1.1, ivory);
+      raker([18 * s, 9, bz], [14.5 * s, 18, bz], 0.54, ivory, 8);
+      solid(15 * s, 1.38, bz, 1.1, 23, 1.1, ivory);
       pinnacle(15 * s, 24, bz, 0.8, 4);
       masonry(9 * s, 1.38, bz, 1, 14, 1, ivory);
       for (const y of [1.4, 14.5]) box(9 * s, y, bz, 1.5, 0.65, 1.5, trim);
@@ -156,27 +176,29 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       );
       geo(new THREE.TubeGeometry(rib, 12, 0.29, 6), ivory);
     }
-    // Solid roof steps under a pitched copper roof.
+    // Pitched copper roof. Its collider steps track the top face and are low enough to walk up.
     beam([0, 32, -7], [15 * s, 23, -7], 0.55, slate, 44);
-    for (let i = 0; i < 5; i++) collider(s * (1.5 + i * 3), 23.4, -7, 3, 7.7 - i * 1.8, 44);
+    const ROOF_STEPS = 26, tread = 15.28 / ROOF_STEPS;
+    for (let i = 0; i < ROOF_STEPS; i++)
+      collider(s * tread * (i + 0.5), 23, -7, tread, 9.64 - 0.6 * tread * (i + 1), 44);
     for (const z of [-29.1, 15]) beam([0, 32, z], [15 * s, 23, z], 0.42, ivory);
     for (let i = 0; i < 7; i++) {
       const x = (i + 1) * 0.89;
       box(s * x, 24, 15.02, 0.17, 7.5 - x * 0.6, 0.29, ivory);
     }
     for (const dx of [5.6, 7.2]) {
-      box(s * dx, 1.38, 14.93, 0.55, 21.6, 0.92, ivory);
+      solid(s * dx, 1.38, 14.93, 0.55, 21.6, 0.92, ivory);
       pinnacle(s * dx, 23, 14.93, 0.55, 4);
     }
     for (let i = 0; i < 4; i++) {
-      box(s * (3.68 + i * 0.34), 1.38, 14.64 + i * 0.1, 0.3, 8.6, 0.38, trim);
-      beam([s * (3.68 + i * 0.34), 10, 14.64 + i * 0.1], [0, 13 + i * 0.28, 14.64 + i * 0.1], 0.17, ivory);
+      solid(s * (3.68 + i * 0.34), 1.38, 14.64 + i * 0.1, 0.3, 8.6, 0.38, trim);
+      raker([s * (3.68 + i * 0.34), 10, 14.64 + i * 0.1], [0, 13 + i * 0.28, 14.64 + i * 0.1], 0.17, ivory, 6);
     }
     // Pew banks keep a wide central aisle clear.
     for (let i = 0; i < 10; i++) {
       const z = 9 - i * 2.9;
       solid(s * 5, 1.38, z, 5.4, 0.55, 0.75, wood);
-      box(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
+      solid(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
     }
   }
   masonry(0, 23, -7, 30, 0.4, 44, trim);
@@ -206,7 +228,9 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   box(0, 1.39, -4, 3.8, 0.02, 36, 0x85102b);
   masonry(0, 1.38, -23, 6, 1.3, 2, ivory);
   box(0, 3, -27, 0.42, 9, 0.38, gold, true);
+  collider(0, 3, -27, 0.42, 9, 0.38);
   box(0, 9, -27, 4, 0.48, 0.38, gold, true);
+  collider(0, 9, -27, 4, 0.48, 0.38);
   for (const x of [-2.6, -2, 2, 2.6]) {
     box(x, 2.68, -23, 0.14, 0.8, 0.14, ivory);
     geo(new THREE.SphereGeometry(0.13, 8, 5).scale(1, 2, 1).translate(x, 3.58, -23), gold, true);
@@ -218,7 +242,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       const z=9-i*2.9;
       box(s*5,2.54,z+.32,5.52,.09,.23,0xb67936);
       for(const x of [2.36,7.64]){
-        box(s*x,1.38,z,.19,1.31,1,0x4a241c);
+        solid(s*x,1.38,z,.19,1.31,1,0x4a241c);
         geo(new THREE.SphereGeometry(.15,8,6).translate(s*x,2.74,z+.32),0xb67936);
       }
     }
@@ -233,7 +257,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     // Deep reveals around the main door and fluted shafts on each tower.
     for(const dx of [-2.78,0,2.78]){
       const x=s*11.6+dx;
-      box(x,2,16.2,.28,35,.38,ivory);
+      solid(x,2,16.2,.28,35,.38,ivory);
       for(const y of [2,9.8,21,23,35.7,37.4])box(x,y,16.36,.61,.36,.56,trim);
     }
     for(const y of [2.6,10.5,22.5,36.5]){
@@ -257,7 +281,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     for(let i=0;i<5;i++){
       const x=s*(5+i*1.28);
       const h=11-Math.abs(i-1)*1.6;
-      box(x,1.4,-27.32,.95,h,.5,0x50352c);
+      solid(x,1.4,-27.32,.95,h,.5,0x50352c);
       box(x,1.4,-27,.11,h,.1,0xd9a25e);
       pinnacle(x,1.4+h,-27.32,.65,2);
     }

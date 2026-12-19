@@ -13,6 +13,7 @@
     "check:climb": "node scripts/check-climb.mjs",
     "check:ledge": "node scripts/check-ledge.mjs",
     "check:wallrun": "node scripts/check-wallrun.mjs",
+    "check:cathedral": "node scripts/check-cathedral.mjs",
     "server": "node server/index.js",
     "play:lan": "vite build && node server/index.js"
   },
