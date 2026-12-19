@@ -41,18 +41,6 @@ function paintedPose(bone, meshes) {
   return null;
 }
 
-// Miles's file was saved with both heel bones twisted round, which left a spur behind each ankle.
-function straightenHeels(scene) {
-  const meshes = [];
-  scene.traverse((o) => { if (o.isSkinnedMesh) meshes.push(o); });
-  for (const name of ['heel.02.L', 'heel.02.R']) {
-    const bone = findBone(meshes.flatMap((m) => m.skeleton.bones), name);
-    const q = bone && paintedPose(bone, meshes);
-    if (q) bone.quaternion.copy(q);
-  }
-  scene.updateMatrixWorld(true);
-}
-
 const WEB_SHOULDER = 1.85; // rad of twist the shoulder keeps while that arm hangs from the web
 
 const limbs = (n) => [
@@ -81,39 +69,42 @@ const digits = (clavicle, finger, thumb) => ({
 });
 
 const RIGS = {
-  // Rigify metarig (Sketchfab adds a numeric suffix)
+  // Miles Morales (Across the Spider-Verse): Auto-Rig Pro cm-scale skeleton (bones run along +y;
+  // Sketchfab adds a numeric suffix). Twist bones ride as direct children of their limb bones.
   miles: (() => {
     const n = {
-      upperArmL: 'upper_arm.L', forearmL: 'forearm.L', upperArmR: 'upper_arm.R', forearmR: 'forearm.R',
-      thighL: 'thigh.L', shinL: 'shin.L', thighR: 'thigh.R', shinR: 'shin.R',
-      handL: 'hand.L', handR: 'hand.R', footL: 'foot.L', footR: 'foot.R',
+      upperArmL: 'arm_stretch.l', forearmL: 'forearm_stretch.l',
+      upperArmR: 'arm_stretch.r', forearmR: 'forearm_stretch.r',
+      thighL: 'thigh_stretch.l', shinL: 'leg_stretch.l',
+      thighR: 'thigh_stretch.r', shinR: 'leg_stretch.r',
+      handL: 'hand.l', handR: 'hand.r', footL: 'foot.l', footR: 'foot.r',
     };
     return {
       url: `${BASE}models/miles.glb`,
-      prepare: straightenHeels,
       height: 1.9, // metres, head top to soles
       armSplay: 0.22, // outward lean of the rest-pose upper arms (tan of the angle)
-      hips: 'spine', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
+      eyeY: 0.025, // lenses sit slightly higher above head.x than on the other rigs
+      hips: 'root.x', head: 'head.x', armL: n.upperArmL, armR: n.upperArmR,
       limbs: limbs(n), ends: ends(n),
       // [bone, driver, fraction of the driver's rotation relative to its parent's]
       spine: [
-        ['spine', 'hips', 1],
-        ['spine.001', 'torso', 0.35],
-        ['spine.002', 'torso', 0.7],
-        ['spine.003', 'torso', 1],
-        ['spine.004', 'head', 0.3],
-        ['spine.005', 'head', 0.6],
-        ['head', 'head', 1],
+        ['root.x', 'hips', 1],
+        ['spine_01.x', 'torso', 0.35],
+        ['spine_02.x', 'torso', 0.7],
+        ['spine_03.x', 'torso', 1],
+        ['c_subneck_1.x', 'head', 0.35],
+        ['neck.x', 'head', 0.7],
+        ['head.x', 'head', 1],
       ],
       follow: [],
-      toes: { L: 'toe.L', R: 'toe.R' },
-      hands: ['hand.R', 'hand.L'], // gauntlets[0] (box armL, -x), gauntlets[1] (box armR, +x)
+      toes: { L: 'toes_01.l', R: 'toes_01.r' },
+      hands: ['hand.r', 'hand.l'], // gauntlets[0] (box armL, -x), gauntlets[1] (box armR, +x)
       ...digits(
-        (s) => `shoulder.${s}`,
-        (s, f) => [1, 2, 3].map((j) => `f_${['index', 'middle', 'ring', 'pinky'][f]}.0${j}.${s}`),
-        (s) => [1, 2, 3].map((j) => `thumb.0${j}.${s}`),
+        (s) => `shoulder.${s.toLowerCase()}`,
+        (s, f) => [1, 2, 3].map((j) => `${['index', 'middle', 'ring', 'pinky'][f]}${j}.${s.toLowerCase()}`),
+        (s) => [1, 2, 3].map((j) => `thumb${j}.${s.toLowerCase()}`),
       ),
-      palm: [0, 0.35, 0], // in hand-bone units (Rigify bones run along +y)
+      palm: [0, 6.2, 0], // cm-scale hand bone (+y runs into the palm/fingers)
       hide: null,
     };
   })(),
@@ -172,21 +163,48 @@ const RIGS = {
   })(),
 };
 
-// Spider-Man Noir: a static Fortnite mesh rigged in Blender with Miles's Rigify bone
-// names and bone-unit scale (so the same palm offset lands in the hand). The trench
-// coat skirt (cloth.js) and the fingers (fingerBones.js) get their own bones on load.
-RIGS.noir = {
-  ...RIGS.miles,
-  url: `${BASE}models/noir.glb`,
-  height: 1.95, // includes the fedora
-  armSplay: 0.3, // the coat is wider at the hips than Miles's suit
-  prepare(scene) { addCoatBones(scene); addFingerBones(scene); },
-  skirt: 0.34, // metres below the hips the hands must also clear
-  cloth: {
-    chains: coatChains,
-    stiff: [0.05, 0.02, 0.01], gravity: 9, drag: 0.018, settle: 0.05, max: 1.25, legs: 0.13, sheet: true,
-  },
-};
+// Spider-Man Noir: a static Fortnite mesh rigged in Blender with a Rigify metarig
+// (bones run along +y). The trench coat skirt (cloth.js) and the fingers (fingerBones.js)
+// get their own bones on load.
+RIGS.noir = (() => {
+  const n = {
+    upperArmL: 'upper_arm.L', forearmL: 'forearm.L', upperArmR: 'upper_arm.R', forearmR: 'forearm.R',
+    thighL: 'thigh.L', shinL: 'shin.L', thighR: 'thigh.R', shinR: 'shin.R',
+    handL: 'hand.L', handR: 'hand.R', footL: 'foot.L', footR: 'foot.R',
+  };
+  return {
+    url: `${BASE}models/noir.glb`,
+    height: 1.95, // includes the fedora
+    armSplay: 0.3, // the coat is wider at the hips than a bare suit
+    hips: 'spine', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
+    limbs: limbs(n), ends: ends(n),
+    spine: [
+      ['spine', 'hips', 1],
+      ['spine.001', 'torso', 0.35],
+      ['spine.002', 'torso', 0.7],
+      ['spine.003', 'torso', 1],
+      ['spine.004', 'head', 0.3],
+      ['spine.005', 'head', 0.6],
+      ['head', 'head', 1],
+    ],
+    follow: [],
+    toes: { L: 'toe.L', R: 'toe.R' },
+    hands: ['hand.R', 'hand.L'],
+    ...digits(
+      (s) => `shoulder.${s}`,
+      (s, f) => [1, 2, 3].map((j) => `f_${['index', 'middle', 'ring', 'pinky'][f]}.0${j}.${s}`),
+      (s) => [1, 2, 3].map((j) => `thumb.0${j}.${s}`),
+    ),
+    palm: [0, 0.35, 0], // in hand-bone units (Rigify bones run along +y)
+    hide: null,
+    prepare(scene) { addCoatBones(scene); addFingerBones(scene); },
+    skirt: 0.34, // metres below the hips the hands must also clear
+    cloth: {
+      chains: coatChains,
+      stiff: [0.05, 0.02, 0.01], gravity: 9, drag: 0.018, settle: 0.05, max: 1.25, legs: 0.13, sheet: true,
+    },
+  };
+})();
 
 // Peter B. Parker (Into the Spider-Verse): Mixamo-style humanoid skeleton on a
 // cm-scale armature (bones run along +y; Sketchfab adds a numeric suffix).
@@ -475,7 +493,7 @@ function attach(rig, model, cfg) {
 
   for (const [name, getDriver] of cfg.limbs) {
     const bone = B(name);
-    const child = bone.children.find((c) => c.isBone);
+    const child = bone.children.find((c) => c.isBone && c.position.lengthSq() > 1e-4);
     const rest = modelQ(bone, new THREE.Quaternion());
     // rest direction: straight down like the box rig; upper arms splay out a little so
     // the hands clear the hips (the skinned bodies are narrower than the box hero)
@@ -611,7 +629,7 @@ function attach(rig, model, cfg) {
       },
     },
   });
-  const suit = cfg === RIGS.kingpin ? null : dress(skinnedMeshes, rig, headBone, [...legs, ...arms]);
+  const suit = cfg === RIGS.kingpin ? null : dress(skinnedMeshes, rig, headBone, [...legs, ...arms], cfg.eyeY);
   const cloth = cfg.cloth && createCloth({
     chains: cfg.cloth.chains.map(chain).filter((c) => c.length), meshes: skinnedMeshes, legs, cfg: cfg.cloth,
   });

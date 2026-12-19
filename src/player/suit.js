@@ -77,7 +77,7 @@ const surface = /* glsl */`
   normal = normalize(normal + vec3(-slope.x, -slope.y, 0.));
 `;
 
-export function dress(meshes, rig, head, limbs) {
+export function dress(meshes, rig, head, limbs, eyeY = 0) {
   const joints = limbs.flatMap(l => [l.upper, l.lower]).map(b => b.getWorldPosition(new THREE.Vector3()));
   const segments = limbs.flatMap(({ upper, lower, end }, index) =>
     [[upper, lower], [lower, end]].map(([a, b]) => {
@@ -88,6 +88,7 @@ export function dress(meshes, rig, head, limbs) {
   const bends = new THREE.Vector4();
   const state = new THREE.Vector4(1, 0, 0, 0);
   const eye = new THREE.Vector4().copy(head.getWorldPosition(new THREE.Vector3()));
+  eye.y += eyeY;
   eye.w = 0;
   const materials = [];
   for (const mesh of meshes) {
