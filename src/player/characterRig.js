@@ -590,6 +590,10 @@ function attach(rig, model, cfg) {
     return false;
   };
   const lowered = new THREE.Vector3();
+  for (const arm of arms) {
+    arm.lowerPainted = (paintedPose(arm.lower, skinnedMeshes) ?? arm.lower.quaternion.clone()).invert();
+    arm.endPainted = (paintedPose(arm.end, skinnedMeshes) ?? arm.end.quaternion.clone()).invert();
+  }
   const contacts = createBodyContacts({
     rig, meshes: skinnedMeshes, legs, arms, hands,
     volumes: [
@@ -651,13 +655,18 @@ function attach(rig, model, cfg) {
       const twist = 2 * Math.atan2(_b.set(_q.x, _q.y, _q.z).dot(axis), _q.w) * side;
       // the same turn can be read either way round: stay with the last reading, so the arm never snaps
       r.twist += Math.atan2(Math.sin(twist - r.twist), Math.cos(twist - r.twist));
+      const onWeb = rig.contact.webHand === (side > 0 ? 0 : 1);
+      // the last reading can be whole turns out after a soar or a flip. On the web it is always near
+      // a half turn, so read it there and the shoulder ends up the same whatever came before.
+      if (onWeb) r.twist = THREE.MathUtils.euclideanModulo(r.twist, Math.PI * 2);
       // turning a bent arm carries the hand sideways, so do less of it
       const straight = 1 - THREE.MathUtils.smoothstep(Math.abs(arm.fore.rotation.x), 0.5, 1.4);
       let turn = -r.twist * w * (0.5 + 0.35 * straight);
       // The arm on the web keeps its outer side out: taken all the way back, the suit's outer
       // panels end up against the head and stop lining up with the forearm and the palm. So it
       // only loses what the shoulder cannot carry, which is more as the arm trails behind.
-      if (rig.contact.webHand === (side > 0 ? 0 : 1)) turn = Math.max(turn, -Math.max(0, r.twist - WEB_SHOULDER) * w);
+      if (onWeb) turn = Math.max(turn, -Math.max(0, r.twist - WEB_SHOULDER) * w);
+      r.turn -= Math.round((r.turn - turn) / (Math.PI * 2)) * Math.PI * 2; // the short way there
       r.turn += THREE.MathUtils.clamp(turn - r.turn, -most, most);
       upper.quaternion.multiply(_q.setFromAxisAngle(axis, r.turn * side));
     }

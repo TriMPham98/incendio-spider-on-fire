@@ -20,10 +20,19 @@ const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
 const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far forward of it
 const WEB_PALM = 0.35; // rad: palm on the web, turned from facing the midline toward straight ahead
-const WEB_FOREARM = 0.6; // share of the palm's turn taken by the forearm, the wrist does the rest
+const WEB_FOREARM = 0.6; // share of the twist from elbow to palm taken by the forearm, the wrist does the rest
+
+const WEB_TWIST = -1; // rad: usual twist from elbow to palm on the web; the reading wraps opposite it
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+// rad that q turns about `axis`
+const twistAbout = (axis, q) => 2 * Math.atan2(q.x * axis.x + q.y * axis.y + q.z * axis.z, q.w);
+// The same turn can be read either way round. While it is blended in or out, stay with the last
+// reading so the arm never snaps; fully in, whole turns do not show, so drop them.
+const nearTurn = (a, last, w) => (w > 0.999 ? wrapPi(a) : last + wrapPi(a - last));
 
 const pos = (b, out) => out.setFromMatrixPosition(b.matrixWorld);
 const _m1 = new THREE.Vector3();
@@ -188,7 +197,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     arm.push = new THREE.Vector3();
     arm.web = 0; // how far the arm is lined up with the web line
     arm.webDir = new THREE.Vector3(0, 1, 0);
-    arm.webRoll = 0;
+    arm.webRoll = 0; // turn that brings the palm onto the line
+    arm.foreRoll = 0; // turn that gives the forearm its share of the twist
+    arm.foreAxis = arm.end.position.clone().normalize();
   });
 
   let drop = 0; // metres the hips are lowered
@@ -555,7 +566,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
   function armOnWeb(arm, i, c, dt, S) {
     const on = c.webHand === i;
     arm.web += ((on ? 1 : 0) - arm.web) * (1 - Math.exp(-dt * 15));
-    if (arm.web < 0.01) { arm.web = 0; return; }
+    if (arm.web < 0.01) { arm.web = arm.webRoll = arm.foreRoll = 0; return; }
     const w = arm.web, out = i === 0 ? -1 : 1;
     const shoulder = pos(arm.upper, webFrom);
     if (on) arm.webDir.copy(c.webAnchor).sub(shoulder).normalize();
@@ -578,14 +589,19 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     into.addScaledVector(webAlong, -into.dot(webAlong) / webAlong.lengthSq()).normalize();
     palmToSurface(arm.hand, into, webAlong, q);
 
-    // how far the hand has to roll about the forearm to get there; the same turn reads either way
-    // round, so stay with the last reading
+    // how far the hand has to roll about the forearm to get there
     quat(arm.end, keep);
     webAxis.copy(pos(arm.end, _C)).sub(pos(arm.lower, _B)).normalize();
     webTurn.copy(keep).invert().premultiply(q);
     const roll = 2 * Math.atan2(_A.set(webTurn.x, webTurn.y, webTurn.z).dot(webAxis), webTurn.w);
-    arm.webRoll += Math.atan2(Math.sin(roll - arm.webRoll), Math.cos(roll - arm.webRoll));
-    rotateWorld(arm.lower, webTurn.setFromAxisAngle(webAxis, arm.webRoll * WEB_FOREARM * w));
+    arm.webRoll = nearTurn(roll, arm.webRoll, w);
+    // The forearm's share is measured from the pose its skin was painted in. A share of the roll alone
+    // would depend on which way round the roll was read, and could turn the suit's panels inside out.
+    const fore = twistAbout(arm.foreAxis, _wq.copy(arm.lower.quaternion).multiply(arm.lowerPainted));
+    const wrist0 = twistAbout(arm.foreAxis, _wq.copy(arm.end.quaternion).multiply(arm.endPainted));
+    const total = out * (wrapPi(out * (fore + wrist0 + roll) - WEB_TWIST) + WEB_TWIST);
+    arm.foreRoll = nearTurn(total * WEB_FOREARM - fore, arm.foreRoll, w);
+    rotateWorld(arm.lower, webTurn.setFromAxisAngle(webAxis, arm.foreRoll * w));
     // the wrist makes up the rest
     keep.premultiply(webTurn.setFromAxisAngle(webAxis, arm.webRoll * w));
     webTurn.setFromAxisAngle(webAxis, arm.webRoll * (w - 1)).multiply(q);

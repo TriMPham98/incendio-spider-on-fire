@@ -104,6 +104,29 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
     curl.addScaledVector(forearm, -curl.dot(forearm));
     assert.ok(curl.x * out < 0, `${charId} hand ${swingHand} palm faces away from the body`);
   }
+  // ... and is twisted the same for the same web, whatever the arm was doing before it
+  for (const swingHand of [0, 1]) for (const [x, z] of [[0, 0], [5, 8], [-5, 0], [5, -8]]) {
+    const hand = rig.gauntlets[swingHand].parent, poses = [];
+    for (const before of [
+      { swinging: false, vy: -20 }, { swinging: false, vy: 8 },
+      { swinging: true, swingHand: 1 - swingHand, anchor: new THREE.Vector3(-x, 20, 12), swingLatched: true, swingAge: 1, swingLatchAge: 1, tension: 1 },
+    ]) {
+      for (let i = 0; i < 130; i++) {
+        const t = (i - 40) / 60;
+        animate(rig, 1 / 60, {
+          charId, time: i / 60, grounded: false, tilt: 0, hSpeed: 20, vz: 20, vy: 0,
+          ...(i < 40 ? before : { swinging: true, swingHand, anchor: new THREE.Vector3(x, 14, z), swingAge: t, swingLatchAge: t, swingLatched: true, tension: 1 }),
+        });
+        skin.update(1 / 60);
+        root.updateMatrixWorld(true);
+      }
+      poses.push([hand.parent.parent, hand.parent].map(b => b.getWorldQuaternion(new THREE.Quaternion())));
+    }
+    for (const pose of poses) pose.forEach((q, j) => {
+      const off = THREE.MathUtils.radToDeg(q.angleTo(poses[0][j]));
+      assert.ok(off < 25, `${charId} hand ${swingHand} ${j ? 'forearm' : 'upper arm'} ${off.toFixed(0)} deg round from the same swing`);
+    });
+  }
   skin.dispose();
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
 }
