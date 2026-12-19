@@ -179,6 +179,13 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     }
     // Pitched copper roof. Its collider steps track the top face and are low enough to walk up.
     beam([0, 32, -7], [15 * s, 23, -7], 0.55, slate, 44);
+    // Standing seams follow the copper pitch. Keep the metal below the
+    // traversal tolerance so the existing stairs remain the walkable surface.
+    for (let i = 0; i < 35; i++) {
+      const z = -28.7 + i * 1.27;
+      beam([0, 32.65, z], [15.26 * s, 23.49, z], 0.045, 0x58767e);
+    }
+    beam([15.26 * s, 23.48, -29], [15.26 * s, 23.48, 15], 0.122, 0x48606a);
     const ROOF_STEPS = 26,
       tread = 15.28 / ROOF_STEPS;
     for (let i = 0; i < ROOF_STEPS; i++)

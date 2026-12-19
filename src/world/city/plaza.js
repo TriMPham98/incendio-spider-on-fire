@@ -1,3 +1,5 @@
+import { fountain } from './fountain.js';
+import { garden } from './garden.js';
 import { signals } from './traffic.js';
 import { walkers } from './walkers.js';
 import * as THREE from 'three';
@@ -76,50 +78,31 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
     brass = 0xffbe78;
   const sides = [-1, 1];
   const lenses = [];
-  function tree(x, y, z) {
-    solid(x, y, z, 0.48, 4, 0.48, 0x574339);
-    for (let i = 0; i < 28; i++) {
-      const a = i * 1.7,
-        r = 1.5 + Math.sin(i * 0.92) * 0.44;
-      const leaf = new THREE.IcosahedronGeometry(0.94, 0).scale(1.12, 1.16, 1);
-      geo(
-        leaf.translate(x + 1.36 * r * Math.sin(a), y + 4.1 + (i % 5) * 0.57, z + r * Math.cos(a)),
-        [0x235743, 0x35705c, 0x173d3c][i % 3],
-      );
-    }
-    for (let i = 0; i < 24; i++) {
-      const a = i * 0.96;
-      geo(
-        new THREE.SphereGeometry(0.054, 4, 3).translate(
-          x + 0.325 * Math.sin(a),
-          y + 0.42 + i * 0.12,
-          z + 0.325 * Math.cos(a),
-        ),
-        0xffcc73,
-        true,
-      );
-    }
-    for (const dx of [-1.1, 0, 1.1]) {
-      const leaves = new THREE.IcosahedronGeometry(1.9 + rng() * 0.6, 1);
-      geo(leaves.translate(x + dx, y + 5.8 - Math.abs(dx), z + rng() - 0.5), dx ? 0x255742 : 0x427960);
-    }
-  }
+  const plantings = garden(scene, { geo, collider });
   for (const s of sides) {
     for (const z of [-27, -9, 9, 28]) {
       const x = s * 32;
       solid(x, 0.18, z, 8, 0.36, 11, 0xb5ad96);
       box(x, 0.54, z, 7.5, 0.13, 10.5, 0x326044);
-      tree(x, 0.67, z);
+      plantings.tree(x, 0.67, z, rng);
+      for (const sign of sides) {
+        box(x + sign * 3.85, 0.54, z, 0.28, 0.27, 11, 0xb2a998);
+        box(x, 0.54, z + sign * 5.36, 7.5, 0.27, 0.28, 0xb2a998);
+        box(x + sign * 0.85, 0.68, z, 0.22, 0.17, 0.22, iron);
+        box(x + sign * 0.85, 0.85, z, 0.18, 0.02, 0.18, brass, true);
+        pool(x + sign * 0.85, 0.698, z, 3.5, 4, 0xffbd61, 0.18);
+      }
       for (const sign of [-1, 1])
         for (let k = -4; k <= 4; k++) {
-          geo(
-            new THREE.IcosahedronGeometry(0.74, 0).scale(0.9, 0.74, 1).translate(x + 3 * sign, 1, z + k),
-            k % 2 ? 0x2c5a42 : 0x407557,
-          );
-          box(x + 3 * sign, 1.47, z + k, 0.12, 0.1, 0.12, k % 2 ? 0xffb074 : 0xfd557b, true);
+          plantings.shrub(x + 3 * sign, z + k);
         }
-      solid(x, 0.18, z + 6.5, 4, 0.53, 0.8, 0x925639);
-      box(x, 0.7, z + 6.2, 4, 0.59, 0.17, 0x925639);
+      collider(x, 0.18, z + 6.5, 4, 0.53, 0.8);
+      for (const dx of [-1.65, 0, 1.65]) {
+        box(x + dx, 0.18, z + 6.5, 0.12, 0.48, 0.62, iron);
+        box(x + dx, 0.59, z + 6.15, 0.12, 0.72, 0.1, iron);
+      }
+      for (let i = 0; i < 5; i++) box(x, 0.62, z + 6.18 + i * 0.16, 4, 0.09, 0.14, 0xa56239);
+      for (let i = 0; i < 3; i++) box(x, 0.78 + i * 0.18, z + 6.23, 4, 0.145, 0.08, 0x965234);
     }
     // Carved figures flanking the stairs.
     const x = s * 15;
@@ -142,8 +125,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   // Two-tier fountain with arcing jets.
   for (const [r, y, h, col] of [
     [4, 0.18, 0.65, 0xd3c6b4],
-    [3.7, 0.83, 0.07, 0x369abe],
-    [0.45, 0.9, 2, 0xcfc6ba],
+
     [1.6, 2.9, 0.25, 0xfbf3d8],
   ]) {
     geo(new THREE.CylinderGeometry(r, r, h, 36).translate(0, y + h / 2, 31), col);
@@ -169,19 +151,11 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   ]) {
     geo(new THREE.TorusGeometry(r, 0.12, 6, 64).rotateX(Math.PI / 2).translate(0, y, 31), 0xfbdeaf);
   }
-  pool(0, 0.915, 31, 7.4, 7.4, 0x31c9ff, 0.67);
+
   pool(0, 0.195, 31, 14, 14, 0x257fff, 0.18);
   collider(0, 0.18, 31, 7, 0.72, 7);
   collider(0, 0.9, 31, 1.5, 2.25, 1.5);
-  for (let i = 0; i < 16; i++) {
-    const a = (i * Math.PI) / 8;
-    const jet = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(0, 3.15, 31),
-      new THREE.Vector3(2 * Math.cos(a), 5, 31 + 2 * Math.sin(a)),
-      new THREE.Vector3(3.25 * Math.cos(a), 0.9, 31 + 3.25 * Math.sin(a)),
-    );
-    geo(new THREE.TubeGeometry(jet, 12, 0.035, 4), 0x61a7ce, true);
-  }
+  const updateWater = fountain(scene, geo);
 
   const props = [];
   for (const street of WORLD.streets)
@@ -220,8 +194,12 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
               for (let i = 0; i < 3; i++) {
                 const y = 4.34 + i * 0.51;
                 lenses.push({
-                  x: curb + dx * 0.36, y, z: z + dz * 0.36,
-                  angle: a, axis: alongZ ? 'z' : 'x', index: i,
+                  x: curb + dx * 0.36,
+                  y,
+                  z: z + dz * 0.36,
+                  angle: a,
+                  axis: alongZ ? 'z' : 'x',
+                  index: i,
                 });
                 box(
                   curb + dx * 0.44,
@@ -268,10 +246,13 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   crates.instanceMatrix.needsUpdate = true;
   scene.add(crates);
   const updateSignals = signals(scene, lenses);
+  const updateGarden = plantings.finish();
   const updateWalkers = walkers(scene);
   function update(t, player, tier) {
     updateSignals(t);
     updateWalkers(t, tier);
+    updateGarden(tier);
+    updateWater(t, tier);
     const pos = player.object.position;
     let dirty = broken.size > 0;
     if (player.combat.active && pos.y < 3) {
