@@ -158,6 +158,8 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     }, ms);
   }
 
+  let paused = false;
+
   function sendJson(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
@@ -230,6 +232,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           // Immediately share initial spawn position and measure ping
           sendJson({ type: 'state', s: player.getNetworkState() });
           sendJson({ type: 'ping', t: performance.now() });
+          if (paused) sendJson({ type: 'pause', paused });
           break;
         }
         case 'join': {
@@ -403,6 +406,14 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     }
   }
 
+  /** Tell the server this player is frozen in a solo pause, so the shared boss stops hunting them. */
+  function setPaused(next) {
+    next = Boolean(next);
+    if (next === paused) return;
+    paused = next;
+    sendJson({ type: 'pause', paused });
+  }
+
   function destroy() {
     destroyed = true;
     clearTimeout(reconnectTimer);
@@ -417,6 +428,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
 
   return {
     update,
+    setPaused,
     setPlayerName,
     pickCharacter,
     reconnect: connect,

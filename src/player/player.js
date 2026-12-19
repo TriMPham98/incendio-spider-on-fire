@@ -2682,5 +2682,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     /** 0..1 how strongly the screen edges should streak with speed. */
     get speedBlur() { return speedBlur; },
     get character() { return skin.wanted; },
+    /** Id of the suit actually attached right now (null while the box hero shows or a load is pending). */
+    get skinId() { return skin.id; },
   };
 }

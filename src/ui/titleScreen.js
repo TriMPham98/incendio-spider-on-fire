@@ -13,6 +13,8 @@ function rand(min, max) {
   return min + Math.random() * (max - min);
 }
 
+const HINT_READY = 'Press Enter to play';
+
 export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {}) {
   if (!titleScreen) return { destroy() {}, setProgress() {}, notifyReady() {}, beginFade() {} };
 
@@ -203,7 +205,7 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {
     if (hintEl) {
       if (wantEnter && warming) hintEl.textContent = label || 'Entering as soon as Midtown is ready...';
       else if (warming && label) hintEl.textContent = label;
-      else hintEl.textContent = 'Click or press Enter to play';
+      else hintEl.textContent = HINT_READY;
     }
   }
 
@@ -266,35 +268,48 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {
     onEnter?.();
   }
 
+  // Only the Enter button starts the game by click; other clicks do nothing.
   function onTitleClick(e) {
     if (isBlocked?.()) return;
-    if (e.target?.closest?.('#title-enter-btn')) {
-      triggerEnter();
-      return;
-    }
-    if (e.target?.closest?.('input, textarea, button, [data-no-enter]')) return;
-    triggerEnter();
+    if (e.target?.closest?.('#title-enter-btn')) triggerEnter();
   }
+
+  const isEnterKey = (e) => e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
 
   function onKeyDown(e) {
     if (ignited || destroyed || isBlocked?.()) return;
-    const isEnter = e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter';
-    const inInput = document.activeElement?.matches?.('input, textarea');
-    if (inInput) {
-      if (isEnter) {
+    const el = document.activeElement;
+    const inInput = el?.matches?.('input, textarea');
+    if (inInput && el.closest?.('#title-screen')) {
+      // Callsign field: Enter starts, everything else types normally.
+      if (isEnterKey(e)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         triggerEnter();
       }
       return;
     }
-    if (isEnter || e.code === 'Space') {
+    // A card keeps focus after it is picked, so Enter there must still start. Space picks.
+    if (isEnterKey(e) && el?.matches?.('.char-card.selected')) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      triggerEnter();
+      return;
+    }
+    // A focused control (card, Settings & Controls, Enter) activates itself natively.
+    if (el?.closest?.('#title-screen') && el.matches('button, [role="button"], a[href]')) return;
+    if (isEnterKey(e)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       triggerEnter();
     } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
       e.stopImmediatePropagation();
     }
+  }
+
+  // Keep keystrokes that reach title controls from leaking to the game's key handlers.
+  function onTitleKeyDown(e) {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey) e.stopPropagation();
   }
 
   // ------------------------------------------------------------------ drawing helpers
@@ -674,6 +689,7 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {
   titleScreen.addEventListener('focusin', onFocusIn);
   titleScreen.addEventListener('focusout', onFocusOut);
   titleScreen.addEventListener('click', onTitleClick);
+  titleScreen.addEventListener('keydown', onTitleKeyDown);
   window.addEventListener('keydown', onKeyDown, true);
 
   if (!reducedMotion) {
@@ -691,6 +707,7 @@ export function initTitleScreen({ titleScreen, onEnter, isBlocked, isReady } = {
     titleScreen.removeEventListener('focusin', onFocusIn);
     titleScreen.removeEventListener('focusout', onFocusOut);
     titleScreen.removeEventListener('click', onTitleClick);
+    titleScreen.removeEventListener('keydown', onTitleKeyDown);
     window.removeEventListener('keydown', onKeyDown, true);
     if (bgCtx) bgCtx.clearRect(0, 0, bgCanvas.width, bgCanvas.height);
     if (fgCtx) fgCtx.clearRect(0, 0, fgCanvas.width, fgCanvas.height);

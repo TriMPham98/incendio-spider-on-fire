@@ -183,6 +183,8 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
   let bossLastState = boss.state;
   const bossTimer = setInterval(() => {
     if (players.size === 0) return;
+    // everyone is frozen in a solo pause menu: the fight waits for them
+    if (![...players.values()].some((p) => !p.paused)) return;
     const bodies = [];
     for (const p of players.values()) if (p.state) bodies.push({ id: p.id, ...p.state });
     boss.tick(BOSS_TICK_MS / 1000, bodies);
@@ -343,6 +345,10 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
           player.character = want;
           broadcast({ type: 'character', id, character: want });
           log(`${player.name} (${id}) is now ${want ?? 'incendio'}`);
+          break;
+        }
+        case 'pause': {
+          player.paused = msg.paused === true;
           break;
         }
         case 'boss-hit': {

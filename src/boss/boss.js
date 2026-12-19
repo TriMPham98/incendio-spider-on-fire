@@ -1009,6 +1009,8 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
     update,
     applyPlayerAttack,
     getCombatTarget: () => combatTarget,
+    /** Call when the simulation resumes after a pause so the last network snapshot is not extrapolated across it. */
+    resync() { netAt = performance.now(); },
     get state() { return current?.st ?? 'dormant'; },
     /** True while a web bolt fired now would lock onto Kingpin. */
     get aimLock() { return aimLock; },

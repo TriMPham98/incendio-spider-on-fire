@@ -17,8 +17,9 @@ import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
+import { createOnboarding } from './ui/onboarding.js';
 import { createHitStop, hitStopFor } from './player/hitStop.js';
-import { setMuted as setAudioMuted, setVolume, previewMix, setDuck } from './audio/bus.js';
+import { setMuted as setAudioMuted, setPaused as setAudioPaused, setVolume, previewMix, setDuck } from './audio/bus.js';
 import { bindUiSounds, uiSound } from './audio/ui.js';
 import { createCloseAudio } from './world/closeAudio.js';
 
@@ -56,6 +57,7 @@ let playerRef = null;
 let playerTrackerRef = null;
 let bossRef = null;
 let pointMemeRef = null;
+let onboardingRef = null;
 
 // Start fetching ONLY the player's selected character immediately so its network download
 // overlaps with world construction without competing against the other 40+ MB of GLBs.
@@ -129,12 +131,47 @@ function updateLooks() {
   }
 }
 
+// Solo pause: with the menu open, the game started and nobody else in the room, the simulation
+// freezes. Real time keeps flowing into `timer` every frame, so resuming never sees a large dt.
+let paused = false;
+let pausedSkin = null;
+
+function shouldPause() {
+  return started && Boolean(menuScreen?.isOpen) && !multiplayer.remotes.size;
+}
+
+function syncPause() {
+  const next = shouldPause();
+  if (next === paused) return;
+  paused = next;
+  pausedSkin = playerRef.skinId;
+  setAudioPaused(paused);
+  multiplayer.setPaused(paused);
+  if (!paused) bossRef.resync?.();
+  menuScreen?.setLive?.(!paused);
+}
+
 function frame() {
   timer.update();
   const dt = Math.min(timer.getDelta(), 0.05);
-  const gameDt = hitStop.step(dt);
+  syncPause();
   const tier = pipelineRef.tier ?? 2;
   suitSettings.tier = tier;
+  if (paused) {
+    // dt 0: graphics-tier changes still apply, nothing advances
+    environmentRef.update(0, tier);
+    cityRef.update(0, playerRef, tier);
+    multiplayer.update(dt);
+    // a suit picked in the menu loads while paused; one tiny step poses the new model
+    if (playerRef.skinId !== pausedSkin) {
+      pausedSkin = playerRef.skinId;
+      playerRef.update(0.001);
+    }
+    reticle.update(0, { visible: false, charId: playerRef.character, lock: false });
+    pipelineRef.render(dt, { speedBlur: 0 }); // real dt keeps adaptive quality measuring
+    return;
+  }
+  const gameDt = hitStop.step(dt);
   environmentRef.update(dt, tier);
   cityRef.update(dt, playerRef, tier);
   pointMemeRef.update(dt);
@@ -160,6 +197,10 @@ function frame() {
     sweetSpot: playerRef.swing.active && !playerRef.swing.zipping && playerRef.swing.latched ? playerRef.swing.releaseHint : 0,
     pointLaunch: playerRef.swing.pointLaunchWindow,
   });
+  if (started) {
+    // "Click to continue" owns the screen until the pointer is captured; a boss fight is no time for lessons
+    onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting && bossSt === 'dormant');
+  }
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
   pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0 });
 }
@@ -289,7 +330,7 @@ function renderMultiplayerStatus(info) {
     if (info.status === 'full') {
       mpHudNote.hidden = false;
       mpHudNote.textContent = `Max ${info.maxPlayers} players reached. Retrying...`;
-    } else if (info.status === 'offline') {
+    } else if (info.status === 'offline' && import.meta.env.DEV) {
       mpHudNote.hidden = false;
       mpHudNote.textContent = 'Start server with npm run dev or npm run server';
     } else {
@@ -435,7 +476,10 @@ async function bootWorld() {
     titleControlsBtn: document.getElementById('title-controls-btn'),
     canvas: renderer.domElement,
     isGameStarted: () => started,
-    onOpenChange: (open) => player.setInputEnabled(!open),
+    onOpenChange: (open) => {
+      player.setInputEnabled(!open);
+      if (open) menuScreen?.setLive?.(!(started && !multiplayer?.remotes.size));
+    },
     onRespawn: () => player.respawn(),
     onSensitivityChange: (val) => player.setSensitivity(val),
     onMuteChange: (muted) => setAudioMuted(muted),
@@ -526,6 +570,7 @@ async function bootWorld() {
     isActive: () => started && !menuScreen?.isOpen,
   });
   pointMemeRef = pointMeme;
+  onboardingRef = createOnboarding({ player, toggle: document.getElementById('tutorial-toggle') });
 
   // Debug handle for profiling/headless checks (read-only use).
   window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio };

@@ -50,11 +50,11 @@
       color: rgba(255, 214, 175, 0.92);
     }
 
-    /* Full-screen Menu & Controls Overlay */
+    /* Full-screen Menu overlay: always-visible rail + one section pane */
     #game-menu {
       position: fixed; inset: 0; z-index: 120;
       display: flex; align-items: center; justify-content: center;
-      padding: clamp(14px, 3vh, 28px);
+      padding: clamp(10px, 3vh, 28px);
       box-sizing: border-box;
       background: radial-gradient(ellipse 80% 70% at 50% 45%, rgba(18, 6, 9, 0.72) 0%, rgba(4, 3, 6, 0.86) 100%);
       backdrop-filter: blur(12px);
@@ -67,13 +67,14 @@
     }
     #game-menu.open { opacity: 1; }
     #game-menu[hidden] { display: none; }
+    #game-menu [hidden] { display: none !important; }
 
     .menu-panel {
       position: relative;
-      width: min(94vw, 780px);
-      max-height: min(90vh, 760px);
-      overflow-y: auto;
-      scrollbar-width: none;
+      width: min(96vw, 920px);
+      height: min(100%, 640px);
+      display: flex; flex-direction: column;
+      overflow: hidden;
       border-radius: 14px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: linear-gradient(180deg, rgba(16, 11, 14, 0.94) 0%, rgba(9, 8, 12, 0.96) 100%);
@@ -81,13 +82,12 @@
         0 24px 64px rgba(0, 0, 0, 0.72),
         0 0 40px rgba(212, 59, 79, 0.14),
         inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      padding: clamp(18px, 2.8vw, 26px);
+      padding: clamp(14px, 2.2vw, 22px);
       box-sizing: border-box;
       transform: translateY(10px) scale(0.98);
       transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
     }
     #game-menu.open .menu-panel { transform: translateY(0) scale(1); }
-    .menu-panel::-webkit-scrollbar { width: 0; height: 0; display: none; }
     .menu-panel::before {
       content: "";
       position: absolute; top: 0; left: 10%; right: 10%; height: 2px;
@@ -96,23 +96,41 @@
     }
 
     .menu-header {
+      flex: none;
       display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
-      padding-bottom: 14px;
+      padding-bottom: 12px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     }
     .menu-eyebrow {
+      display: flex; align-items: center; gap: 10px;
       font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase;
       color: #ff863b;
       margin-bottom: 4px;
     }
+    .menu-status {
+      padding: 2px 8px 2px 7px;
+      border-radius: 99px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.05);
+      color: rgba(255, 255, 255, 0.72);
+      font-size: 9.5px; letter-spacing: 0.14em;
+    }
+    .menu-status::before {
+      content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px;
+      border-radius: 50%; background: rgba(255, 255, 255, 0.5); vertical-align: 0.5px;
+    }
+    .menu-status.is-live {
+      border-color: rgba(59, 232, 122, 0.5); color: #c8ffd9; background: rgba(59, 232, 122, 0.1);
+    }
+    .menu-status.is-live::before { background: #3be87a; box-shadow: 0 0 8px rgba(59, 232, 122, 0.8); }
     #menu-heading {
       margin: 0;
-      font-size: clamp(18px, 2.4vw, 22px);
+      font-size: clamp(17px, 2.2vw, 21px);
       font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
       color: #fff;
     }
     #menu-subtitle {
-      margin: 4px 0 0;
+      margin: 3px 0 0;
       font-size: 12px; color: rgba(255, 255, 255, 0.56);
     }
     .menu-close {
@@ -133,18 +151,92 @@
       background: rgba(212, 59, 79, 0.2);
       color: #fff;
     }
+    #game-menu button:focus-visible, #game-menu select:focus-visible, #game-menu input:focus-visible {
+      outline: 2px solid #ff9a52; outline-offset: 2px;
+    }
+
+    .menu-body {
+      flex: 1 1 auto; min-height: 0;
+      display: flex; gap: 18px;
+      margin-top: 14px;
+    }
+    .menu-rail {
+      flex: none; width: 184px;
+      display: flex; flex-direction: column; gap: 8px;
+      overflow-y: auto; scrollbar-width: thin;
+      padding: 4px;
+    }
+    .menu-rail-gap { flex: 1 1 auto; min-height: 6px; }
+    .menu-rail-btn {
+      flex: none;
+      padding: 11px 14px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.04);
+      color: rgba(255, 255, 255, 0.86);
+      font: 600 12px/1.1 system-ui, sans-serif;
+      letter-spacing: 0.16em; text-transform: uppercase; text-align: left;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+    }
+    .menu-rail-btn:hover { border-color: rgba(255, 130, 60, 0.75); background: rgba(255, 255, 255, 0.1); }
+    .menu-rail-btn[aria-current="true"] {
+      border-color: rgba(255, 122, 36, 0.7);
+      background: rgba(255, 110, 30, 0.14);
+      color: #fff;
+      box-shadow: inset 3px 0 0 #ff7a24;
+    }
+    .menu-rail-btn.primary {
+      text-align: center;
+      border-color: rgba(235, 72, 84, 0.82);
+      background: linear-gradient(180deg, rgba(212, 59, 79, 0.36) 0%, rgba(255, 96, 24, 0.24) 100%);
+      box-shadow: 0 0 20px rgba(212, 59, 79, 0.28);
+      color: #fff;
+    }
+    .menu-rail-btn.primary:hover {
+      border-color: #ff7a24;
+      background: linear-gradient(180deg, rgba(226, 66, 86, 0.5) 0%, rgba(255, 108, 30, 0.36) 100%);
+    }
+    .menu-rail-btn.danger { color: #ffb4bc; }
+    .menu-rail-btn.danger:hover { border-color: rgba(255, 71, 87, 0.8); background: rgba(255, 71, 87, 0.14); }
+    .menu-quit-confirm {
+      flex: none;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 71, 87, 0.5);
+      background: rgba(255, 71, 87, 0.08);
+    }
+    .menu-quit-text { grid-column: 1 / -1; font-size: 11.5px; line-height: 1.35; color: rgba(255, 220, 224, 0.9); }
+    .menu-quit-confirm .menu-rail-btn { text-align: center; padding: 8px 6px; }
+
+    .menu-pane {
+      flex: 1 1 auto; min-width: 0;
+      overflow-y: auto; overscroll-behavior: contain;
+      padding-right: 10px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(255, 122, 36, 0.7) rgba(255, 255, 255, 0.07);
+    }
+    .menu-pane::-webkit-scrollbar { width: 8px; }
+    .menu-pane::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.06); border-radius: 4px; }
+    .menu-pane::-webkit-scrollbar-thumb { background: rgba(255, 122, 36, 0.7); border-radius: 4px; }
+    .menu-section-title {
+      margin: 0 0 10px;
+      font-size: 13px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase;
+      color: rgba(255, 226, 200, 0.95);
+    }
+    .menu-section-hint { margin: -4px 0 12px; font-size: 12px; color: rgba(255, 255, 255, 0.56); }
 
     .controls-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 14px;
-      margin-top: 16px;
+      gap: 12px;
     }
-    @media (max-width: 660px) {
+    @media (max-width: 860px) {
       .controls-grid { grid-template-columns: 1fr; }
     }
     .controls-card {
-      padding: 14px 15px;
+      padding: 12px 14px;
       border-radius: 10px;
       border: 1px solid rgba(255, 255, 255, 0.09);
       background: rgba(255, 255, 255, 0.03);
@@ -171,6 +263,14 @@
       text-align: right;
       color: rgba(255, 255, 255, 0.74);
     }
+    .controls-row-tip .controls-desc { text-align: left; flex: 1; color: rgba(255, 232, 214, 0.88); }
+    .controls-row-tip { justify-content: flex-start; align-items: flex-start; gap: 10px; }
+    .controls-row-tip .controls-keys { padding-top: 5px; min-width: 22px; justify-content: center; }
+    .controls-dot {
+      width: 6px; height: 6px; border-radius: 50%; flex: none;
+      background: #ff7a24;
+      box-shadow: 0 0 8px rgba(255, 122, 36, 0.9);
+    }
     .controls-sep {
       font-size: 10px; color: rgba(255, 255, 255, 0.38); padding: 0 1px;
     }
@@ -190,48 +290,26 @@
       box-sizing: border-box;
     }
 
-    .controls-tips {
-      margin-top: 12px;
-      padding: 10px 14px;
-      border-radius: 9px;
-      border: 1px solid rgba(255, 122, 36, 0.24);
-      background: linear-gradient(90deg, rgba(212, 59, 79, 0.12) 0%, rgba(255, 110, 30, 0.08) 100%);
-      display: flex; flex-wrap: wrap; gap: 8px 18px;
-      font-size: 12px; color: rgba(255, 232, 214, 0.88);
-    }
-    .controls-tip {
-      display: inline-flex; align-items: center; gap: 7px;
-    }
-    .controls-tip::before {
-      content: "";
-      width: 6px; height: 6px; border-radius: 50%; flex: none;
-      background: #ff7a24;
-      box-shadow: 0 0 8px rgba(255, 122, 36, 0.9);
-    }
-
-    .menu-game-section {
-      margin-top: 14px;
-      padding-top: 14px;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
-      display: flex; flex-direction: column; gap: 12px;
-    }
-    .menu-game-section[hidden] { display: none; }
-    .menu-settings-row {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px;
-    }
-    .menu-setting {
-      display: inline-flex; align-items: center; gap: 10px;
+    .menu-setting-list { display: flex; flex-direction: column; gap: 8px; }
+    .menu-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.03);
       font-size: 12px; color: rgba(255, 255, 255, 0.8);
     }
+    .menu-row-ctl { display: inline-flex; align-items: center; gap: 10px; }
     .menu-setting-label {
       font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
       color: rgba(255, 255, 255, 0.64);
     }
-    #menu-sens-input {
-      width: 124px;
+    #menu-sens-input, #motion {
+      width: 160px;
       accent-color: #ff6a1a;
       cursor: pointer;
     }
+    #fabric, #tutorial-toggle { width: 18px; height: 18px; accent-color: #ff6a1a; cursor: pointer; }
     #menu-sens-value {
       min-width: 38px;
       font-variant-numeric: tabular-nums;
@@ -248,67 +326,74 @@
       cursor: pointer;
       transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
     }
+    select.menu-toggle-btn { background: rgba(255, 255, 255, 0.08); color: #fff; }
+    select.menu-toggle-btn option { background: #140d10; color: #fff; }
     .menu-toggle-btn.is-muted {
       background: rgba(255, 71, 87, 0.16);
       border-color: rgba(255, 71, 87, 0.45);
       color: #ffb4bc;
     }
     .menu-toggle-btn:hover, .menu-toggle-btn:focus-visible {
-      outline: none;
       border-color: rgba(255, 122, 36, 0.8);
     }
 
-    .menu-suit-row {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-    }
     #menu-char-select {
       display: flex; flex-wrap: wrap; gap: 8px;
     }
     #menu-char-select .char-card {
-      min-width: 96px;
-      padding: 6px 12px 5px;
+      min-width: 110px;
+      padding: 8px 14px 7px;
     }
     #menu-char-select .char-name { font-size: 11.5px; letter-spacing: 0.16em; }
     #menu-char-select .char-status { font-size: 9.5px; }
     #menu-char-note {
+      margin-top: 10px;
       font-size: 11px; color: rgba(255, 210, 190, 0.8);
       letter-spacing: 0.06em;
     }
-    #menu-char-note[hidden] { display: none; }
 
-    .menu-actions {
-      margin-top: 16px;
-      padding-top: 14px;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px;
-    }
-    .menu-actions[hidden] { display: none; }
-    .menu-action-btn {
-      padding: 10px 22px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.06);
+    /* "Click to continue" prompt shown when the game is visible but the pointer is not captured */
+    .menu-continue {
+      position: fixed; left: 50%; bottom: 12vh; z-index: 110;
+      transform: translateX(-50%);
+      padding: 11px 22px;
+      border-radius: 99px;
+      border: 1px solid rgba(255, 122, 36, 0.7);
+      background: rgba(14, 8, 10, 0.82);
       color: #fff;
-      font: 600 12px/1 system-ui, sans-serif;
-      letter-spacing: 0.18em; text-transform: uppercase;
+      font: 600 12px/1 system-ui, -apple-system, sans-serif;
+      letter-spacing: 0.2em; text-transform: uppercase;
+      box-shadow: 0 0 22px rgba(212, 59, 79, 0.35);
       cursor: pointer;
-      transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.2s ease;
     }
-    .menu-action-btn:hover, .menu-action-btn:focus-visible {
-      outline: none;
-      border-color: rgba(255, 130, 60, 0.75);
-      background: rgba(255, 255, 255, 0.11);
-      transform: translateY(-1px);
+    .menu-continue.visible { opacity: 1; pointer-events: auto; }
+    .menu-continue:hover, .menu-continue:focus-visible { border-color: #ff9a52; background: rgba(40, 14, 18, 0.9); outline: none; }
+    .menu-continue:focus-visible { outline: 2px solid #ff9a52; outline-offset: 2px; }
+
+    /* Narrow windows: rail becomes a top strip; pane still scrolls on its own */
+    @media (max-width: 640px) {
+      .menu-body { flex-direction: column; gap: 10px; }
+      .menu-rail { width: auto; flex-direction: row; flex-wrap: wrap; overflow-y: visible; }
+      .menu-rail-gap { display: none; }
+      .menu-rail-btn { padding: 9px 11px; letter-spacing: 0.1em; }
+      .menu-rail-btn.primary { flex: 1 1 auto; }
+      .menu-quit-confirm { grid-template-columns: auto auto auto; align-items: center; }
+      .menu-quit-text { grid-column: auto; }
+      .menu-row { flex-wrap: wrap; }
     }
-    .menu-action-btn.primary {
-      border-color: rgba(235, 72, 84, 0.82);
-      background: linear-gradient(180deg, rgba(212, 59, 79, 0.36) 0%, rgba(255, 96, 24, 0.24) 100%);
-      box-shadow: 0 0 20px rgba(212, 59, 79, 0.28);
+    /* Short windows: tighter chrome so rail and Resume stay comfortably on screen */
+    @media (max-height: 520px) {
+      .menu-panel { padding: 10px 14px; }
+      .menu-header { padding-bottom: 8px; }
+      #menu-subtitle { display: none; }
+      .menu-body { margin-top: 8px; }
+      .menu-rail { gap: 5px; width: 168px; }
+      .menu-rail-btn { padding: 8px 12px; }
     }
-    .menu-action-btn.primary:hover, .menu-action-btn.primary:focus-visible {
-      border-color: #ff7a24;
-      background: linear-gradient(180deg, rgba(226, 66, 86, 0.5) 0%, rgba(255, 108, 30, 0.36) 100%);
-      box-shadow: 0 0 26px rgba(255, 102, 30, 0.45);
+    @media (max-height: 520px) and (max-width: 640px) {
+      .menu-rail { width: auto; }
     }
 
     .title-actions {
@@ -534,6 +619,7 @@
       font-size: 13px; font-weight: 600; letter-spacing: 0.22em; text-transform: uppercase;
     }
     .char-status {
+      min-height: 1.25em; line-height: 1.25;
       font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
       color: rgba(255, 255, 255, 0.6);
     }
@@ -567,7 +653,6 @@
       background:
         radial-gradient(ellipse 85% 65% at 50% 42%, #140507 0%, #070203 48%, #000 100%);
       overflow: hidden;
-      cursor: pointer;
       user-select: none; -webkit-user-select: none;
       transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1);
     }
@@ -784,8 +869,9 @@
       opacity: 0.72;
       transition: left 0.28s ease, right 0.28s ease, opacity 0.28s ease;
     }
-    #title-screen:hover .title-enter,
-    #title-screen:focus-visible .title-enter {
+    .title-enter:hover,
+    .title-enter:focus-visible {
+      outline: none;
       border-color: rgba(235, 72, 84, 0.9);
       background: linear-gradient(180deg, rgba(212, 59, 79, 0.24) 0%, rgba(255, 90, 16, 0.14) 100%);
       box-shadow:
@@ -795,14 +881,13 @@
       transform: translateY(-2px);
       letter-spacing: 0.42em;
     }
-    #title-screen:hover .title-enter::after,
-    #title-screen:focus-visible .title-enter::after {
+    .title-enter:hover::after,
+    .title-enter:focus-visible::after {
       left: 0; right: 0; opacity: 1;
     }
-    #title-screen:active .title-enter {
+    .title-enter:active {
       transform: translateY(0) scale(0.98);
     }
-    #title-screen:focus-visible { outline: none; }
 
     .title-hint {
       color: rgba(255, 255, 255, 0.52);
@@ -911,6 +996,27 @@
       50% { opacity: 0.85; }
     }
 
+    /* Short landscape windows: logo and prompt sit side by side so nothing clips. */
+    @media (max-height: 700px) and (min-aspect-ratio: 11/10) {
+      #title-screen { padding: clamp(10px, 2.5vh, 24px) 20px; gap: 0; }
+      #title-stage { flex-direction: row; gap: clamp(20px, 5vw, 64px); }
+      #title-art-stack { width: calc((100vh - clamp(20px, 5vh, 48px)) * 1262 / 2022); max-height: calc(100vh - clamp(20px, 5vh, 48px)); }
+      #title-prompt { width: min(400px, 46vw); gap: 9px; }
+      #char-select { gap: 8px; }
+      .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); padding: 6px 10px 5px; }
+      .char-name { font-size: 12px; letter-spacing: 0.18em; }
+      .title-actions { gap: 8px; }
+      .title-enter { padding: 10px 34px 10px calc(34px + 0.38em); }
+      .title-controls-btn { padding: 10px 14px; letter-spacing: 0.16em; font-size: 11px; }
+      .title-hint { font-size: 10px; letter-spacing: 0.18em; }
+    }
+    /* Narrow portrait: shrink the art a bit more so the prompt fits underneath. */
+    @media (max-aspect-ratio: 11/10) {
+      #title-art-stack { width: min(70vw, 410px, calc(46vh * 1262 / 2022)); }
+      #title-stage, #title-screen { gap: 14px; }
+      .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); max-width: 190px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       #title-screen,
       #title-stage,
@@ -924,6 +1030,8 @@
       .title-enter::before,
       .title-hint,
       #game-menu,
+      .menu-continue,
+      .menu-rail-btn,
       .menu-panel {
         animation: none !important;
         transition-duration: 0.2s !important;
@@ -933,7 +1041,7 @@
   </style>
 </head>
 <body>
-  <div id="title-screen" role="button" tabindex="0" aria-label="Enter Incendio">
+  <div id="title-screen">
     <canvas id="title-fx-bg" class="title-fx-canvas" aria-hidden="true"></canvas>
     <div id="title-stage">
       <div id="title-art-stack">
@@ -954,9 +1062,9 @@
         </div>
       </div>
       <div id="title-prompt">
-        <div id="char-select" data-no-enter role="radiogroup" aria-label="Choose your character"></div>
-        <div id="char-note" data-no-enter aria-live="polite" hidden></div>
-        <div id="title-mp-bar" data-no-enter>
+        <div id="char-select" role="radiogroup" aria-label="Choose your character"></div>
+        <div id="char-note" aria-live="polite" hidden></div>
+        <div id="title-mp-bar">
           <input id="mp-name-input" type="text" maxlength="16" placeholder="Callsign (optional)" autocomplete="off" spellcheck="false" aria-label="Player callsign" />
           <div id="title-mp-status" aria-live="polite">
             <span class="mp-status-dot" id="title-mp-dot"></span>
@@ -965,9 +1073,9 @@
         </div>
         <div class="title-actions">
           <button type="button" id="title-enter-btn" class="title-enter">Enter</button>
-          <button type="button" id="title-controls-btn" class="title-controls-btn" data-no-enter>Controls</button>
+          <button type="button" id="title-controls-btn" class="title-controls-btn">Settings &amp; Controls</button>
         </div>
-        <span class="title-hint">Click or press Enter to play</span>
+        <span class="title-hint">Press Enter to play</span>
       </div>
     </div>
     <canvas id="title-fx-fg" class="title-fx-canvas" aria-hidden="true"></canvas>
@@ -990,7 +1098,7 @@
   </div>
   <button type="button" id="menu-btn" aria-haspopup="dialog" aria-controls="game-menu" aria-label="Open menu and controls">
     <span class="menu-btn-icon" aria-hidden="true"><span></span><span></span><span></span></span>
-    <span>Controls</span>
+    <span>Menu</span>
     <span class="menu-btn-key">ESC</span>
   </button>
 
@@ -998,179 +1106,212 @@
     <div class="menu-panel">
       <div class="menu-header">
         <div>
-          <div class="menu-eyebrow">Incendio</div>
-          <h2 id="menu-heading">Menu &amp; Controls</h2>
+          <div class="menu-eyebrow">Incendio<span id="menu-status" class="menu-status" data-game-only>Paused</span></div>
+          <h2 id="menu-heading">Menu</h2>
           <p id="menu-subtitle">Press Esc or Resume to return to Midtown</p>
         </div>
         <button type="button" id="menu-close-btn" class="menu-close" aria-label="Close menu">&times;</button>
       </div>
 
-      <div class="controls-grid">
-        <section class="controls-card" aria-label="Movement and combat controls">
-          <h3 class="controls-card-title">Movement &amp; Parkour</h3>
-          <ul class="controls-list">
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">W</kbd><kbd class="keycap">A</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd></span>
-              <span class="controls-desc">Move</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Shift</kbd></span>
-              <span class="controls-desc">Sprint (ground &amp; up walls)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
-              <span class="controls-desc">Jump / Double-jump (hero unique) / Wall-kick</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Hold Shift</kbd></span>
-              <span class="controls-desc">While falling: dive, keeps speed</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Hold Space</kbd></span>
-              <span class="controls-desc">While falling: spread out, slows the fall</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Ctrl</kbd><span class="controls-sep">/</span><kbd class="keycap">V</kbd></span>
-              <span class="controls-desc">Dodge roll / Landing save / Combat cancel</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Move into wall</kbd></span>
-              <span class="controls-desc">Auto-climb, wall-run corners &amp; roof vault</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Roof edge</kbd></span>
-              <span class="controls-desc">Run into the parapet, or stand still by a drop, to perch</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
-              <span class="controls-desc">On a high perch: dive off (hero unique)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
-              <span class="controls-desc">On a wall: boost up it, or hold S to kick off</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Mouse</kbd></span>
-              <span class="controls-desc">Look around (click to capture)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">F</kbd></span>
-              <span class="controls-desc">Melee 3D combo / Air dive strike</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">R</kbd></span>
-              <span class="controls-desc">Web sling &amp; pull (yank / grapple in)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">C</kbd></span>
-              <span class="controls-desc">Signature special (character unique)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd><kbd class="keycap">4</kbd></span>
-              <span class="controls-desc">Quick suit switch (Miles / Gwen / Noir / Peter)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">P</kbd></span>
-              <span class="controls-desc">Point (try it near another player 👀)</span>
-            </li>
-          </ul>
-        </section>
-
-        <section class="controls-card" aria-label="Ember tether swinging controls">
-          <h3 class="controls-card-title">Ember Tether &amp; Swing</h3>
-          <ul class="controls-list">
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">LMB</kbd><span class="controls-sep">/</span><kbd class="keycap">E</kbd></span>
-              <span class="controls-desc">Fire tether &amp; hold to swing</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">W</kbd></span>
-              <span class="controls-desc">Reel in &amp; pump speed</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">A</kbd><span class="controls-sep">/</span><kbd class="keycap">D</kbd></span>
-              <span class="controls-desc">Steer sideways mid-swing</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Hold S</kbd></span>
-              <span class="controls-desc">Brake the swing, then hang upside down</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">RMB</kbd><span class="controls-sep">/</span><kbd class="keycap">Q</kbd></span>
-              <span class="controls-desc">Zip straight to anchor, or down to where you look</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Space</kbd><span class="controls-sep">/</span><kbd class="keycap">Release</kbd></span>
-              <span class="controls-desc">Detach &amp; launch (or Point-Launch off zip roof edge)</span>
-            </li>
-            <li class="controls-row">
-              <span class="controls-keys"><kbd class="keycap">Esc</kbd></span>
-              <span class="controls-desc">Open / close this menu</span>
-            </li>
-          </ul>
-        </section>
-      </div>
-
-      <div class="controls-tips">
-        <span class="controls-tip">Look where you want the swing to carry you.</span>
-        <span class="controls-tip">Release when the rope glows bright on the upswing to fling farther &amp; flip.</span>
-        <span class="controls-tip">Chain jumps on landing for flow tricks, kick off walls mid-air, or tap Space again for each hero's signature air leap. Press X in freefall for a trick, with A or D for variations. Press I to inspect your suit. Orbit with the mouse and zoom with the wheel. Press I again to exit.</span>
-      </div>
-
-      <div class="menu-game-section" data-game-only>
-        <div class="menu-settings-row">
-          <label class="menu-setting" for="menu-sens-input">
-            <span class="menu-setting-label">Mouse Sensitivity</span>
-            <input id="menu-sens-input" type="range" min="0.4" max="2.2" step="0.05" value="1.00" />
-            <span id="menu-sens-value">100%</span>
-          </label>
-          <div class="menu-setting">
-            <span class="menu-setting-label">Sound</span>
-            <button type="button" id="menu-mute-btn" class="menu-toggle-btn" aria-pressed="false">On</button>
+      <div class="menu-body">
+        <nav class="menu-rail" id="menu-rail" aria-label="Menu">
+          <button type="button" id="menu-resume-btn" class="menu-rail-btn primary" data-game-only>Resume</button>
+          <button type="button" class="menu-rail-btn" data-section="suit" aria-controls="menu-sec-suit" data-game-only>Suit</button>
+          <button type="button" class="menu-rail-btn" data-section="settings" aria-controls="menu-sec-settings">Settings</button>
+          <button type="button" class="menu-rail-btn" data-section="controls" aria-controls="menu-sec-controls">Controls</button>
+          <button type="button" id="menu-back-btn" class="menu-rail-btn primary" data-title-only hidden>Back</button>
+          <span class="menu-rail-gap" aria-hidden="true"></span>
+          <button type="button" id="menu-respawn-btn" class="menu-rail-btn" data-game-only>Respawn</button>
+          <button type="button" id="menu-quit-btn" class="menu-rail-btn danger" data-game-only>Quit to Title</button>
+          <div id="menu-quit-confirm" class="menu-quit-confirm" role="group" aria-label="Confirm quit to title" hidden>
+            <span class="menu-quit-text">Quit to title? Your session resets.</span>
+            <button type="button" id="menu-quit-yes" class="menu-rail-btn danger">Quit</button>
+            <button type="button" id="menu-quit-no" class="menu-rail-btn">Cancel</button>
           </div>
-        </div>
-        <div class="menu-settings-row">
-          <label class="menu-setting" for="menu-vol-master">
-            <span class="menu-setting-label">Master volume</span>
-            <input id="menu-vol-master" data-volume="master" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" />
-            <span class="menu-vol-value">100%</span>
-          </label>
-          <label class="menu-setting" for="menu-vol-effects">
-            <span class="menu-setting-label">Effects</span>
-            <input id="menu-vol-effects" data-volume="effects" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" />
-            <span class="menu-vol-value">100%</span>
-          </label>
-          <label class="menu-setting" for="menu-vol-ambience">
-            <span class="menu-setting-label">Ambience</span>
-            <input id="menu-vol-ambience" data-volume="ambience" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" />
-            <span class="menu-vol-value">100%</span>
-          </label>
-        </div>
-        <div class="menu-settings-row">
-          <label class="menu-setting"><span class="menu-setting-label">Graphics</span>
-            <select class="menu-toggle-btn" id="quality">
-              <option value="auto">Adaptive</option><option value="low">Low</option>
-              <option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option>
-            </select>
-          </label>
-          <label class="menu-setting"><input id="fabric" type="checkbox" checked>Suit detail</label>
-          <label class="menu-setting"><span class="menu-setting-label">Camera motion</span>
-            <input id="motion" type="range" min="0" max="100" value="100" style="accent-color:#ff6a1a">
-          </label>
-        </div>
-        <div class="menu-suit-row">
-          <span class="menu-setting-label">Suit</span>
-          <div id="menu-char-select" role="radiogroup" aria-label="Switch character"></div>
-        </div>
-        <div id="menu-char-note" aria-live="polite" hidden></div>
-      </div>
+        </nav>
 
-      <div class="menu-actions" data-game-only>
-        <button type="button" id="menu-respawn-btn" class="menu-action-btn">Respawn on Rooftop</button>
-        <button type="button" id="menu-resume-btn" class="menu-action-btn primary">Resume</button>
-      </div>
-      <div class="menu-actions" data-title-only hidden>
-        <button type="button" id="menu-back-btn" class="menu-action-btn primary">Back to Title</button>
+        <div class="menu-pane" id="menu-pane">
+          <section id="menu-sec-suit" class="menu-section" aria-label="Suit" hidden>
+            <h3 class="menu-section-title">Suit</h3>
+            <p class="menu-section-hint">Choose your hero. Number keys 1-4 switch suits in game.</p>
+            <div id="menu-char-select" role="radiogroup" aria-label="Switch character"></div>
+            <div id="menu-char-note" aria-live="polite" hidden></div>
+          </section>
+
+          <section id="menu-sec-settings" class="menu-section" aria-label="Settings" hidden>
+            <h3 class="menu-section-title">Settings</h3>
+            <div class="menu-setting-list">
+              <label class="menu-row" for="menu-sens-input">
+                <span class="menu-setting-label">Mouse Sensitivity</span>
+                <span class="menu-row-ctl"><input id="menu-sens-input" type="range" min="0.4" max="2.2" step="0.05" value="1.00" /><span id="menu-sens-value">100%</span></span>
+              </label>
+              <div class="menu-row">
+                <span class="menu-setting-label" id="menu-sound-label">Sound</span>
+                <span class="menu-row-ctl"><button type="button" id="menu-mute-btn" class="menu-toggle-btn" aria-pressed="false" aria-labelledby="menu-sound-label menu-mute-btn">On</button></span>
+              </div>
+              <label class="menu-row" for="menu-vol-master">
+                <span class="menu-setting-label">Master volume</span>
+                <span class="menu-row-ctl"><input id="menu-vol-master" data-volume="master" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
+              </label>
+              <label class="menu-row" for="menu-vol-effects">
+                <span class="menu-setting-label">Effects</span>
+                <span class="menu-row-ctl"><input id="menu-vol-effects" data-volume="effects" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
+              </label>
+              <label class="menu-row" for="menu-vol-ambience">
+                <span class="menu-setting-label">Ambience</span>
+                <span class="menu-row-ctl"><input id="menu-vol-ambience" data-volume="ambience" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
+              </label>
+              <label class="menu-row" for="quality">
+                <span class="menu-setting-label">Graphics</span>
+                <span class="menu-row-ctl"><select class="menu-toggle-btn" id="quality">
+                  <option value="auto">Adaptive</option><option value="low">Low</option>
+                  <option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option>
+                </select></span>
+              </label>
+              <label class="menu-row" for="motion">
+                <span class="menu-setting-label">Camera motion</span>
+                <span class="menu-row-ctl"><input id="motion" type="range" min="0" max="100" value="100" style="accent-color:#ff6a1a"></span>
+              </label>
+              <label class="menu-row" for="fabric">
+                <span class="menu-setting-label">Suit detail</span>
+                <span class="menu-row-ctl"><input id="fabric" type="checkbox" checked></span>
+              </label>
+              <label class="menu-row" for="tutorial-toggle">
+                <span class="menu-setting-label">Swing tutorial</span>
+                <span class="menu-row-ctl"><input id="tutorial-toggle" type="checkbox" checked></span>
+              </label>
+            </div>
+          </section>
+
+          <section id="menu-sec-controls" class="menu-section" aria-label="Controls" hidden>
+            <h3 class="menu-section-title">Controls</h3>
+            <div class="controls-grid">
+          <section class="controls-card" aria-labelledby="menu-ctl-basics">
+            <h4 class="controls-card-title" id="menu-ctl-basics">Basics</h4>
+            <ul class="controls-list">
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">W</kbd><kbd class="keycap">A</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd></span>
+                <span class="controls-desc">Move</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Shift</kbd></span>
+                <span class="controls-desc">Sprint (ground &amp; up walls)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
+                <span class="controls-desc">Jump / Double-jump (hero unique) / Wall-kick</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Mouse</kbd></span>
+                <span class="controls-desc">Look around (click to capture)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Ctrl</kbd><span class="controls-sep">/</span><kbd class="keycap">V</kbd></span>
+                <span class="controls-desc">Dodge roll / Landing save / Combat cancel</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">1</kbd><kbd class="keycap">2</kbd><kbd class="keycap">3</kbd><kbd class="keycap">4</kbd></span>
+                <span class="controls-desc">Quick suit switch (Miles / Gwen / Noir / Peter)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Esc</kbd></span>
+                <span class="controls-desc">Open / close this menu</span>
+              </li>
+            </ul>
+          </section>
+          <section class="controls-card" aria-labelledby="menu-ctl-swing">
+            <h4 class="controls-card-title" id="menu-ctl-swing">Ember Tether &amp; Swing</h4>
+            <ul class="controls-list">
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">LMB</kbd><span class="controls-sep">/</span><kbd class="keycap">E</kbd></span>
+                <span class="controls-desc">Fire tether &amp; hold to swing</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">W</kbd></span>
+                <span class="controls-desc">Reel in &amp; pump speed</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">A</kbd><span class="controls-sep">/</span><kbd class="keycap">D</kbd></span>
+                <span class="controls-desc">Steer sideways mid-swing</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Hold S</kbd></span>
+                <span class="controls-desc">Brake the swing, then hang upside down</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">RMB</kbd><span class="controls-sep">/</span><kbd class="keycap">Q</kbd></span>
+                <span class="controls-desc">Zip straight to anchor, or down to where you look</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Space</kbd><span class="controls-sep">/</span><kbd class="keycap">Release</kbd></span>
+                <span class="controls-desc">Detach &amp; launch (or Point-Launch off zip roof edge)</span>
+              </li>
+              <li class="controls-row controls-row-tip"><span class="controls-keys" aria-hidden="true"><span class="controls-dot"></span></span><span class="controls-desc">Look where you want the swing to carry you.</span></li>
+              <li class="controls-row controls-row-tip"><span class="controls-keys" aria-hidden="true"><span class="controls-dot"></span></span><span class="controls-desc">Release when the rope glows bright on the upswing to fling farther &amp; flip.</span></li>
+            </ul>
+          </section>
+          <section class="controls-card" aria-labelledby="menu-ctl-combat">
+            <h4 class="controls-card-title" id="menu-ctl-combat">Combat</h4>
+            <ul class="controls-list">
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">F</kbd></span>
+                <span class="controls-desc">Melee 3D combo / Air dive strike</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">R</kbd></span>
+                <span class="controls-desc">Web sling &amp; pull (yank / grapple in)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">C</kbd></span>
+                <span class="controls-desc">Signature special (character unique)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">P</kbd></span>
+                <span class="controls-desc">Point (try it near another player 👀)</span>
+              </li>
+            </ul>
+          </section>
+          <section class="controls-card" aria-labelledby="menu-ctl-advanced">
+            <h4 class="controls-card-title" id="menu-ctl-advanced">Advanced</h4>
+            <ul class="controls-list">
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Hold Shift</kbd></span>
+                <span class="controls-desc">While falling: dive, keeps speed</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Hold Space</kbd></span>
+                <span class="controls-desc">While falling: spread out, slows the fall</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Move into wall</kbd></span>
+                <span class="controls-desc">Auto-climb, wall-run corners &amp; roof vault</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Roof edge</kbd></span>
+                <span class="controls-desc">Run into the parapet, or stand still by a drop, to perch</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
+                <span class="controls-desc">On a high perch: dive off (hero unique)</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
+                <span class="controls-desc">On a wall: boost up it, or hold S to kick off</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">X</kbd></span>
+                <span class="controls-desc">Press X in freefall for a trick, with A or D for variations</span>
+              </li>
+              <li class="controls-row">
+                <span class="controls-keys"><kbd class="keycap">I</kbd></span>
+                <span class="controls-desc">Inspect your suit: orbit with the mouse, zoom with the wheel, press I again to exit</span>
+              </li>
+              <li class="controls-row controls-row-tip"><span class="controls-keys" aria-hidden="true"><span class="controls-dot"></span></span><span class="controls-desc">Chain jumps on landing for flow tricks, kick off walls mid-air, or tap Space again for each hero's signature air leap.</span></li>
+            </ul>
+          </section>
+            </div>
+          </section>
+        </div>
       </div>
     </div>
   </div>
