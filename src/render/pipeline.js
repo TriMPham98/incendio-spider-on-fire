@@ -95,7 +95,6 @@ const TIERS = [
 export function createPipeline(renderer, scene, camera) {
   envRuntime.camera = camera;
 
-  const dpr = window.devicePixelRatio || 1;
   const size = new THREE.Vector2();
   renderer.getSize(size);
 
@@ -144,8 +143,9 @@ export function createPipeline(renderer, scene, camera) {
 
   function applyTier(log) {
     const t = TIERS[tier];
-    const pr = Math.min(dpr, t.pr);
+    const pr = Math.min(window.devicePixelRatio || 1, t.pr);
     renderer.setPixelRatio(pr);
+    renderer.setSize(w, h);
     composer.setPixelRatio(pr);
     composer.setSize(w, h);
     renderer.shadowMap.enabled = tier < 3;
