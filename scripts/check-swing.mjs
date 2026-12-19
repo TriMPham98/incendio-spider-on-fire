@@ -350,7 +350,7 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
 
 // Climbing out of the bottom the hero coils into a wide crouch; letting go opens both arms into a soar,
 // held over the top and gone once the fall is on. A release flip opens into the same pose.
-for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio', 'someone new']) {
   for (const hand of [0, 1]) {
     const rig = buildHero(), root = new THREE.Group(), dt = 1 / 60;
     root.add(rig.group);
@@ -371,7 +371,7 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
     check(`${charId} hand ${hand} climb: free arm cocked out (rad)`, free, 0.7, 1.7);
     const coast = (from) => (i) => ({ swinging: false, vy: from - GRAVITY * i * dt });
     step(24, coast(8)); // still close to the top
-    check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, charId === 'peter' ? 2.3 : 1.6); // peter's elbows go above the shoulder
+    check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, 2.3);
     check(`${charId} hand ${hand} coast: knees apart (rad)`, knees(), 0.35, 1.2);
     step(60, { swinging: false, vy: -20 });
     check(`${charId} hand ${hand} coast: gone in the fall`, rig._soar, 0, 0.02);

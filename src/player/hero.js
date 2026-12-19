@@ -326,27 +326,32 @@ const AIR_POSES = {
 const AIR_KEYS = Object.keys(AIR_POSES.incendio.rise);
 const _airPose = {};
 
-// Coasting after letting go of a swing: arms thrown wide and high, knees splayed, feet drawn together
-// under the hips. Held while rising and over the top, then it melts into the fall.
+// Coasting after letting go of a swing: the classic poster leap. Chest pitched over with the head down between
+// the shoulders, long open arms with the palms down, the whole body banked under the arm that held the web. One
+// knee thrown wide, the other tucked in front, toes pointed. Held while rising and over the top, then it melts
+// into the fall.
 // hold (0..1): how far steering, the glance at the next web point and the drift of the air are kept from
 // pulling the shape apart; pitch, roll: rad the whole body tips forward and sideways while it
-// is held. A held pose is written for a web let go with the model's right hand (swingHand 0), and mirrored.
+// is held. Written for a web let go with the model's right hand (swingHand 0), and mirrored for the other.
+const SOAR = { lArm: -0.55, rArm: -0.55, lArmZ: -1.95, rArmZ: 1.95, lArmY: -0.25, rArmY: 0.25, lFore: -0.3, rFore: -0.3, lLeg: -1.7, rLeg: -1.45, lLegZ: -0.46, rLegZ: 0.95, lKnee: 2.15, rKnee: 2.1, lFoot: 0.65, rFoot: 0.65, lHand: -0.1, rHand: -0.1, lean: 0.7, twist: 0, headX: 0.45, kneeOut: 0.38, hold: 1, pitch: 0.5, roll: -0.36 };
+// Every hero soars like this, new ones included, with no entry needed here. Only what a hero does differently is listed.
 const SOAR_POSES = {
-  // the classic poster leap: chest pitched over with the head down between the shoulders, long open arms with the
-  // palms down, the whole body banked under the arm that held the web. One knee thrown wide, the other tucked
-  // in front, toes pointed
-  peter: { lArm: -0.55, rArm: -0.55, lArmZ: -1.95, rArmZ: 1.95, lArmY: -0.25, rArmY: 0.25, lFore: -0.3, rFore: -0.3, lLeg: -1.7, rLeg: -1.45, lLegZ: -0.46, rLegZ: 0.95, lKnee: 2.15, rKnee: 2.1, lFoot: 0.65, rFoot: 0.65, lHand: -0.1, rHand: -0.1, lean: 0.7, twist: 0, headX: 0.45, kneeOut: 0.38, hold: 1, pitch: 0.5, roll: -0.36 },
-  miles: { lArm: -2.35, rArm: -2.35, lArmZ: -1.28, rArmZ: 1.28, lArmY: 0, rArmY: 0, lFore: -0.35, rFore: -0.35, lLeg: -1.5, rLeg: -1.15, lLegZ: -0.7, rLegZ: 0.7, lKnee: 1.8, rKnee: 1.55, lFoot: 0.4, rFoot: 0.4, lHand: 0.1, rHand: 0.1, lean: 0.26, twist: 0, headX: 0.08, kneeOut: 0.67 },
-  gwen: { lArm: -2.25, rArm: -2.25, lArmZ: -1.32, rArmZ: 1.32, lArmY: 0, rArmY: 0, lFore: -0.22, rFore: -0.22, lLeg: -1.4, rLeg: -1.15, lLegZ: -0.58, rLegZ: 0.58, lKnee: 1.95, rKnee: 1.75, lFoot: 0.85, rFoot: 0.85, lHand: 0.1, rHand: 0.1, lean: 0.12, twist: 0, headX: 0.04, kneeOut: 0.70 },
-  noir: { lArm: -2.05, rArm: -2.05, lArmZ: -1.0, rArmZ: 1.0, lArmY: 0, rArmY: 0, lFore: -0.85, rFore: -0.85, lLeg: -1.45, rLeg: -1.3, lLegZ: -0.55, rLegZ: 0.55, lKnee: 1.9, rKnee: 1.8, lFoot: 0.1, rFoot: 0.1, lHand: 0.1, rHand: 0.1, lean: 0.44, twist: 0, headX: 0.16, kneeOut: 0.57 },
-  incendio: { lArm: -2.3, rArm: -2.3, lArmZ: -1.15, rArmZ: 1.15, lArmY: 0, rArmY: 0, lFore: -0.4, rFore: -0.4, lLeg: -1.4, rLeg: -1.3, lLegZ: -0.62, rLegZ: 0.62, lKnee: 1.75, rKnee: 1.7, lFoot: 0.4, rFoot: 0.4, lHand: 0.1, rHand: 0.1, lean: 0.3, twist: 0, headX: 0.1, kneeOut: 0.72 },
+  // looser: banked harder, the low arm trailing, the wide leg kicked out longer
+  miles: { ...SOAR, rArmZ: 1.8, rFore: -0.45, rKnee: 1.8, roll: -0.44 },
+  // a dancer's line: straighter arms, softer hunch, toes fully pointed
+  gwen: { ...SOAR, lFore: -0.15, rFore: -0.15, lean: 0.58, headX: 0.32, kneeOut: 0.24, lFoot: 0.95, rFoot: 0.95 },
+  // heavier: elbows bent, hunched lower, less of a bank, the face kept clear of the hat brim
+  noir: { ...SOAR, lFore: -0.5, rFore: -0.5, lean: 0.78, headX: 0.2, roll: -0.28, lFoot: 0.4, rFoot: 0.4 },
 };
 const mirrorPose = (p) => Object.fromEntries(Object.keys(p).map((key) => {
   const from = key[0] === 'l' && key !== 'lean' ? 'r' + key.slice(1) : key[0] === 'r' && key !== 'roll' ? 'l' + key.slice(1) : key;
   return [key, /^[lr].*[YZ]$|^twist$|^roll$/.test(key) ? -p[from] : p[from]];
 }));
-const SOAR_MIRRORED = Object.fromEntries(Object.entries(SOAR_POSES).filter(([, p]) => p.hold).map(([id, p]) => [id, mirrorPose(p)]));
-const soarPose = (id, hand) => (hand === 1 && SOAR_MIRRORED[id]) || SOAR_POSES[id] || SOAR_POSES.incendio;
+const SOAR_MIRRORED = new Map([SOAR, ...Object.values(SOAR_POSES)].map((p) => [p, mirrorPose(p)]));
+const soarPose = (id, hand) => {
+  const p = SOAR_POSES[id] ?? SOAR;
+  return hand === 1 ? SOAR_MIRRORED.get(p) : p;
+};
 const SOAR_FADE = [3, 13]; // m/s of fall over which it goes
 
 const _pose = new Array(15).fill(0);
@@ -1149,7 +1154,7 @@ export function animate(rig, dt, s) {
       for (const key of AIR_KEYS) _jumpPose[key] += (soar[key] - _jumpPose[key]) * k;
       _jumpPose.lLegY += (-soar.kneeOut - _jumpPose.lLegY) * k;
       _jumpPose.rLegY += (soar.kneeOut - _jumpPose.rLegY) * k;
-      held = k * (soar.hold ?? 0); heldPitch = soar.pitch ?? 0; heldRoll = soar.roll ?? 0;
+      held = k * (soar.hold); heldPitch = soar.pitch; heldRoll = soar.roll;
     }
     lArm = _jumpPose.lArm; rArm = _jumpPose.rArm;
     lArmZ = _jumpPose.lArmZ; rArmZ = _jumpPose.rArmZ;
@@ -1191,7 +1196,7 @@ export function animate(rig, dt, s) {
     const wind = smooth(10, 52, airSpeed);
     const soar = soarPose(charId, rig._soarHand);
     const soarW = rig._soar * (1 - diveW) * (1 - spreadW);
-    held = soarW * (soar.hold ?? 0); heldPitch = soar.pitch ?? 0; heldRoll = soar.roll ?? 0;
+    held = soarW * (soar.hold); heldPitch = soar.pitch; heldRoll = soar.roll;
     falling = freeAir ? (1 - diveW) * (1 - 0.8 * soarW) : 0; // a dive or a soar is held tight; tricks and flips pose every limb
 
     // Blend base neutral progression (rise -> fall -> term), then blend toward dive or spread
