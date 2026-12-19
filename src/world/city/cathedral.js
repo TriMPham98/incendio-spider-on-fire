@@ -1,3 +1,4 @@
+import { limestone, stainedGlass } from './finishes.js';
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
 
@@ -31,16 +32,22 @@ function roseWindow() {
   }
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(2.6, 2, 1.8) });
+  return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(1.6, 1.24, 1.15) });
 }
 
-export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
+export function buildCathedral(scene, { box, solid, geo, beam, collider, pool }, random) {
+  const stonework = limestone(scene,random);
+  const glasswork = stainedGlass(scene);
+  function masonry(...args){
+    stonework.stone(...args);
+    collider(...args.slice(0,6));
+  }
   const ivory = 0xfff0d9,
     pearl = 0xe0d6c9,
     trim = 0xafaaa7,
     slate = 0x354560;
   const gold = 0xffbc50,
-    wood = 0x743b24;
+    wood = 0x562b22;
   const sides = [-1, 1];
   WORLD.mapFootprints.push({ x0: -15, x1: 15, z0: -29, z1: 16, h: 64, kind: 'landmark' });
 
@@ -60,8 +67,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
     s.quadraticCurveTo(a, t + w * 0.4, 0, h);
     s.quadraticCurveTo(-a, t + w * 0.4, -a, t);
     s.closePath();
-    const pane = new THREE.ShapeGeometry(s, 5).rotateY(angle).translate(x, y, z);
-    geo(pane, color, true);
+    glasswork.pane(new THREE.ShapeGeometry(s, 5),w,color).rotateY(angle).translate(x,y,z);
     const point = (u, v) => [x + Math.cos(angle) * u, y + v, z - Math.sin(angle) * u];
     const outline = s.getPoints(5);
     for (let i = 1; i < outline.length; i++) {
@@ -82,15 +88,15 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
 
   // Raised marble floor and open south portal. No enclosing collider across the nave.
   solid(0, 0.18, -7, 30, 1.2, 44, pearl);
-  for (let i = 0; i < 8; i++) solid(0, 0.18, 15.4 + 0.8 * i, 17 + i, (8 - i) * 0.15, 0.8, ivory);
-  solid(0, 1.38, -28.5, 30, 22, 1, pearl);
-  solid(0, 10, 14, 16, 13.4, 1, pearl);
+  for (let i = 0; i < 8; i++) masonry(0, 0.18, 15.4 + 0.8 * i, 17 + i, (8 - i) * 0.15, 0.8, ivory);
+  masonry(0, 1.38, -28.5, 30, 22, 1, pearl);
+  masonry(0, 10, 14, 16, 13.4, 1, pearl);
   for (const s of sides) {
-    solid(s * 5.8, 1.38, 14, 4.4, 8.62, 1, ivory);
-    solid(s * 14.5, 1.38, -7, 1, 22, 42, pearl);
+    masonry(s * 5.8, 1.38, 14, 4.4, 8.62, 1, ivory);
+    masonry(s * 14.5, 1.38, -7, 1, 22, 42, pearl);
     // Twin bell towers, openwork crowns and crocketed corner pinnacles.
     const x = s * 11.6;
-    solid(x, 1.38, 12, 7.6, 36.62, 8, pearl);
+    masonry(x, 1.38, 12, 7.6, 36.62, 8, pearl);
     for (const y of [2, 10, 21, 23, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
     for (const dx of [-3.5, 3.5])
       for (const z of [8, 16]) {
@@ -136,12 +142,12 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
           );
         }
       const bz = z - 3;
-      solid(18 * s, 0.18, bz, 1.3, 10, 1.4, pearl);
+      masonry(18 * s, 0.18, bz, 1.3, 10, 1.4, pearl);
       pinnacle(18 * s, 10, bz, 0.96, 4);
       beam([18 * s, 9, bz], [14.5 * s, 18, bz], 0.54, ivory);
       box(15 * s, 1.38, bz, 1.1, 23, 1.1, ivory);
       pinnacle(15 * s, 24, bz, 0.8, 4);
-      solid(9 * s, 1.38, bz, 1, 14, 1, ivory);
+      masonry(9 * s, 1.38, bz, 1, 14, 1, ivory);
       for (const y of [1.4, 14.5]) box(9 * s, y, bz, 1.5, 0.65, 1.5, trim);
       const rib = new THREE.QuadraticBezierCurve3(
         new THREE.Vector3(9 * s, 15, bz),
@@ -173,7 +179,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
       box(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
     }
   }
-  solid(0, 23, -7, 30, 0.4, 44, trim);
+  masonry(0, 23, -7, 30, 0.4, 44, trim);
   for (const z of [-29, 14.5]) {
     const gable = new THREE.Shape();
     gable.moveTo(-15, 23);
@@ -197,20 +203,87 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
   }
   box(0, 29, 15.1, 0.36, 5, 0.36, ivory);
   box(0, 32.4, 15.1, 2.5, 0.36, 0.36, ivory);
-  box(0, 1.39, -4, 3.8, 0.02, 36, 0xa41835);
-  solid(0, 1.38, -23, 6, 1.3, 2, ivory);
+  box(0, 1.39, -4, 3.8, 0.02, 36, 0x85102b);
+  masonry(0, 1.38, -23, 6, 1.3, 2, ivory);
   box(0, 3, -27, 0.42, 9, 0.38, gold, true);
   box(0, 9, -27, 4, 0.48, 0.38, gold, true);
   for (const x of [-2.6, -2, 2, 2.6]) {
     box(x, 2.68, -23, 0.14, 0.8, 0.14, ivory);
     geo(new THREE.SphereGeometry(0.13, 8, 5).scale(1, 2, 1).translate(x, 3.58, -23), gold, true);
   }
+  // Inlaid runner, carved pew ends and paired banks of pendant lanterns.
+  for (const s of sides) {
+    for(const edge of [1.62,1.82]) box(s*edge,1.412,-4,.05,.008,36,0xe5aa45);
+    for(let i=0;i<10;i++){
+      const z=9-i*2.9;
+      box(s*5,2.54,z+.32,5.52,.09,.23,0xb67936);
+      for(const x of [2.36,7.64]){
+        box(s*x,1.38,z,.19,1.31,1,0x4a241c);
+        geo(new THREE.SphereGeometry(.15,8,6).translate(s*x,2.74,z+.32),0xb67936);
+      }
+    }
+    for(let i=0;i<6;i++){
+      const z=6-i*6, x=s*6;
+      box(x,10,z,.065,13,.065,0x282339);
+      geo(new THREE.CylinderGeometry(.48,.34,1.4,8).translate(x,9.4,z),0xffae42,true);
+      for(const y of [8.7,10.1]) geo(new THREE.CylinderGeometry(.55,.55,.12,8).translate(x,y,z),0x865428);
+      for(const dx of [-.32,.32])box(x+dx,8.7,z+.24,.045,1.4,.05,0x412d25);
+      pool(s*10,1.394,z,7,8,[0xff6425,0x367bff,0xd32b42][i%3],.27);
+    }
+    // Deep reveals around the main door and fluted shafts on each tower.
+    for(const dx of [-2.78,0,2.78]){
+      const x=s*11.6+dx;
+      box(x,2,16.2,.28,35,.38,ivory);
+      for(const y of [2,9.8,21,23,35.7,37.4])box(x,y,16.36,.61,.36,.56,trim);
+    }
+    for(const y of [2.6,10.5,22.5,36.5]){
+      box(s*11.6,y,12,8.5,.14,8.9,trim);
+      box(s*11.6,y+.14,12,8.4,.13,8.8,ivory);
+    }
+    for(let i=0;i<6;i++){
+      const y=40+i*3.5;
+      const r=(63-y)*.17;
+      geo(new THREE.CylinderGeometry(r+.12,r+.2,.23,8).translate(s*11.6,y,12),trim);
+    }
+    for(const y of [3.2,8.6]){
+      box(s*5.6,y,15.5,.53,.93,.42,0xffae47,true);
+      for(const dy of [-.05,.93])box(s*5.6,y+dy,15.5,.73,.12,.65,0x714319);
+      pool(s*5.6,y+.45,15.78,4,5,0xff8d24,.65,true);
+    }
+    for(const z of [14.2,15.3]) {
+      box(s*3.62,1.39,z,.18,8.58,.2,0x724624);
+      for(const y of [1.39,9.55])box(s*3.8,y,z,.65,.4,.48,ivory);
+    }
+    for(let i=0;i<5;i++){
+      const x=s*(5+i*1.28);
+      const h=11-Math.abs(i-1)*1.6;
+      box(x,1.4,-27.32,.95,h,.5,0x50352c);
+      box(x,1.4,-27,.11,h,.1,0xd9a25e);
+      pinnacle(x,1.4+h,-27.32,.65,2);
+    }
+    box(s*2.75,1.4,-21.96,.23,1.26,.13,0xbd8b43);
+    for(const y of [1.45,2.51])box(0,y,-21.94,5.6,.11,.12,0xbd8b43);
+  }
+  // Radiating spokes around the sanctuary cross.
+  for(let i=0;i<48;i++){
+    const a=i*Math.PI/24,r=i%2?4.3:5.1;
+    beam([Math.cos(a)*.8,9+Math.sin(a)*.8,-27.6],[Math.cos(a)*r,9+Math.sin(a)*r,-27.6],.034,0xd29539);
+  }
+  pool(0,9,-27.24,11,12,0xff991d,.46,true);
+  pool(0,18.6,15.22,14,14,0xffb75d,.18,true);
+  pool(0,.2,21.6,19,9,0xff982a,.29);
+  for(const x of [-11.6,11.6]) {
+    pool(x,5,16.58,8,15,0xff9734,.23,true);
+    pool(x,28,16.58,8,17,0xffbc4b,.19,true);
+  }
+  stonework.finish();
+  glasswork.finish();
   for (const [y, z, power] of [
     [6, -21, 200],
-    [7, 5, 230],
-    [10, 24, 540],
+    [7, 5, 145],
+    [8, 21, 360],
   ]) {
-    const light = new THREE.PointLight(0xffbc71, power, 36);
+    const light = new THREE.PointLight(0xffb765, power, 36);
     light.position.set(0, y, z);
     scene.add(light);
   }

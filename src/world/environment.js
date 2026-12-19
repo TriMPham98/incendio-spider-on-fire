@@ -125,7 +125,7 @@ function buildMidtownBackdrop(scene) {
     map: tex.map,
     emissiveMap: tex.emissiveMap,
     emissive: 0xffffff,
-    emissiveIntensity: 0.48,
+    emissiveIntensity: 0.28,
     roughness: 0.85,
   });
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
@@ -160,7 +160,7 @@ function patchFogChunks(moonDir) {
 	vec3 fogDirN = vFogDir / max( length( vFogDir ), 0.001 );
 	float cityGlow = pow( 1.0 - abs( fogDirN.y ), 6.0 );
 	float moonGlow = pow( max( dot( fogDirN, ${md} ), 0.0 ), 24.0 );
-	vec3 fogCol = fogColor + vec3( 0.075, 0.042, 0.05 ) * cityGlow + vec3( 0.03, 0.035, 0.05 ) * moonGlow;
+	vec3 fogCol = fogColor + vec3( 0.023, 0.038, 0.09 ) * cityGlow + vec3( 0.03, 0.035, 0.05 ) * moonGlow;
 	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogCol, fogFactor );
 #endif`;
 }
@@ -228,7 +228,7 @@ export function createEnvironment(scene, renderer) {
     THREE.MathUtils.degToRad(-20),
   );
   patchFogChunks(moonDir);
-  scene.fog = new THREE.FogExp2(new THREE.Color(0x081a3a), 0.0036);
+  scene.fog = new THREE.FogExp2(new THREE.Color(0x081a3a), 0.0045);
 
   const sky = createNightSky(moonDir);
 
@@ -260,11 +260,11 @@ export function createEnvironment(scene, renderer) {
   scene.add(sky);
 
   // Night ambient: deep navy sky above, warm screen/streetlight bounce from the street below
-  const hemi = new THREE.HemisphereLight(0x688bbc, 0x89654a, 1.05);
+  const hemi = new THREE.HemisphereLight(0x5377b9, 0x745142, 0.89);
   scene.add(hemi);
 
   // Cool moonlight: the single shadow caster, tightly fitted over the compact Midtown block
-  const moon = new THREE.DirectionalLight(0xb5caff, 1.15);
+  const moon = new THREE.DirectionalLight(0xaccaff, 1.02);
   moon.position.copy(moonDir).multiplyScalar(280);
   moon.target.position.set(0, 15, 0);
   moon.castShadow = true;

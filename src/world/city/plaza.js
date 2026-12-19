@@ -1,3 +1,4 @@
+import { walkers } from './walkers.js';
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
 
@@ -36,17 +37,26 @@ export function makeSign(scene, { box }, text, x, y, z, angle) {
   for (const dy of [-7, 7]) box(x, y + dy, z, side ? 0.4 : 31, 0.24, side ? 31 : 0.4, 0xff1733, true);
   return {
     update(t) {
-      mesh.material.color.setScalar(1.55 + 0.32 * Math.sin(t * 2 + x + z));
+      mesh.material.color.setScalar(1.16 + 0.16 * Math.sin(t * 2 + x + z));
     },
   };
 }
 
-export function buildPlaza(scene, { box, solid, geo, beam, collider }, rng) {
+export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng) {
   const iron = 0x222b36,
-    brass = 0xffd189;
+    brass = 0xffbe78;
   const sides = [-1, 1];
   function tree(x, y, z) {
     solid(x, y, z, 0.48, 4, 0.48, 0x574339);
+    for(let i=0;i<28;i++){
+      const a=i*1.7,r=1.5+Math.sin(i*.92)*.44;
+      const leaf=new THREE.IcosahedronGeometry(.94,0).scale(1.12,1.16,1);
+      geo(leaf.translate(x+1.36*r*Math.sin(a),y+4.1+(i%5)*.57,z+r*Math.cos(a)), [0x235743,0x35705c,0x173d3c][i%3]);
+    }
+    for(let i=0;i<24;i++){
+      const a=i*.96;
+      geo(new THREE.SphereGeometry(.054,4,3).translate(x+.325*Math.sin(a),y+.42+i*.12,z+.325*Math.cos(a)),0xffcc73,true);
+    }
     for (const dx of [-1.1, 0, 1.1]) {
       const leaves = new THREE.IcosahedronGeometry(1.9 + rng() * 0.6, 1);
       geo(leaves.translate(x + dx, y + 5.8 - Math.abs(dx), z + rng() - 0.5), dx ? 0x255742 : 0x427960);
@@ -58,6 +68,10 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider }, rng) {
       solid(x, 0.18, z, 8, 0.36, 11, 0xb5ad96);
       box(x, 0.54, z, 7.5, 0.13, 10.5, 0x326044);
       tree(x, 0.67, z);
+      for(const sign of [-1,1])for(let k=-4;k<=4;k++){
+        geo(new THREE.IcosahedronGeometry(.74,0).scale(.9,.74,1).translate(x+3*sign,1,z+k),k%2?0x2c5a42:0x407557);
+        box(x+3*sign,1.47,z+k,.12,.1,.12,k%2?0xffb074:0xfd557b,true);
+      }
       solid(x, 0.18, z + 6.5, 4, 0.53, 0.8, 0x925639);
       box(x, 0.7, z + 6.2, 4, 0.59, 0.17, 0x925639);
     }
@@ -100,8 +114,14 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider }, rng) {
           [n, curb],
         ]) {
           box(x, 0.16, z, 0.15, 5.8, 0.15, iron);
-          box(x, 5.9, z, 0.55, 0.85, 0.55, brass, true);
-          box(x, 6.75, z, 0.78, 0.12, 0.78, iron);
+          geo(new THREE.CylinderGeometry(.2,.38,.76,8).translate(x,.56,z),iron);
+          geo(new THREE.CylinderGeometry(.39,.26,.88,6).translate(x,6.28,z),brass,true);
+          geo(new THREE.ConeGeometry(.58,.45,6).translate(x,6.93,z),iron);
+          for(const y of [1.05,5.79,6.7])box(x,y,z,.52,.095,.52,iron);
+          for(const dx of [-.22,.22])box(x+dx,5.83,z+.22,.045,.89,.045,iron);
+          const inPlaza=Math.max(Math.abs(x),Math.abs(z))<40;
+          pool(x,inPlaza?.194:.174,z,11,11,0xffb057,.22);
+          pool(x,6.2,z+.38,3,3,0xffc276,.32,true);
         }
       }
       for (const cross of WORLD.streets)
@@ -109,7 +129,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider }, rng) {
           const z = cross + dir * 11.5;
           box(curb, 0.18, z, 0.17, 5, 0.17, iron);
           box(curb, 4, z, 0.62, 1.7, 0.62, 0xeba62c);
-          box(curb, 5.85, z, 2.7, 0.6, 0.14, 0x097046);
+
           for (const [dy, color] of [
             [4.3, 0x39ff92],
             [5.35, 0xff1532],
@@ -141,32 +161,9 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider }, rng) {
   const dummy = new THREE.Object3D();
   const broken = new Map();
   scene.add(crates);
-  const people = new THREE.InstancedMesh(
-    new THREE.CapsuleGeometry(0.26, 0.91, 3, 6),
-    new THREE.MeshStandardMaterial(),
-    48,
-  );
-  const heads = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.21, 7, 5),
-    new THREE.MeshStandardMaterial({ color: 0xd99b79 }),
-    48,
-  );
-  for (let i = 0; i < 48; i++) people.setColorAt(i, new THREE.Color([0xcb3449, 0x4d6693, 0x29283e, 0xdda559][i % 4]));
-  people.frustumCulled = heads.frustumCulled = false;
-  scene.add(people, heads);
-  function update(t, player, tier) {
-    people.count = heads.count = [48, 36, 24, 12][tier];
-    for (let i = 0; i < people.count; i++) {
-      const c = (i % 2 ? 1 : -1) * 38;
-      const n = 34 * Math.sin(t * 0.043 + i * 7.31);
-      dummy.position.set(i % 4 < 2 ? c : n, 0.9 + 0.04 * Math.sin(t * 8 + i), i % 4 < 2 ? n : c);
-      dummy.updateMatrix();
-      people.setMatrixAt(i, dummy.matrix);
-      dummy.position.y += 0.84;
-      dummy.updateMatrix();
-      heads.setMatrixAt(i, dummy.matrix);
-    }
-    people.instanceMatrix.needsUpdate = heads.instanceMatrix.needsUpdate = true;
+  const updateWalkers=walkers(scene);
+  function update(t,player,tier){
+    updateWalkers(t,tier);
     const pos = player.object.position;
     props.forEach(([x, z], i) => {
       if (player.combat.active && pos.y < 3 && Math.hypot(pos.x - x, pos.z - z) < 3 && !broken.has(i))
