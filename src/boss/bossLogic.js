@@ -12,6 +12,9 @@
 //
 // All times are seconds; positions are world metres (feet for players).
 
+// Off for now: Kingpin stays dormant however close players get. Set true to bring the fight back.
+export const AGGRO_ENABLED = false;
+
 export const ARENA = { x: 0, y: 0.16, z: -47, aggro: 42, leash: 150 };
 export const BOSS_SCALE = 3.3; // the skinned model is fitted to 2.15 m, so he stands ~7 m tall
 export const BOSS_HIT = { radius: 3.4, height: 7.2, chest: 4.6 }; // cylinder bolts can strike
@@ -149,7 +152,7 @@ export function createBossAuthority({ random = Math.random } = {}) {
 
     switch (st) {
       case 'dormant':
-        if (players.some((p) => dist2(p, ARENA.x, ARENA.z) < ARENA.aggro ** 2)) startFight(players.length);
+        if (AGGRO_ENABLED && players.some((p) => dist2(p, ARENA.x, ARENA.z) < ARENA.aggro ** 2)) startFight(players.length);
         break;
       case 'intro':
         if (tm >= INTRO_TIME) beginShield(players.length);

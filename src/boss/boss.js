@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildHero, lerpAngle } from '../player/hero.js';
 import { createCharacterSkin, preloadCharacter } from '../player/characterRig.js';
 import {
-  createBossAuthority, attackEnd, ARENA, ATTACKS, BOSS_HIT, BOSS_SCALE, BOLT_DMG, DIVE_DMG,
+  createBossAuthority, AGGRO_ENABLED, attackEnd, ARENA, ATTACKS, BOSS_HIT, BOSS_SCALE, BOLT_DMG, DIVE_DMG,
 } from './bossLogic.js';
 import { createBossHud } from './bossHud.js';
 import { getCharacterStyle } from '../player/attackData.js';
@@ -925,7 +925,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
         hp: s.hp, mhp: s.mhp, shielded: shieldOn,
         phaseLabel: st === 'defeated' ? 'Defeated' : `Phase ${s.ph + 1}/3${s.mode === 'coop' ? ` · Co-op ×${crew}` : ''}`,
       },
-      status: st === 'dormant' && started
+      status: st === 'dormant' && started && AGGRO_ENABLED
         ? `Kingpin waits beneath One Times Square. Get close to challenge him${crew > 1 ? ` (co-op: ${crew} heroes)` : ''}`
         : statusLine(s, st, cellsDone),
       hero: { hp: heroHp, show: fighting },
