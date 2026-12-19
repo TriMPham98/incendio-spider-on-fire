@@ -199,7 +199,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   // Remote realistic spider-silk web visuals
   const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
   const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
-  const webSplats = createWebSplatPool(scene, 4);
+  const webSplats = createWebSplatPool(scene, 4, grid);
   const webMist = createWebMistPool(scene, 48);
   const detachedWebs = createDetachedWebPool(scene, 2, S);
 
@@ -629,6 +629,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
             scale: zipping ? 1.1 : 0.9,
             life: 4.0,
             pinned: true,
+            loose: true,
           });
           webMist.emitImpact(finalAnchor, _an, 12);
         }

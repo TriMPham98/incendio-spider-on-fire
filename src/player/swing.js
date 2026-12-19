@@ -176,7 +176,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // ---------------------------------------------------------------- visuals
   const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
   const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
-  const webSplats = createWebSplatPool(scene, 7);
+  const webSplats = createWebSplatPool(scene, 7, grid);
   const webMist = createWebMistPool(scene, 84);
   const detachedWebs = createDetachedWebPool(scene, 3, S);
 

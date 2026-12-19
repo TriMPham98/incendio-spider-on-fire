@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSplatTextures } from './webSplatTexture.js';
 
 // ===========================================================================
 // Realistic Spider-Silk Web Rendering System
@@ -154,15 +155,17 @@ const SILK_FRAG = /* glsl */ `
 
     // 3-ply twisted braided silk cord + fine longitudinal polymer fibrils
     float phaseA = ang * 3.0 + meters * uTwist * 6.2831853;
-    float braid = 0.5 + 0.5 * sin(phaseA);
+    // Fade the plies out before they get finer than a pixel and shimmer
+    float plyDetail = 1.0 - smoothstep(0.8, 2.4, fwidth(phaseA));
+    float braid = 0.5 + 0.5 * sin(phaseA) * plyDetail;
     float subFiber = 0.5 + 0.5 * sin(ang * 9.0 - meters * uTwist * 11.5);
     float organic = 0.88 + 0.12 * sin(meters * 4.7 + 1.3) * cos(meters * 1.9);
 
     // Subtle micro-occlusion in the grooves between twisted strands
-    float grooveAO = mix(0.66, 1.0, pow(braid, 0.65) * 0.78 + subFiber * 0.22);
+    float grooveAO = mix(0.48, 1.0, pow(braid, 0.65) * 0.78 + subFiber * 0.22);
 
     // Perturb lighting response slightly along braid slope
-    float braidSlope = cos(phaseA) * 0.26;
+    float braidSlope = cos(phaseA) * 0.55 * plyDetail;
     vec3 upHint = abs(N.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 T = normalize(cross(upHint, N));
     vec3 B = cross(N, T);
@@ -556,7 +559,7 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
         const segD = _dir.length() || 1;
         _dir.divideScalar(segD);
         // Back off ~0.55 m along the strand toward the hero
-        const backDist = Math.min(0.55, chordLen * 0.12);
+        const backDist = Math.min(0.3, chordLen * 0.12);
         _rootStart.copy(endPt).addScaledVector(_dir, backDist);
 
         // Tangent basis on the anchor surface
@@ -580,7 +583,7 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
 
         for (let r = 0; r < ROOT_STRANDS; r++) {
           const ang = (r / ROOT_STRANDS) * Math.PI * 2 + seed * 2.3 + 0.4;
-          const spread = 0.34 + 0.10 * Math.sin(seed * 7.1 + r * 2.7);
+          const spread = 0.11 + 0.03 * Math.sin(seed * 7.1 + r * 2.7);
           const ca = Math.cos(ang) * spread;
           const sa = Math.sin(ang) * spread;
           _rootEnd.set(
@@ -625,119 +628,109 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
 // ---------------------------------------------------------------------------
 // Surface-Oriented Radial Spider-Web Splat Pool (Replaces Glowing Anchor Orb)
 // ---------------------------------------------------------------------------
+const SPLAT_SIZE = 1.25; // m across at scale 1
+const SPLAT_LIFT = 0.025; // m off the surface
+
 const SPLAT_VERT = /* glsl */ `
-  varying vec2 vUv;
+  uniform vec4 uBounds; // surface extent in the splat's own plane: min x, max x, min y, max y
+  uniform float uSpin;
+  uniform float uMirror;
+
+  varying vec2 vPlane;
   varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
   varying float vFogDepth;
 
   void main() {
-    vUv = uv;
-    vec4 wp = modelMatrix * vec4(position, 1.0);
+    float c = cos(uSpin), s = sin(uSpin);
+    vPlane = mat2(c, s, -s, c) * position.xy * vec2(uMirror, 1.0) / ${(SPLAT_SIZE / 2).toFixed(4)};
+
+    // Past the edge of the wall or roof the silk folds over it instead of hanging in the air
+    vec3 p = position;
+    vec2 flatPos = clamp(p.xy, uBounds.xz, uBounds.yw);
+    vec2 over = abs(p.xy - flatPos);
+    p.xy = flatPos + sign(p.xy - flatPos) * ${SPLAT_LIFT.toFixed(4)};
+    p.z -= over.x + over.y;
+
+    vec4 wp = modelMatrix * vec4(p, 1.0);
     vec4 mv = viewMatrix * wp;
     vWorldPos = wp.xyz;
-    vWorldNormal = normalize(mat3(modelMatrix) * normal);
     vFogDepth = -mv.z;
     gl_Position = projectionMatrix * mv;
   }
 `;
 
 const SPLAT_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
   uniform vec3 uBaseColor;
-  uniform float uSeed;
   uniform float uGrow;
   uniform float uOpacity;
 
-  varying vec2 vUv;
+  varying vec2 vPlane;
   varying vec3 vWorldPos;
-  varying vec3 vWorldNormal;
   varying float vFogDepth;
 
-  float hash11(float p) {
-    p = fract(p * 0.1031);
-    p *= p + 33.33;
-    p *= p + p;
-    return fract(p);
-  }
-
   void main() {
-    // Centered coordinates -1..1 scaled by rapid splat-out growth
-    vec2 p = (vUv - 0.5) * 2.0;
-    float r = length(p) / max(0.08, uGrow);
-    if (r > 1.05) discard;
+    vec2 uv = vPlane * 0.5 + 0.5;
+    vec4 web = texture2D(uMap, uv);
 
-    float a = atan(p.y, p.x); // -PI..PI
-
-    // 1. Irregular pressurized sticky core splat
-    float coreNoise = 0.08 * sin(a * 5.0 + uSeed * 9.0) + 0.05 * cos(a * 9.0 - uSeed * 4.3);
-    float core = 1.0 - smoothstep(0.14 + coreNoise, 0.28 + coreNoise, r);
-
-    // 2. 8 irregular radial web spokes shooting out from the impact knot
-    float spokes = 8.0;
-    float sector = (a + 3.14159265) / 6.2831853 * spokes;
-    float sIdx = floor(sector);
-    float sFrac = fract(sector) - 0.5;
-    float jitter = (hash11(sIdx + uSeed * 17.0) - 0.5) * 0.24;
-    float spokeLen = 0.68 + hash11(sIdx * 3.1 + uSeed * 11.0) * 0.30;
-    float angularDist = abs(sFrac - jitter) * r * (6.2831853 / spokes);
-    float spokeWidth = mix(0.036, 0.011, clamp(r, 0.0, 1.0));
-    float spokeMask = (1.0 - smoothstep(spokeWidth * 0.45, spokeWidth, angularDist))
-      * (1.0 - smoothstep(spokeLen - 0.10, spokeLen, r));
-
-    // 3. Concentric catenary-sagging web rings connecting adjacent spokes
-    float sag = 0.065 * (1.0 - 4.0 * sFrac * sFrac); // sags inward between spokes
-    float rSag = r + sag;
-    float rings = 0.0;
-    rings = max(rings, (1.0 - smoothstep(0.010, 0.025, abs(rSag - 0.34))) * (1.0 - smoothstep(0.32, 0.48, r)));
-    rings = max(rings, (1.0 - smoothstep(0.008, 0.021, abs(rSag - 0.54))) * (1.0 - smoothstep(0.50, 0.68, r)));
-    rings = max(rings, (1.0 - smoothstep(0.007, 0.018, abs(rSag - 0.72))) * (1.0 - smoothstep(0.68, 0.84, r)) * 0.75);
-
-    // 4. Tiny organic silk splatter droplets around the outside of the patch
-    float dropAngle = floor((a + 3.14159265) * 4.5);
-    float dropR = 0.52 + hash11(dropAngle * 5.7 + uSeed * 23.0) * 0.38;
-    float dropA = (dropAngle + 0.5) / 4.5 - 3.14159265 + (hash11(dropAngle * 2.3 + uSeed) - 0.5) * 0.12;
-    vec2 dropPos = vec2(cos(dropA), sin(dropA)) * dropR;
-    float drop = (1.0 - smoothstep(0.015, 0.042, length(p / max(0.08, uGrow) - dropPos))) * 0.8;
-
-    float webMask = max(max(core, spokeMask * 0.92), max(rings * 0.78, drop));
-    if (webMask < 0.03) discard;
-
-    // Realistic night lighting on the flat silk patch
-    vec3 N = normalize(vWorldNormal);
+    // Tangent frame from derivatives, so it stays right on the folded part
+    vec3 dpx = dFdx(vWorldPos), dpy = dFdy(vWorldPos);
+    vec2 dux = dFdx(uv), duy = dFdy(uv);
+    vec3 N = normalize(cross(dpx, dpy));
     vec3 V = normalize(cameraPosition - vWorldPos);
-    if (!gl_FrontFacing) N = -N;
+    if (dot(N, V) < 0.0) N = -N;
+    float det = dux.x * duy.y - dux.y * duy.x;
+    float flip = det < 0.0 ? -1.0 : 1.0;
+    vec3 T = normalize((dpx * duy.y - dpy * dux.y) * flip + vec3(1e-9));
+    vec3 B = normalize((dpy * dux.x - dpx * duy.x) * flip + vec3(1e-9));
+
+    // Fluid runs outward from the impact
+    float r = length(vPlane);
+    float reveal = 1.0 - smoothstep(uGrow - 0.12, uGrow + 0.02, r);
+    float silk = clamp(web.r * 1.15, 0.0, 1.0) * reveal;
+    float shadow = web.a * 0.5 * reveal;
+    float alpha = silk + shadow * (1.0 - silk);
+    if (alpha < 0.01) discard;
+
+    vec2 slope = (web.gb - 0.50196) * 2.6;
+    vec3 n = normalize(N + T * slope.x + B * slope.y);
+
+    // Midnight Times Square lighting (matched to src/world/environment.js)
     vec3 moonDir = normalize(vec3(-0.2106, 0.7880, 0.5786));
     vec3 washDir = normalize(vec3(0.0604, 0.2415, -0.9685));
-    float ndM = clamp((dot(N, moonDir) + 0.5) / 1.5, 0.0, 1.0);
-    float ndW = clamp((dot(N, washDir) + 0.5) / 1.5, 0.0, 1.0);
-    float hemi = N.y * 0.5 + 0.5;
-    vec3 amb = mix(vec3(0.32, 0.27, 0.25), vec3(0.25, 0.31, 0.43), hemi);
-    vec3 diff = amb + vec3(0.32, 0.38, 0.50) * ndM + vec3(0.36, 0.30, 0.26) * ndW;
-
-    // Slight glossy wet-polymer highlight on the central knot
-    float gloss = pow(max(dot(N, normalize(moonDir + V)), 0.0), 20.0) * (0.3 + 0.5 * core);
-    vec3 col = uBaseColor * diff * (0.88 + 0.12 * core) + vec3(0.22) * gloss;
-    col = min(col, vec3(1.12));
+    float ndM = clamp((dot(n, moonDir) + 0.25) / 1.25, 0.0, 1.0);
+    float ndW = clamp((dot(n, washDir) + 0.25) / 1.25, 0.0, 1.0);
+    vec3 amb = mix(vec3(0.17, 0.14, 0.13), vec3(0.15, 0.19, 0.27), n.y * 0.5 + 0.5);
+    vec3 diff = amb + vec3(0.34, 0.40, 0.52) * ndM + vec3(0.36, 0.30, 0.26) * ndW;
+    float spec = pow(max(dot(n, normalize(moonDir + V)), 0.0), 36.0) * 0.45
+      + pow(max(dot(n, normalize(washDir + V)), 0.0), 28.0) * 0.3;
+    float rim = pow(1.0 - abs(dot(n, V)), 3.0) * 0.16;
+    vec3 col = min(uBaseColor * (diff + rim) + vec3(spec), vec3(1.12));
 
     float fogD = 0.0021 * vFogDepth;
     float fogFactor = clamp(1.0 - exp(-fogD * fogD), 0.0, 0.9);
     col = mix(col, vec3(0.055, 0.068, 0.115), fogFactor);
 
-    float alpha = clamp(webMask, 0.0, 1.0) * uOpacity * (1.0 - fogFactor * 0.4);
-    gl_FragColor = vec4(col, alpha);
+    gl_FragColor = vec4(col * silk / alpha, alpha * uOpacity * (1.0 - fogFactor * 0.4));
   }
 `;
 
-export function createWebSplatPool(scene, poolSize = 6) {
-  const quadGeo = new THREE.PlaneGeometry(1.25, 1.25);
-  const knotGeo = new THREE.IcosahedronGeometry(0.075, 1);
-  knotGeo.scale(1, 1, 0.45); // flattened sticky web-fluid impact bead
+/**
+ * `grid` (colliderGrid) lets splats sit square on the surface they hit and fold over its edges.
+ * Without it they stay flat and face the given normal.
+ */
+export function createWebSplatPool(scene, poolSize = 6, grid = null) {
+  const quadGeo = new THREE.PlaneGeometry(SPLAT_SIZE, SPLAT_SIZE, 32, 32);
+  const textures = getSplatTextures();
 
   const slots = [];
-  const _zAxis = new THREE.Vector3(0, 0, 1);
   const _n = new THREE.Vector3();
-  const _q = new THREE.Quaternion();
-  const _rot = new THREE.Quaternion();
+  const _t = new THREE.Vector3();
+  const _b = new THREE.Vector3();
+  const _at = new THREE.Vector3();
+  const _m = new THREE.Matrix4();
+  const _probe = new THREE.Box3();
+  const _hits = [];
 
   for (let i = 0; i < poolSize; i++) {
     const mat = new THREE.ShaderMaterial({
@@ -751,38 +744,82 @@ export function createWebSplatPool(scene, poolSize = 6) {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
       uniforms: {
+        uMap: { value: textures[i % textures.length] },
         uBaseColor: { value: new THREE.Vector3(0.92, 0.94, 0.97) },
-        uSeed: { value: i * 1.37 + 0.41 },
+        uBounds: { value: new THREE.Vector4(-1e3, 1e3, -1e3, 1e3) },
+        uSpin: { value: 0.0 },
+        uMirror: { value: 1.0 },
         uGrow: { value: 1.0 },
         uOpacity: { value: 0.0 },
       },
     });
-    const knotMat = new THREE.MeshStandardMaterial({
-      color: 0xeef2f6,
-      roughness: 0.42,
-      metalness: 0.02,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const group = new THREE.Group();
-    const quad = new THREE.Mesh(quadGeo, mat);
-    const knot = new THREE.Mesh(knotGeo, knotMat);
-    knot.position.z = 0.02;
-    group.add(quad, knot);
-    group.visible = false;
-    scene.add(group);
-    slots.push({
-      group,
-      quad,
-      knot,
-      mat,
-      knotMat,
-      age: 99,
-      life: 4.5,
-      pinned: false,
-      active: false,
-      scale: 1.0,
-    });
+    const mesh = new THREE.Mesh(quadGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    slots.push({ mesh, mat, age: 99, life: 4.5, pinned: false, active: false });
+  }
+
+  function solidAt(p, tolerance) {
+    _probe.min.copy(p).addScalar(-tolerance);
+    _probe.max.copy(p).addScalar(tolerance);
+    return grid.queryAABB(_probe, _hits)[0] ?? null;
+  }
+
+  const faceOf = (box, axis, sign) => (sign > 0 ? box.max : box.min).getComponent(axis);
+
+  // Distance from `pos` to where the surface ends along one world axis, walking across abutting boxes
+  function reach(pos, box, axis, sign, limit) {
+    const start = pos.getComponent(axis);
+    _at.copy(pos).addScaledVector(_n, -0.03);
+    let d = 0;
+    for (let i = 0; i < 6 && box; i++) {
+      d = Math.max(d, (faceOf(box, axis, sign) - start) * sign);
+      if (d >= limit) return 1e3;
+      _at.setComponent(axis, start + sign * (d + 0.02));
+      box = solidAt(_at, 0.005);
+    }
+    return d;
+  }
+
+  // Square `_n` and the mesh position to the collider face that was hit. False if there is none.
+  // `loose` is for anchors known only as a point floating up to 0.3 m off the surface.
+  function seat(s, scale, loose) {
+    const pos = s.mesh.position;
+    const box = solidAt(pos, loose ? 0.32 : 0.12);
+    if (!box) return false;
+    if (loose) {
+      let most = 0.02;
+      for (let i = 0; i < 3; i++) {
+        const p = pos.getComponent(i);
+        const above = p - box.max.getComponent(i), below = box.min.getComponent(i) - p;
+        if (Math.max(above, below) <= most) continue;
+        most = Math.max(above, below);
+        _n.set(0, 0, 0).setComponent(i, above > below ? 1 : -1);
+      }
+    }
+    const ax = Math.abs(_n.x), ay = Math.abs(_n.y), az = Math.abs(_n.z);
+    const axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+    const sign = Math.sign(_n.getComponent(axis));
+    if (Math.abs(faceOf(box, axis, sign) - pos.getComponent(axis)) > 0.4) return false;
+    _n.set(0, 0, 0).setComponent(axis, sign);
+    for (let i = 0; i < 3; i++) {
+      pos.setComponent(i, i === axis
+        ? faceOf(box, axis, sign)
+        : THREE.MathUtils.clamp(pos.getComponent(i), box.min.getComponent(i), box.max.getComponent(i)));
+    }
+    const tAxis = axis === 0 ? 2 : 0;
+    _t.set(0, 0, 0).setComponent(tAxis, 1);
+    _b.crossVectors(_n, _t);
+    const bAxis = 3 - axis - tAxis;
+    const bSign = Math.sign(_b.getComponent(bAxis));
+    const limit = SPLAT_SIZE * 0.71 * scale;
+    s.mat.uniforms.uBounds.value.set(
+      -reach(pos, box, tAxis, -1, limit),
+      reach(pos, box, tAxis, 1, limit),
+      -reach(pos, box, bAxis, -bSign, limit),
+      reach(pos, box, bAxis, bSign, limit),
+    ).divideScalar(scale);
+    return true;
   }
 
   let cursor = 0;
@@ -791,7 +828,7 @@ export function createWebSplatPool(scene, poolSize = 6) {
    * Spawn a radial web splat flush against a surface at `pos` with outward `normal`.
    * Returns a handle index so the caller can unpin it when the web releases.
    */
-  function spawn(pos, normal, { charId = 'peter', scale = 1.0, life = 4.5, pinned = true } = {}) {
+  function spawn(pos, normal, { charId = 'peter', scale = 1.0, life = 4.5, pinned = true, loose = false } = {}) {
     const idx = cursor++ % poolSize;
     const s = slots[idx];
     const st = getWebSilkStyle(charId);
@@ -799,27 +836,31 @@ export function createWebSplatPool(scene, poolSize = 6) {
     if (normal && normal.lengthSq() > 0.25) _n.copy(normal).normalize();
     else _n.set(0, 1, 0);
 
-    // Offset slightly off the facade/roof to prevent z-fighting
-    s.group.position.copy(pos).addScaledVector(_n, 0.035);
-    _q.setFromUnitVectors(_zAxis, _n);
-    // Random spin around the surface normal so every splat looks organic
-    _rot.setFromAxisAngle(_zAxis, Math.random() * Math.PI * 2);
-    s.group.quaternion.copy(_q).multiply(_rot);
-    s.group.scale.setScalar(scale);
+    s.mesh.position.copy(pos);
+    if (!grid || !seat(s, scale, loose)) {
+      _t.set(0, 1, 0);
+      if (Math.abs(_n.y) > 0.92) _t.set(1, 0, 0);
+      _t.addScaledVector(_n, -_t.dot(_n)).normalize();
+      _b.crossVectors(_n, _t);
+      s.mat.uniforms.uBounds.value.set(-1e3, 1e3, -1e3, 1e3);
+    }
+    s.mesh.position.addScaledVector(_n, SPLAT_LIFT);
+    s.mesh.quaternion.setFromRotationMatrix(_m.makeBasis(_t, _b, _n));
+    s.mesh.scale.setScalar(scale);
 
-    s.mat.uniforms.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
-    s.mat.uniforms.uSeed.value = Math.random() * 100.0;
-    s.mat.uniforms.uGrow.value = 0.18;
-    s.mat.uniforms.uOpacity.value = 0.92;
-    s.knotMat.color.setRGB(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
-    s.knotMat.opacity = 0.92;
+    const u = s.mat.uniforms;
+    u.uMap.value = textures[Math.floor(Math.random() * textures.length)];
+    u.uSpin.value = Math.random() * Math.PI * 2;
+    u.uMirror.value = Math.random() < 0.5 ? -1 : 1;
+    u.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
+    u.uGrow.value = 0.18;
+    u.uOpacity.value = 0.96;
 
     s.age = 0;
     s.life = life;
     s.pinned = pinned;
     s.active = true;
-    s.scale = scale;
-    s.group.visible = true;
+    s.mesh.visible = true;
     return idx;
   }
 
@@ -834,36 +875,30 @@ export function createWebSplatPool(scene, poolSize = 6) {
       if (!s.active) continue;
       s.age += dt;
 
-      // Rapid initial splatter expansion over 65 ms
-      const g = Math.min(1.0, s.age / 0.065);
-      const grow = 0.18 + 0.82 * (1.0 - Math.pow(1.0 - g, 3.0));
-      s.mat.uniforms.uGrow.value = grow;
-      s.knot.scale.setScalar(0.5 + 0.5 * grow);
+      // Fluid shoots out along the strands over the first 90 ms
+      const g = Math.min(1.0, s.age / 0.09);
+      s.mat.uniforms.uGrow.value = 0.18 + 0.94 * (1.0 - Math.pow(1.0 - g, 3.0));
 
       if (!s.pinned) {
         if (s.age >= s.life) {
           s.active = false;
-          s.group.visible = false;
+          s.mesh.visible = false;
           continue;
         }
         // Hold crisp for most of its lifetime, then dry & dissolve in the final 1.2s
         const remain = s.life - s.age;
         const fade = remain < 1.2 ? Math.max(0, remain / 1.2) : 1.0;
-        const op = fade * fade * 0.92;
-        s.mat.uniforms.uOpacity.value = op;
-        s.knotMat.opacity = op;
+        s.mat.uniforms.uOpacity.value = fade * fade * 0.96;
       }
     }
   }
 
   function dispose() {
     for (const s of slots) {
-      scene.remove(s.group);
+      scene.remove(s.mesh);
       s.mat.dispose();
-      s.knotMat.dispose();
     }
     quadGeo.dispose();
-    knotGeo.dispose();
   }
 
   return { spawn, unpin, update, dispose };
