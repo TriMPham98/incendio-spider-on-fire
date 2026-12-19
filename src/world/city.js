@@ -133,6 +133,12 @@ export function createCity(scene) {
     colliders.push(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, h, z0 + d)));
   }
 
+  // What colliders sound like underfoot (see audio/surfaces.js): tags everything added since `from`.
+  const FACADE_SOUND = { theaterBrick: 'brick', artDeco: 'stone', glassModern: 'glass', glassDark: 'glass' };
+  function tagSurface(from, tags) {
+    for (let i = from; i < colliders.length; i++) Object.assign(colliders[i], tags);
+  }
+
   // collider from a box given like addBox (x0, y0, z0, w, h, d)
   function collideBox(x0, y0, z0, w, h, d) {
     colliders.push(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, y0 + h, z0 + d)));
@@ -219,6 +225,7 @@ export function createCity(scene) {
       addGeo(trimGeos, new THREE.ConeGeometry(1.65, 1.15, 10).translate(cx, yy + 6.05, cz), 0x3b3835);
       collideBox(cx - 1.1, yy, cz - 1.1, 2.2, 2.6, 2.2); // stilts
       collideBox(cx - 1.45, yy + 2.6, cz - 1.45, 2.9, 4.0, 2.9); // tank + cone
+      tagSurface(colliders.length - 2, { surface: 'metal' });
     }
     if (opts.ac) {
       for (let i = 0; i < opts.ac; i++) {
@@ -227,6 +234,7 @@ export function createCity(scene) {
         addBox(metalGeos, ux, y + capT, uz, 2.0, 1.2, 1.8, 0x82878e);
         addBox(metalGeos, ux + 0.2, y + capT + 1.2, uz + 0.2, 1.6, 0.12, 1.4, 0x454950);
         collideBox(ux, y + capT, uz, 2.0, 1.32, 1.8);
+        tagSurface(colliders.length - 1, { surface: 'metal' });
       }
     }
     if (opts.spire) {
@@ -266,6 +274,7 @@ export function createCity(scene) {
     const h1 = addWall(variant, x0, y1, z0, w, floors, d, color, false);
     const top1 = y1 + h1;
     collide(x0, z0, w, d, top1 + 0.35);
+    tagSurface(colliders.length - 1, { facade: FACADE_SOUND[variant] });
     addRoof(x0, z0, w, d, top1, 0x2f3136, {
       parapet,
       bulkhead: setbackFloors === 0,
@@ -283,6 +292,7 @@ export function createCity(scene) {
       const h2 = addWall(variant, sx, top1 + 0.35, sz, sw, setbackFloors, sd, color, false);
       const top2 = top1 + 0.35 + h2;
       collide(sx, sz, sw, sd, top2 + 0.35);
+      tagSurface(colliders.length - 1, { facade: FACADE_SOUND[variant] });
       addRoof(sx, sz, sw, sd, top2, 0x2f3136, {
         parapet: true,
         bulkhead: true,
@@ -319,11 +329,14 @@ export function createCity(scene) {
   const lights = lightPools(scene);
   const kit = { box, collider, solid, beam, geo, pool: lights.pool };
   const signs = [];
+  const signPositions = [];
   const sidewalkSlabs = [];
   const plazaSlabs = [{ x: 0, z: 0, w: 80, d: 80 }];
   collider(0, 0, 0, 80, 0.18, 80);
+  const stoneFrom = colliders.length - 1;
   buildCathedral(scene, kit, mulberry32(101));
   const plaza = buildPlaza(scene, kit, rng);
+  tagSurface(stoneFrom, { surface: 'stone' });
 
   for (const { east, south, x, z, height, facade, sign } of blocks) {
     const w = east ? 90 : 80,
@@ -336,9 +349,11 @@ export function createCity(scene) {
     addWall(facade, x - 18, retail, z - 18, 36, floors, 36, 0xffffff);
     addRoof(x - 18, z - 18, 36, 36, height - 0.35, 0x373f50);
     collider(x, 0, z, 36, height, 36);
+    tagSurface(colliders.length - 1, { facade: FACADE_SOUND[facade] });
     WORLD.mapFootprints.push({ x0: x - 18, z0: z - 18, x1: x + 18, z1: z + 18, h: height, kind: 'building' });
     for (const y of [retail, height - 1]) box(x, y, z, 36.15, 0.23, 36.15, 0xff193c, true);
-    if (sign)
+    if (sign) {
+      signPositions.push(new THREE.Vector3(x - east * 18.25, height * (south < 0 ? 0.8 : 0.58), z - south * 18.25));
       signs.push(
         makeSign(
           scene,
@@ -350,6 +365,7 @@ export function createCity(scene) {
           Math.atan2(-east, -south),
         ),
       );
+    }
     if (east < 0 && south > 0) {
       for (const dz of [-10, 0, 10]) {
         solid(x - 11, height, z + dz, 5, 0.6, 7, 0xa19280);
@@ -390,6 +406,7 @@ export function createCity(scene) {
           const front = cz + bd / 2;
           for (let y = 6; y < top - 3; y += 7) {
             solid(cx, y, front + 0.75, 5, 0.14, 1.5, 0x272a31);
+            tagSurface(colliders.length - 1, { surface: 'metal' });
             box(cx, y + 1, front + 1.45, 5, 0.08, 0.08, 0x252832);
             for (let k = -2.4; k <= 2.4; k += 0.48) box(cx + k, y, front + 1.45, 0.05, 1, 0.05, 0x252832);
             if (y > 6)
@@ -561,6 +578,7 @@ export function createCity(scene) {
         const z = c + dir * 8;
         trafficCars.push({ axis: 'x', fixed: z, coord: x, dir, color: pick(rng, CAB_PALETTE), moving: false });
         collider(x, 0, z, 4.4, 1.26, 1.85);
+        tagSurface(colliders.length - 1, { surface: 'metal' });
       }
     }
   const carMesh = new THREE.InstancedMesh(carGeo, carMat, trafficCars.length);
@@ -642,6 +660,7 @@ export function createCity(scene) {
   return {
     colliders,
     trafficCars,
+    signPositions,
     update(dt, player, tier = 0) {
       time += dt;
       reflection.visible = tier === 0;

@@ -4,6 +4,7 @@
 
 const SENS_KEY = 'incendio.sensitivity';
 const MUTE_KEY = 'incendio.muted';
+const VOLUME_KEY = 'incendio.volume.'; // + 'master' | 'effects' | 'ambience', 0..100
 
 function loadSensitivity() {
   try {
@@ -29,6 +30,18 @@ function saveMuted(muted) {
   try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch {}
 }
 
+function loadVolume(group) {
+  try {
+    const raw = parseFloat(localStorage.getItem(VOLUME_KEY + group));
+    if (Number.isFinite(raw)) return Math.min(100, Math.max(0, raw));
+  } catch {}
+  return 100;
+}
+
+function saveVolume(group, val) {
+  try { localStorage.setItem(VOLUME_KEY + group, String(val)); } catch {}
+}
+
 function tryRequestPointerLock(el) {
   if (!el || document.pointerLockElement === el) return;
   try {
@@ -47,6 +60,7 @@ export function createMenuScreen({
   onRespawn,
   onSensitivityChange,
   onMuteChange,
+  onVolumeChange,
 } = {}) {
   if (!menuEl) {
     return {
@@ -67,6 +81,7 @@ export function createMenuScreen({
   const sensInput = menuEl.querySelector('#menu-sens-input');
   const sensValue = menuEl.querySelector('#menu-sens-value');
   const muteBtn = menuEl.querySelector('#menu-mute-btn');
+  const volumeInputs = [...menuEl.querySelectorAll('[data-volume]')];
   const gameOnlyEls = menuEl.querySelectorAll('[data-game-only]');
   const titleOnlyEls = menuEl.querySelectorAll('[data-title-only]');
 
@@ -91,6 +106,20 @@ export function createMenuScreen({
   syncSettingsUI();
   onSensitivityChange?.(sensitivity);
   onMuteChange?.(muted);
+
+  function applyVolume(input) {
+    if (input.nextElementSibling) input.nextElementSibling.textContent = `${input.value}%`;
+    onVolumeChange?.(input.dataset.volume, Number(input.value) / 100);
+  }
+  for (const input of volumeInputs) {
+    input.value = String(loadVolume(input.dataset.volume));
+    applyVolume(input);
+  }
+
+  function onVolumeInput(e) {
+    saveVolume(e.target.dataset.volume, Number(e.target.value));
+    applyVolume(e.target);
+  }
 
   function applyMode(mode) {
     currentMode = mode;
@@ -240,6 +269,7 @@ export function createMenuScreen({
   titleControlsBtn?.addEventListener('click', onTitleControlsClick);
   sensInput?.addEventListener('input', onSensInput);
   muteBtn?.addEventListener('click', onMuteClick);
+  for (const input of volumeInputs) input.addEventListener('input', onVolumeInput);
   window.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('pointerlockchange', onPointerLockChange);
 
@@ -253,6 +283,7 @@ export function createMenuScreen({
     titleControlsBtn?.removeEventListener('click', onTitleControlsClick);
     sensInput?.removeEventListener('input', onSensInput);
     muteBtn?.removeEventListener('click', onMuteClick);
+    for (const input of volumeInputs) input.removeEventListener('input', onVolumeInput);
     window.removeEventListener('keydown', onKeyDown, true);
     document.removeEventListener('pointerlockchange', onPointerLockChange);
   }

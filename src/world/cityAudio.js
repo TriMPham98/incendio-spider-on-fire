@@ -1,10 +1,9 @@
-// Spatialized procedural New York City / Times Square background soundscape.
-// Layers:
-//  - Continuous bustling city bed (traffic hum, Times Square crowd murmur, steam vents, passing cabs)
-//  - Procedural NYC street SFX (dual-tone taxi horns, brake screeches, two-finger taxi whistles,
-//    distant NYPD/FDNY sirens, subway rumbles, delivery bike bells, truck air-brakes, crosswalk chirps)
-//  - Altitude-reactive canyon acoustics (crisp & bustling at street level, atmospheric wash high up)
-//  - Interactive near-miss yellow cab honks & street SFX reactions when landing low
+// Midtown on a rainy night. Recordings (audio/samples.js) carry the rain, crowd, wet tires, horns,
+// sirens and rooftop wind; traffic hum, subway and truck brakes are synthesized.
+//   street    - rain up close, tires hissing past, a low crowd, now and then a horn
+//   rooftops  - the street sinks into a dull wash and the wind takes over
+//   cathedral - the city shut outside: muffled, with rain drumming far up on the roof
+// One-off events are rare and distant on purpose; only a near miss with a cab answers the player.
 
 // Authentic American dual-tone car/taxi horn interval pairs (Hz)
 const HORN_PAIRS = [
@@ -15,10 +14,21 @@ const HORN_PAIRS = [
   [349, 440], // F4 + A4 (deeper SUV / town car)
 ];
 
-import { onAudioReady, isMuted } from '../audio/bus.js';
+import { onAudioReady, isMuted, setInterior } from '../audio/bus.js';
+import { getSample, onSample } from '../audio/samples.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+
+// Nave volume (see city/cathedral.js), open at the south portal (z = 15).
+const NAVE = { halfW: 13.5, north: -27, south: 15, top: 22.8, blend: 7 };
+function naveDepth(p) {
+  if (p.y > NAVE.top) return 0;
+  const inset = Math.min(NAVE.halfW - Math.abs(p.x) + NAVE.blend, NAVE.south - p.z, p.z - NAVE.north + NAVE.blend);
+  if (Math.abs(p.x) > NAVE.halfW || p.z < NAVE.north) return 0;
+  return clamp(inset / NAVE.blend, 0, 1);
+}
+
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 export function createCityAudio({ city } = {}) {
@@ -34,24 +44,24 @@ export function createCityAudio({ city } = {}) {
   // Continuous bed gain/filter handles
   let trafficGain = null;
   let trafficFilter = null;
-  let crowdGainL = null;
-  let crowdGainR = null;
-  let steamGain = null;
-  let steamPan = null;
+  let rainGain = null;
+  let roofRainGain = null;
+  let crowdGain = null;
+  let windGain = null;
+  let interior = 0;
   let passbyGain = null;
   let passbyFilter = null;
   let passbyPan = null;
 
   let startedGame = false;
-  let startedOnce = false;
   let elapsed = 0;
 
   // Timers & cooldowns (seconds)
-  let hornTimer = 1.4;
-  let sceneTimer = 4.5;
-  let sirenTimer = 11.0;
-  let subwayTimer = 9.0;
-  let textureTimer = 4.5;
+  let hornTimer = 8;
+  let sirenTimer = 22;
+  let subwayTimer = 30;
+  let textureTimer = 14;
+  let passTimer = 3;
   let lastReactiveHonkAt = -10;
   let lastLandingReactAt = -10;
 
@@ -78,14 +88,6 @@ export function createCityAudio({ city } = {}) {
       d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.085;
       b6 = w * 0.115926;
     }
-    return buf;
-  }
-
-  function makeWhiteNoise(audioCtx) {
-    const len = audioCtx.sampleRate * 3;
-    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     return buf;
   }
 
@@ -125,11 +127,10 @@ export function createCityAudio({ city } = {}) {
     canyonFilter.Q.value = 0.5;
     canyonFilter.connect(master);
 
-    // Send into the shared glass-and-concrete Times Square slapback (lives on the audio bus,
-    // so hero and boss sounds share the same canyon). Tracks the city level like the dry bed.
+    // Echo off the facades. Tracks the city level like the dry bed.
     slapInput = ctx.createGain();
     slapInput.gain.value = 0.35 * master.gain.value;
-    slapInput.connect(bus.canyonSend);
+    slapInput.connect(bus.citySend);
 
     pinkBuf = makePinkNoise(ctx);
     whiteBuf = bus.getWhiteNoise();
@@ -156,69 +157,38 @@ export function createCityAudio({ city } = {}) {
     trafficLfo.connect(trafficLfoG).connect(trafficFilter.frequency);
     trafficLfo.start();
 
-    // ---- Bed 2: Bustling Times Square crowd chatter (stereo wallah) ----
-    const buildCrowdChannel = (panVal, f1, f2, lfoRate, offsetSec) => {
-      const src = ctx.createBufferSource();
-      src.buffer = pinkBuf;
-      src.loop = true;
-
-      const bp1 = ctx.createBiquadFilter();
-      bp1.type = 'bandpass';
-      bp1.frequency.value = f1;
-      bp1.Q.value = 1.6;
-
-      const bp2 = ctx.createBiquadFilter();
-      bp2.type = 'bandpass';
-      bp2.frequency.value = f2;
-      bp2.Q.value = 2.1;
-
-      const chatterMod = ctx.createGain();
-      chatterMod.gain.value = 0.75;
-      const sylLfo = ctx.createOscillator();
-      sylLfo.frequency.value = lfoRate;
-      const sylDepth = ctx.createGain();
-      sylDepth.gain.value = 0.25;
-      sylLfo.connect(sylDepth).connect(chatterMod.gain);
-      sylLfo.start();
-
-      // Slow formant wander so crowd murmur feels alive
-      const formLfo = ctx.createOscillator();
-      formLfo.frequency.value = lfoRate * 0.13;
-      const formDepth = ctx.createGain();
-      formDepth.gain.value = 110;
-      formLfo.connect(formDepth).connect(bp1.frequency);
-      formLfo.start();
-
-      const chGain = ctx.createGain();
-      chGain.gain.value = 0.09;
-      const panner = createPanner(panVal);
-
-      src.connect(bp1);
-      src.connect(bp2);
-      bp1.connect(chatterMod);
-      bp2.connect(chatterMod);
-      chatterMod.connect(chGain).connect(panner).connect(canyonFilter);
-      src.start(0, offsetSec);
-      return chGain;
+    // ---- Recorded beds: each starts silent and fades in from update() once its file has loaded ----
+    const bed = (name, ...chain) => {
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      onSample(name, (buffer) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        chain.reduce((a, b) => a.connect(b), src);
+        src.start(0, Math.random() * buffer.duration);
+      });
+      chain[chain.length - 1].connect(g);
+      return g;
     };
-    crowdGainL = buildCrowdChannel(-0.58, 540, 1320, 4.1, 0.3);
-    crowdGainR = buildCrowdChannel(0.58, 660, 1580, 5.4, 1.9);
+    const lowpass = (f) => {
+      const n = ctx.createBiquadFilter();
+      n.type = 'lowpass';
+      n.frequency.value = f;
+      return n;
+    };
+    rainGain = bed('rain', lowpass(7500));
+    rainGain.connect(canyonFilter);
+    crowdGain = bed('crowd', lowpass(2600));
+    crowdGain.connect(canyonFilter);
+    // These two belong to the place the hero is in, not the street, so they skip the street filter.
+    windGain = bed('wind', lowpass(450));
+    windGain.connect(bus.buses.city);
+    roofRainGain = bed('rain', lowpass(650));
+    roofRainGain.connect(bus.buses.city);
+    roofRainGain.connect(bus.citySend);
 
-    // ---- Bed 3: ConEd street steam vent hiss (spatialized to closest vent) ----
-    const steamSrc = ctx.createBufferSource();
-    steamSrc.buffer = whiteBuf;
-    steamSrc.loop = true;
-    const steamFilter = ctx.createBiquadFilter();
-    steamFilter.type = 'bandpass';
-    steamFilter.frequency.value = 2500;
-    steamFilter.Q.value = 0.85;
-    steamGain = ctx.createGain();
-    steamGain.gain.value = 0;
-    steamPan = createPanner(0);
-    steamSrc.connect(steamFilter).connect(steamGain).connect(steamPan).connect(canyonFilter);
-    steamSrc.start(0, 0.7);
-
-    // ---- Bed 4: Passing yellow cab tire/engine whoosh ----
+    // ---- Bed 4: Nearest car: wet tire hiss ----
     const passSrc = ctx.createBufferSource();
     passSrc.buffer = pinkBuf;
     passSrc.loop = true;
@@ -280,6 +250,41 @@ export function createCityAudio({ city } = {}) {
     o2.stop(t + dur + 0.04);
   }
 
+  // A recording placed in the street. `shape` sets fades (s) and a pan sweep for things driving by.
+  function playSample(name, { pan = 0, panTo = pan, vol = 1, rate = 1, tone = 5000, echo = 1, loop = false, dur = 0, fade = 0.03, delay = 0 } = {}) {
+    const buffer = getSample(name);
+    if (!buffer || !ctx || ctx.state !== 'running') return false;
+    const t = ctx.currentTime + 0.01 + delay;
+    const length = dur || buffer.duration / rate;
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = loop;
+    src.playbackRate.value = rate;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = tone;
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(vol, t + fade);
+    env.gain.setValueAtTime(vol, t + Math.max(fade, length - fade));
+    env.gain.linearRampToValueAtTime(0, t + length);
+    const panner = createPanner(pan);
+    if (panTo !== pan && panner.pan) {
+      panner.pan.setValueAtTime(pan, t);
+      panner.pan.linearRampToValueAtTime(panTo, t + length);
+    }
+    src.connect(lp).connect(env).connect(panner);
+    panner.connect(canyonFilter);
+    if (echo > 0) {
+      const send = ctx.createGain();
+      send.gain.value = echo;
+      panner.connect(send).connect(slapInput);
+    }
+    src.start(t);
+    src.stop(t + length + 0.05);
+    return true;
+  }
+
   // delay (s) schedules on the audio clock, so follow-up honks never pile up in a background tab.
   function playTaxiHorn(pan = 0, atten = 0.7, style = null, delay = 0) {
     if (!ctx || ctx.state !== 'running') return;
@@ -287,6 +292,18 @@ export function createCityAudio({ city } = {}) {
     const kind = style || pick(['tap', 'double', 'double', 'long', 'triple', 'doppler']);
     const t = ctx.currentTime + 0.01 + delay;
     const v = 0.14 * clamp(atten, 0.12, 1.0);
+
+    if (getSample('horn-tap') && getSample('horn-long')) {
+      const near = clamp(atten, 0.12, 1);
+      const shot = { pan, vol: 0.3 * near, rate: rand(0.8, 1.08), tone: 900 + 4200 * near * near, echo: 1.6 - near };
+      if (kind === 'double' || kind === 'triple') {
+        playSample('horn-tap', { ...shot, fade: 0.004, delay });
+        playSample('horn-long', { ...shot, fade: 0.004, delay: delay + rand(0.24, 0.34) });
+      } else {
+        playSample(kind === 'tap' ? 'horn-tap' : 'horn-long', { ...shot, fade: 0.004, delay });
+      }
+      return;
+    }
 
     if (kind === 'tap') {
       playHornBlast(t, rand(0.12, 0.18), fA, fB, v, pan);
@@ -343,51 +360,13 @@ export function createCityAudio({ city } = {}) {
     n.start(t, Math.random(), dur + 0.02);
   }
 
-  function playTaxiWhistle(pan = 0, atten = 0.75) {
-    if (!ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime + 0.01;
-    const dur = rand(0.36, 0.48);
-    const v = 0.11 * clamp(atten, 0.2, 1.0);
-
-    // Classic two-finger NYC cab whistle: rising swoop + airy breath hiss
-    const o = ctx.createOscillator();
-    o.type = 'sine';
-    const f0 = rand(1950, 2250);
-    o.frequency.setValueAtTime(f0, t);
-    o.frequency.exponentialRampToValueAtTime(f0 * 1.38, t + dur * 0.32);
-    o.frequency.setValueAtTime(f0 * 1.35, t + dur * 0.65);
-    o.frequency.exponentialRampToValueAtTime(f0 * 1.08, t + dur);
-
-    // Breath air layer
-    const breath = ctx.createBufferSource();
-    breath.buffer = whiteBuf;
-    const bBp = ctx.createBiquadFilter();
-    bBp.type = 'bandpass';
-    bBp.frequency.value = f0 * 1.3;
-    bBp.Q.value = 4.5;
-    const bGain = ctx.createGain();
-    bGain.gain.value = 0.22;
-
-    const env = ctx.createGain();
-    env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(v, t + 0.045);
-    env.gain.setValueAtTime(v * 0.9, t + dur * 0.75);
-    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-
-    const panner = createPanner(pan);
-    o.connect(env);
-    breath.connect(bBp).connect(bGain).connect(env);
-    env.connect(panner);
-    panner.connect(canyonFilter);
-    panner.connect(slapInput);
-
-    o.start(t);
-    o.stop(t + dur + 0.03);
-    breath.start(t, Math.random(), dur + 0.03);
-  }
-
   function playSiren(pan = 0, atten = 0.45) {
     if (!ctx || ctx.state !== 'running') return;
+    // Far off and crossing town: slowed a little, dulled, mostly echo.
+    const name = Math.random() < 0.25 ? 'siren-yelp' : 'siren-wail';
+    const vol = 0.16 * clamp(atten, 0.15, 0.85);
+    if (playSample(name, { pan, panTo: -pan * 0.6, vol, rate: rand(0.78, 0.9), tone: 1100, echo: 2, loop: true, dur: rand(9, 14), fade: 3.5 })) return;
+
     const t = ctx.currentTime + 0.02;
     const isYelp = Math.random() < 0.42;
     const dur = isYelp ? rand(2.5, 3.6) : rand(4.0, 5.4);
@@ -472,29 +451,6 @@ export function createCityAudio({ city } = {}) {
     src.stop(t + dur + 0.05);
   }
 
-  function playBikeBell(pan = 0, atten = 0.7) {
-    if (!ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime + 0.01;
-    const v = 0.08 * clamp(atten, 0.15, 1.0);
-    const strike = (offset) => {
-      for (const [freq, mult] of [[2420, 1.0], [4860, 0.42]]) {
-        const o = ctx.createOscillator();
-        o.type = 'sine';
-        o.frequency.value = freq;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t + offset);
-        g.gain.linearRampToValueAtTime(v * mult, t + offset + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.24);
-        const p = createPanner(pan);
-        o.connect(g).connect(p).connect(canyonFilter);
-        o.start(t + offset);
-        o.stop(t + offset + 0.26);
-      }
-    };
-    strike(0);
-    strike(0.13);
-  }
-
   function playAirBrake(pan = 0, atten = 0.6) {
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime + 0.01;
@@ -521,27 +477,6 @@ export function createCityAudio({ city } = {}) {
     src.start(t, Math.random(), dur + 0.04);
   }
 
-  function playCrosswalkChirp(pan = 0, atten = 0.5) {
-    if (!ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime + 0.01;
-    const v = 0.045 * clamp(atten, 0.15, 0.9);
-    for (let i = 0; i < 2; i++) {
-      const o = ctx.createOscillator();
-      o.type = 'sine';
-      const st = t + i * 0.18;
-      o.frequency.setValueAtTime(2800, st);
-      o.frequency.exponentialRampToValueAtTime(1900, st + 0.065);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, st);
-      g.gain.linearRampToValueAtTime(v, st + 0.006);
-      g.gain.exponentialRampToValueAtTime(0.0001, st + 0.075);
-      const p = createPanner(pan);
-      o.connect(g).connect(p).connect(canyonFilter);
-      o.start(st);
-      o.stop(st + 0.09);
-    }
-  }
-
   // --------------------------------------------------------- Street Scenes
   function playNearMissScene(pan = rand(-0.8, 0.8), atten = 0.85) {
     if (!ctx || ctx.state !== 'running') return;
@@ -554,16 +489,12 @@ export function createCityAudio({ city } = {}) {
     if (Math.random() < 0.45) playTaxiHorn(clamp(pan * 0.85, -0.9, 0.9), atten * 0.65, 'double', 0.95);
   }
 
-  function playTaxiHailScene(pan = rand(-0.85, 0.85), atten = 0.8) {
-    if (!ctx || ctx.state !== 'running') return;
-    playTaxiWhistle(pan, atten * 0.85);
-    if (Math.random() < 0.55) playTaxiHorn(clamp(-pan * 0.35, -0.85, 0.85), atten * 0.6, 'tap', 0.95);
-  }
-
-  function playGridlockScene(pan = rand(-0.8, 0.8), atten = 0.75) {
-    if (!ctx || ctx.state !== 'running') return;
-    playTaxiHorn(pan, atten * 0.85, 'double');
-    playTaxiHorn(clamp(-pan * 0.7, -0.85, 0.85), atten * 0.7, 'long', 0.34);
+  // A car going by on wet asphalt, somewhere on the avenue.
+  function playWetPass(atten = 0.6) {
+    const from = Math.random() < 0.5 ? -0.8 : 0.8;
+    playSample(pick(['wet-pass-1', 'wet-pass-2', 'wet-pass-3']), {
+      pan: from, panTo: -from, vol: 0.24 * atten, rate: rand(0.9, 1.2), tone: 1200 + 5200 * atten, echo: 0.3,
+    });
   }
 
   // --------------------------------------------------------- Spatial Update
@@ -585,49 +516,29 @@ export function createCityAudio({ city } = {}) {
     const rx = right ? right.x : 1;
     const rz = right ? right.z : 0;
 
-    // 1. Master level (gentle atmospheric preview on title screen, full bustling NYC in-game)
-    const targetMaster = startedGame ? 0.68 : 0.25;
+    interior += (naveDepth(pos) - interior) * Math.min(1, dt * 4);
+    setInterior(interior);
+
+    // 1. Master level: a preview behind the title screen, the full city in play, shut out by the nave
+    const targetMaster = (startedGame ? 0.68 : 0.3) * (1 - 0.6 * interior);
     master.gain.setTargetAtTime(targetMaster, t, 0.25);
     slapInput.gain.setTargetAtTime(0.35 * targetMaster, t, 0.25);
 
-    // 2. Altitude-reactive urban canyon acoustics
-    // Street level (y=0..12m): full crisp presence; high up (y=60m+): warm distant Manhattan wash
+    // 2. Height: crisp at street level, a dull wash from the rooftops
     const streetFactor = clamp(1 - (alt - 6) / 68, 0.22, 1.0);
-    const canyonCutoff = 1400 + Math.pow(streetFactor, 1.6) * 14600;
-    canyonFilter.frequency.setTargetAtTime(canyonCutoff, t, 0.14);
-    canyonTone.frequency.setTargetAtTime(canyonCutoff, t, 0.14);
+    const openCutoff = 1400 + Math.pow(streetFactor, 1.6) * 14600;
+    const cutoff = openCutoff * Math.pow(420 / openCutoff, interior);
+    canyonFilter.frequency.setTargetAtTime(cutoff, t, 0.14);
+    canyonTone.frequency.setTargetAtTime(openCutoff, t, 0.14);
 
-    // Plaza proximity boosts bustling crowd chatter
-    const plazaDist = Math.hypot(pos.x, pos.z);
-    const plazaPresence = clamp(1 - plazaDist / 135, 0.32, 1.0);
-    const crowdPresence = clamp(1 - (alt - 3) / 36, 0.08, 1.0) * plazaPresence;
-
-    // Continuous beds
+    const crowdPresence = clamp(1 - (alt - 3) / 36, 0.04, 1.0) * clamp(1 - Math.hypot(pos.x, pos.z) / 135, 0.32, 1.0);
+    const roofWind = clamp((alt - 20) / 45, 0, 1) * (1 - interior);
+    const level = startedGame ? 1 : 0.45;
     trafficGain.gain.setTargetAtTime(0.19 * (0.45 + 0.55 * streetFactor), t, 0.18);
-    crowdGainL.gain.setTargetAtTime(0.115 * crowdPresence, t, 0.18);
-    crowdGainR.gain.setTargetAtTime(0.115 * crowdPresence, t, 0.18);
-
-    // 3. Nearest steam vent hiss
-    const vents = city?.steamVents;
-    if (vents && vents.length) {
-      let bestD2 = Infinity;
-      let bestDx = 0;
-      let bestDz = 0;
-      for (let i = 0; i < vents.length; i++) {
-        const dx = vents[i][0] - pos.x;
-        const dz = vents[i][1] - pos.z;
-        const d2 = dx * dx + dz * dz + alt * alt * 0.7;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestDx = dx;
-          bestDz = dz;
-        }
-      }
-      const bestD = Math.sqrt(bestD2);
-      const steamVol = clamp(1 - bestD / 22, 0, 1);
-      steamGain.gain.setTargetAtTime(steamVol * steamVol * 0.16, t, 0.12);
-      if (steamPan.pan) steamPan.pan.setTargetAtTime(computePan(bestDx, bestDz, rx, rz), t, 0.1);
-    }
+    rainGain.gain.setTargetAtTime(0.15 - 0.06 * roofWind, t, 0.3);
+    crowdGain.gain.setTargetAtTime(0.11 * crowdPresence, t, 0.3);
+    windGain.gain.setTargetAtTime(0.03 * roofWind * level * (0.75 + 0.25 * Math.sin(elapsed * 0.37)), t, 0.5);
+    roofRainGain.gain.setTargetAtTime(0.08 * interior * level, t, 0.4);
 
     // 4. Nearest moving yellow cab / traffic pass-by & interactive near-miss honk!
     const cars = city?.trafficCars;
@@ -667,8 +578,8 @@ export function createCityAudio({ city } = {}) {
       }
 
       const passProx = clamp(1 - closestMovingDist / 26, 0, 1);
-      passbyGain.gain.setTargetAtTime(passProx * passProx * 0.14 * clamp(closestSpeed / 7, 0.5, 1.3), t, 0.08);
-      passbyFilter.frequency.setTargetAtTime(280 + passProx * 560, t, 0.08);
+      passbyGain.gain.setTargetAtTime(passProx * passProx * 0.12 * clamp(closestSpeed / 7, 0.5, 1.3), t, 0.08);
+      passbyFilter.frequency.setTargetAtTime(420 + passProx * 1100, t, 0.08);
       if (passbyPan.pan) passbyPan.pan.setTargetAtTime(computePan(closestDx, closestDz, rx, rz), t, 0.08);
     }
 
@@ -680,12 +591,7 @@ export function createCityAudio({ city } = {}) {
       } else if (wasAirborne) {
         if (alt < 4.5 && peakFallSpeed > 11 && elapsed - lastLandingReactAt > 7.5) {
           lastLandingReactAt = elapsed;
-          const pan = rand(-0.65, 0.65);
-          if (Math.random() < 0.6) {
-            playNearMissScene(pan, 0.9);
-          } else {
-            playTaxiHorn(pan, 0.8, 'tap');
-          }
+          if (interior < 0.2) playNearMissScene(rand(-0.65, 0.65), 0.8);
         }
         wasAirborne = false;
         peakFallSpeed = 0;
@@ -694,94 +600,50 @@ export function createCityAudio({ city } = {}) {
 
     if (isMuted()) return;
 
-    // 6. Bustling Times Square ambient event director
-    hornTimer -= dt;
-    if (hornTimer <= 0) {
-      hornTimer = startedGame ? rand(2.4, 5.6) : rand(4.0, 7.5);
-      // Tie ambient horn to an actual moving car when possible for true spatial realism
-      let pan = rand(-0.9, 0.9);
-      let atten = rand(0.35, 0.82) * streetFactor;
-      if (cars && cars.length) {
-        const c = pick(cars);
-        const cx = c.axis === 'z' ? c.fixed : c.coord;
-        const cz = c.axis === 'z' ? c.coord : c.fixed;
-        const dx = cx - pos.x;
-        const dz = cz - pos.z;
-        const d = Math.hypot(dx, dz, alt);
-        pan = computePan(dx, dz, rx, rz);
-        atten = clamp(1 - d / 120, 0.2, 0.9) * streetFactor;
-      }
-      playTaxiHorn(pan, atten);
+    // 6. Occasional distant events
+    passTimer -= dt;
+    if (passTimer <= 0) {
+      passTimer = rand(5, 11);
+      playWetPass(rand(0.45, 0.9) * streetFactor);
     }
 
-    sceneTimer -= dt;
-    if (sceneTimer <= 0) {
-      sceneTimer = startedGame ? rand(8.0, 14.5) : rand(10.0, 16.5);
-      if (alt < 52) {
-        const pan = rand(-0.85, 0.85);
-        const atten = rand(0.62, 0.95) * clamp(1 - alt / 58, 0.25, 1.0);
-        const r = Math.random();
-        if (r < 0.38) {
-          playNearMissScene(pan, atten);
-        } else if (r < 0.72) {
-          playTaxiHailScene(pan, atten);
-        } else {
-          playGridlockScene(pan, atten);
-        }
+    hornTimer -= dt;
+    if (hornTimer <= 0) {
+      hornTimer = rand(13, 30);
+      // Tie the horn to a real car when possible so it comes from the right direction
+      let pan = rand(-0.9, 0.9);
+      let atten = rand(0.2, 0.5);
+      if (cars && cars.length) {
+        const c = pick(cars);
+        const dx = (c.axis === 'z' ? c.fixed : c.coord) - pos.x;
+        const dz = (c.axis === 'z' ? c.coord : c.fixed) - pos.z;
+        pan = computePan(dx, dz, rx, rz);
+        atten = clamp(1 - Math.hypot(dx, dz, alt) / 130, 0.15, 0.6);
       }
+      playTaxiHorn(pan, atten, pick(['tap', 'double', 'long']));
     }
 
     sirenTimer -= dt;
     if (sirenTimer <= 0) {
-      sirenTimer = rand(18.0, 34.0);
-      playSiren(rand(-0.9, 0.9), rand(0.32, 0.62) * (0.55 + 0.45 * streetFactor));
+      sirenTimer = rand(45, 95);
+      playSiren(rand(-0.9, 0.9), rand(0.4, 0.8));
     }
 
     subwayTimer -= dt;
     if (subwayTimer <= 0) {
-      subwayTimer = rand(16.0, 28.0);
-      let subAtten = 0.5 * streetFactor;
-      let subPan = rand(-0.6, 0.6);
-      const entrances = city?.subwayEntrances;
-      if (entrances && entrances.length) {
-        let bestD = Infinity;
-        for (const [sx, sz] of entrances) {
-          const dx = sx - pos.x;
-          const dz = sz - pos.z;
-          const d = Math.hypot(dx, dz, alt);
-          if (d < bestD) {
-            bestD = d;
-            subPan = computePan(dx, dz, rx, rz);
-          }
-        }
-        subAtten = clamp(1 - bestD / 95, 0.28, 1.0) * streetFactor;
-      }
-      playSubwayRumble(subPan, subAtten);
+      subwayTimer = rand(40, 75);
+      if (alt < 25) playSubwayRumble(rand(-0.6, 0.6), 0.5 * streetFactor);
     }
 
     textureTimer -= dt;
     if (textureTimer <= 0) {
-      textureTimer = rand(3.5, 7.5);
-      if (alt < 42) {
-        const pan = rand(-0.85, 0.85);
-        const atten = rand(0.45, 0.85) * streetFactor;
-        const r = Math.random();
-        if (r < 0.34) playBikeBell(pan, atten);
-        else if (r < 0.66) playAirBrake(pan, atten);
-        else if (r < 0.84) playCrosswalkChirp(pan, atten);
-        else playTaxiWhistle(pan, atten * 0.8);
-      }
+      textureTimer = rand(18, 36);
+      if (alt < 42) playAirBrake(rand(-0.85, 0.85), rand(0.3, 0.6) * streetFactor);
     }
   }
 
   function onEnterGame() {
     startedGame = true;
-    if (!startedOnce) {
-      startedOnce = true;
-      // Welcome the player to Times Square with an immediate bustling NYC vibe!
-      hornTimer = 0.9;
-      sceneTimer = 3.0;
-    }
   }
 
   return {
@@ -790,8 +652,7 @@ export function createCityAudio({ city } = {}) {
     // Expose triggers for debug/testing
     playTaxiHorn,
     playNearMissScene,
-    playTaxiHailScene,
-    playGridlockScene,
+    playWetPass,
     playSiren,
     playSubwayRumble,
   };

@@ -10,15 +10,20 @@ import { onAudioReady, setMuted as busSetMuted, isMuted as busIsMuted, setDuck }
 //   line  - character-tinted rope strain under tension
 //   reel  - dual-strand zip reel while yanking toward an anchor
 //   slide - asphalt/facade grit friction during high-speed slides and hard wall-cling skids
+// Rope creaks are sparse grains fired by update() while the line is loaded.
+//
+// createAudio({ role }) also voices everyone else: 'other' is a remote player (one-shots only,
+// placed with setSpatial), 'ui' plays character signatures in the menus.
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const jitter = (amt = 0.05) => 1 + (Math.random() * 2 - 1) * amt;
 
 const WIND = {
-  BODY: 0.7,      // peak gain of the low air-pressure layer
-  RUSH: 0.33,     // peak gain of each stereo rush band
-  SKIM: 0.6,      // peak gain of the street-skim surge
+  // Keep every wind layer steady: fast gain or pitch wobble here reads as buffeting.
+  BODY: 0.42,     // peak gain of the low air-pressure layer
+  RUSH: 0.3,      // peak gain of each stereo rush band
+  SKIM: 0.45,     // peak gain of the street-skim surge
   REEL: 0.6,      // zip reel level
   SLIDE: 0.24,    // ground slide / wall skid friction bed
   DUCK_DB: 5,     // how far the city bed sinks at full swing speed
@@ -47,14 +52,30 @@ const SOLE = {
   noir: { thud: 68, tap: 1780, g: 1.18, hard: 0.95 },   // heavy leather heels
 };
 
+// Web-shot shapes. Each changes the gesture itself (direction, length, focus), not just the pitch.
+//   f0 > f1 sweeps down; snap = when the consonant lands (s); cord = carrier rise; puff = air weight
+const SHOTS = [
+  { f0: 880, f1: 2900, q: 2.0, len: 0.085, snap: 0.010, cord: 1.0, puff: 1.0 },  // classic rising thwip
+  { f0: 1500, f1: 3200, q: 2.7, len: 0.062, snap: 0.004, cord: 1.25, puff: 0.7 }, // tight flick
+  { f0: 2700, f1: 1150, q: 1.9, len: 0.078, snap: 0.000, cord: 0.8, puff: 1.2 },  // spit-out, falling
+  { f0: 700, f1: 2300, q: 1.6, len: 0.105, snap: 0.026, cord: 0.9, puff: 1.35 },  // long pull, late snap
+  { f0: 1150, f1: 2600, q: 3.3, len: 0.072, snap: 0.018, cord: 1.1, puff: 0.85 }, // nasal, narrow
+];
+
 const PITCH = { incendio: 1.0, gwen: 1.22, noir: 0.78, miles: 1.06, peter: 1.12 };
 
-export function createAudio() {
+export const HEARING = 110; // m beyond which other players are silent
+let shared = null; // noise buffers and curves, built once for every voice
+
+export function createAudio({ role = 'hero', surfaces = null } = {}) {
+  const isHero = role === 'hero';
   let ctx = null;
   let master, wetIn, noiseBuf, whiteBuf, airBuf, satCurve;
   let airBus, bodyBus; // wind layers, dipped under web shots & air jumps
-  let windSpeed = 0, lastDuck = -10, lastWhip = -1;
+  let windSpeed = 0, lastDuck = -10, shotBag = [], lastShot = -1;
   let body, rush, skim, line, reel, slide;
+  let farFilter = null, farPan = null;
+  let slowSpeed = 0, creakT = 0, wasSwinging = false, awaitingLoad = false;
   let pendingFire = null;
   let lineProfile = null;
   let zipT = 0, nadirCd = 0, lastNadir = 0, crackleT = 0, crackleMul = 1;
@@ -148,17 +169,29 @@ export function createAudio() {
   function init(bus) {
     ctx = bus.ctx;
     master = gain(0.7);
+    wetIn = gain(1);
+    wetIn.connect(bus.canyonSend);
+    shared ??= { noise: makeNoise(), white: makeWhite(), curve: makeSatCurve() };
+    noiseBuf = shared.noise;
+    whiteBuf = shared.white;
+    satCurve = shared.curve;
+    if (role === 'ui') {
+      master.connect(bus.buses.ui);
+      return;
+    }
+    if (role === 'other') {
+      farFilter = filter('lowpass', 14000, 0.5);
+      farPan = ctx.createStereoPanner ? ctx.createStereoPanner() : gain(1);
+      master.gain.value = wetIn.gain.value = 0; // silent until setSpatial places it
+      master.connect(farFilter).connect(farPan).connect(bus.buses.others);
+      return;
+    }
     master.connect(bus.buses.hero);
     airBus = gain(1);
     airBus.connect(master);
     bodyBus = gain(1);
     bodyBus.connect(master);
-    wetIn = gain(1);
-    wetIn.connect(bus.canyonSend);
-    noiseBuf = makeNoise();
-    whiteBuf = makeWhite();
     airBuf = makeAir(4.2);
-    satCurve = makeSatCurve();
 
     // body: low air pressure
     {
@@ -178,18 +211,18 @@ export function createAudio() {
       split.connect(fL, 0); split.connect(fR, 1);
       fL.connect(gL).connect(merge, 0, 0);
       fR.connect(gR).connect(merge, 0, 1);
-      wobble(fL.detune, 220, 0.17, 0.41);
-      wobble(fR.detune, 220, 0.23, 0.37);
+      wobble(fL.detune, 120, 0.11, 0.23);
+      wobble(fR.detune, 120, 0.13, 0.19);
       const turb = gain(1);
-      wobble(turb.gain, 0.22, 0.29, 0.53);
+      wobble(turb.gain, 0.08, 0.13, 0.29);
       const g = gain();
-      merge.connect(turb).connect(filter('lowpass', 4000, 0.7)).connect(g).connect(airBus);
+      merge.connect(turb).connect(filter('lowpass', 2800, 0.7)).connect(g).connect(airBus);
       rush = { fL, fR, gL, gR, g };
     }
     // skim: close-pass street surge
     {
       const f = filter('bandpass', 1100, 1.4);
-      wobble(f.detune, 160, 3.1, 4.7); // quick flutter of air compressing off the asphalt
+      wobble(f.detune, 70, 0.6, 1.1);
       const g = gain();
       loop(airBuf, 1.07).connect(f).connect(g).connect(airBus);
       skim = { f, g };
@@ -251,6 +284,7 @@ export function createAudio() {
   // Dip the wind for `hold` seconds. Each dip starts from wherever the gain currently is
   // (setTargetAtTime), so overlapping shots never stack deeper or snap back up.
   function duckWind(scale, hold, tau) {
+    if (!isHero) return;
     const t = ctx.currentTime;
     const k = scale * clamp01(windSpeed / 25);
     if (k <= 0.01) return;
@@ -387,6 +421,53 @@ export function createAudio() {
     noiseShot(dur, f0, f1, vol, 1.15, at, wet, 'bandpass', Math.min(0.018, dur * 0.15), out, false);
   }
 
+  // What the contact was made on, layered over the character's own sole or palm.
+  function contact(surface, level, out = master, at = 0) {
+    const v = level * jitter(0.15);
+    const p = jitter(0.1);
+    const grains = (count, span, f0, f1, vol, q) => {
+      for (let i = 0; i < count; i++) {
+        const f = f0 + Math.random() * (f1 - f0);
+        noiseShot(0.012 + Math.random() * 0.01, f, f * 0.7, vol * jitter(0.4), q, at + 0.004 + Math.random() * span, 0, 'bandpass', 0.0015, out, true);
+      }
+    };
+    if (surface === 'asphalt' || surface === 'concrete') { // rain-wet: a flat slap, then droplets
+      const wet = surface === 'asphalt' ? 1 : 0.6;
+      noiseShot(0.07, 2700 * p, 1100, 0.2 * v * wet, 0.9, at + 0.003, 0.03, 'bandpass', 0.005, out, true);
+      grains(wet === 1 ? 3 : 1, 0.12, 2600, 4200, 0.09 * v, 6);
+    } else if (surface === 'roof') { // gravel
+      grains(5, 0.065, 1200, 2900, 0.17 * v, 2.6);
+    } else if (surface === 'metal') { // sheet metal: a dull rattle, the ring only a trace
+      noiseShot(0.06, 1250 * p, 620, 0.2 * v, 2.4, at, 0.06, 'bandpass', 0.0015, out, true);
+      grains(3, 0.07, 1700, 3100, 0.1 * v, 5);
+      tone('sine', 587 * p, 575, 0.025 * v, 0.003, 0.14, at, 0.04, out);
+    } else if (surface === 'glass') { // pane: flat slap and a faint squeak of grip, no pitch
+      noiseShot(0.04, 820 * p, 380, 0.22 * v, 0.9, at, 0.04, 'bandpass', 0.0015, out, true);
+      noiseShot(0.05, 2300 * p, 2900 * p, 0.05 * v, 5, at + 0.015, 0, 'bandpass', 0.012, out, true);
+    } else if (surface === 'stone') { // hard and dry, the room does the rest
+      noiseShot(0.03, 1700 * p, 700, 0.22 * v, 1, at, 0.2, 'bandpass', 0.0015, out, true);
+    } else { // brick
+      noiseShot(0.05, 1050 * p, 480, 0.17 * v, 1.1, at, 0.05, 'bandpass', 0.002, out, true);
+      grains(2, 0.05, 1500, 2600, 0.1 * v, 3);
+    }
+  }
+
+  // Web gripping a wall. Deliberately unpitched: any short tone here reads as a struck pipe.
+  // A wet slap, the silk spreading and sticking, then fibres tightening as the line goes taut.
+  function webGrip(level, weight, at, wet, out) {
+    const p = jitter(0.12);
+    noiseShot(0.038, 1250 * p, 420, 0.8 * level, 0.8, at, wet, 'bandpass', 0.0015, out, false);
+    noiseShot(0.085, 2100 * p, 850, 0.26 * level, 0.8, at + 0.008, wet * 0.4, 'bandpass', 0.008, out, true);
+    noiseShot(0.11 + 0.05 * weight, 170, 60, (0.8 + 0.5 * weight) * level, 0.6, at, 0, 'lowpass', 0.003, out, false);
+    const fibres = 5 + Math.round(4 * weight);
+    let when = at + 0.03;
+    for (let i = 0; i < fibres; i++) { // quickening ticks: tension building, not a note
+      const f = (1000 + 900 * (i / fibres)) * jitter(0.25);
+      noiseShot(0.012, f, f * 0.75, (0.1 + 0.16 * (i / fibres)) * level, 2.2, when, 0, 'bandpass', 0.0015, out, true);
+      when += (0.026 - 0.015 * (i / fibres)) * jitter(0.3);
+    }
+  }
+
   // short elastic stretch/friction burst in the character's rope band
   function strain(profile, amount, at = 0) {
     const L = LINE[profile] || LINE.incendio;
@@ -397,74 +478,55 @@ export function createAudio() {
     if (L.crackle) crackleBurst(3, 0.12, 0.12 * a, at + 0.015, master, 0);
   }
 
-  // Mechanical wrist-shooter trigger / pressurized valve micro-snap ("TH-")
+  // Mechanical wrist-shooter trigger: a dry little click, different hardware per character
   function wristClick(profile, pitch, vol, out, at = 0) {
     const isNoir = profile === 'noir';
-    const isGwen = profile === 'gwen';
-    // Crisp pressurized pinhole transient (white noise cuts clearly before the whip swells)
-    noiseShot(0.015, (isNoir ? 2400 : isGwen ? 4100 : 3500) * jitter(0.06), isNoir ? 1200 : 1900, vol * 1.55, 1.7, at, 0, 'bandpass', 0.0015, out, true);
-    // Tiny metallic valve/latch body click
-    tone('triangle', (isNoir ? 1450 : 2550) * pitch * jitter(0.05), (isNoir ? 780 : 1480) * pitch, vol * 0.55, 0.0015, 0.014, at, 0, out, {
-      type: 'lowpass', f: 3800,
+    noiseShot(0.011, (isNoir ? 1900 : 2700) * jitter(0.12), isNoir ? 1000 : 1600, vol * 1.1, 1.9, at, 0, 'bandpass', 0.0012, out, true);
+    tone('triangle', (isNoir ? 1150 : 1950) * pitch * jitter(0.08), (isNoir ? 620 : 1150) * pitch, vol * 0.7, 0.0015, 0.016, at, 0, out, {
+      type: 'lowpass', f: 3200,
     });
     if (profile === 'peter') {
-      // Classic twin-stage mechanical trigger micro-double-click
-      noiseShot(0.01, 4000 * jitter(0.05), 2600, vol * 0.85, 2.4, at + 0.007, 0, 'bandpass', 0.001, out, true);
+      noiseShot(0.009, 3000 * jitter(0.08), 2000, vol * 0.65, 2.4, at + 0.007, 0, 'bandpass', 0.001, out, true);
     } else if (isNoir) {
-      // Heavy dockside grapple ratchet click
       tone('triangle', 520 * jitter(0.06), 240, vol * 0.7, 0.002, 0.022, at, 0, out, { type: 'lowpass', f: 1100 });
     }
   }
 
-  // Core pressurized web-shot whip voice (reused by fire(), webPull cast, Peter air jump & Web Blossom)
+  // Every shape once in random order, never the same one across a reshuffle.
+  function nextShot() {
+    if (!shotBag.length) {
+      shotBag = SHOTS.map((_, i) => i).sort(() => Math.random() - 0.5);
+      if (shotBag[shotBag.length - 1] === lastShot) shotBag.reverse();
+    }
+    lastShot = shotBag.pop();
+    return SHOTS[lastShot];
+  }
+
+  // The web-shot itself (reused by fire(), webPull cast, Peter's air jump & Web Blossom). Short and
+  // dry: a little air weight, one focused sweep, one consonant, and the cord singing under it.
   function thwipWhip(profile, pitch, lvl, out, at = 0, opts = {}) {
     const { scale = 1.0, short = false, wet = 0.08 } = opts;
-    const hi = (f) => Math.min(f, 4200);
-    lastWhip = (lastWhip + 1 + Math.floor(Math.random() * 2)) % 3; // never the same resonance twice
-    const qBase = [1.8, 2.15, 2.55][lastWhip];
-    const dur = (short ? 0.075 : 0.115) * jitter(0.07);
+    const S = nextShot();
+    const cap = (f) => Math.min(f, 3500);
+    const dur = S.len * (short ? 0.75 : 1) * jitter(0.1);
     const v = lvl * scale;
 
-    // 1. Primary pressurized web-fluid sweep (pink noise body + clean headroom)
-    noiseShot(dur, 920 * pitch, hi(3450 * pitch * jitter(0.08)), 1.65 * v, qBase, at, wet, 'bandpass', 0.005, out, false);
-    // 2. Crisp "-IP!" upper formant snap (white noise, staggered +11 ms for the iconic two-syllable THW-IP!)
-    noiseShot(dur * 0.48, hi(1750 * pitch), hi(4100 * pitch * jitter(0.06)), 0.52 * v, 3.0, at + 0.011, wet * 0.5, 'bandpass', 0.0025, out, true);
-    // 3. Elastic tension carrier: rises sharply then bends down slightly at cutoff
-    {
-      const t = ctx.currentTime + at;
-      const o = ctx.createOscillator(), g = ctx.createGain(), lp = ctx.createBiquadFilter();
-      o.type = 'triangle';
-      const fStart = 460 * pitch * jitter(0.05);
-      const fPeak = Math.min(2400, 1920 * pitch * jitter(0.06));
-      o.frequency.setValueAtTime(fStart, t);
-      o.frequency.exponentialRampToValueAtTime(fPeak, t + dur * 0.58);
-      o.frequency.exponentialRampToValueAtTime(fPeak * 0.68, t + dur * 0.92);
-      lp.type = 'lowpass'; lp.frequency.value = 3200;
-      const peakG = 0.22 * v;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(peakG, t + 0.005);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.92);
-      g.gain.linearRampToValueAtTime(0, t + dur);
-      o.connect(lp).connect(g).connect(out);
-      sendWet(g, wet * 0.4);
-      o.start(t); o.stop(t + dur + 0.02);
-    }
-    // 4. Low-mid pneumatic chest weight + descending tail under the latch
-    noiseShot(dur * 0.78, 340 * pitch, 860 * pitch, 0.32 * v, 1.2, at, 0, 'bandpass', 0.006, out, false);
-    if (!short) {
-      noiseShot(0.085, hi(3300 * pitch), 1750 * pitch, 0.24 * v, 1.8, at + 0.055, wet * 0.4, 'bandpass', 0.008, out, false);
-    }
+    noiseShot(0.05, 420 * pitch, 160, 0.4 * S.puff * v, 0.7, at, 0, 'lowpass', 0.003, out, false);
+    noiseShot(dur, cap(S.f0 * pitch), cap(S.f1 * pitch * jitter(0.08)), 1.15 * v, S.q, at, wet, 'bandpass', 0.003, out, false);
+    noiseShot(0.026, cap(2700 * pitch * jitter(0.1)), 1500, 0.42 * v, 2.2, at + S.snap, wet * 0.5, 'bandpass', 0.0015, out, true);
+    const cord = 430 * pitch * S.cord * jitter(0.06);
+    tone('triangle', cord, cord * (S.f1 > S.f0 ? 3.3 : 1.7), 0.12 * v, 0.004, dur * 1.1, at, wet * 0.4, out, { type: 'lowpass', f: 2600 });
 
-    // 5. Subtle character signature riding the whip
+    // character signature riding the shot
     if (profile === 'miles') {
-      crackleBurst(2, 0.06, 0.17 * v, at + 0.012, out, wet * 0.4);
+      crackleBurst(2, 0.06, 0.15 * v, at + 0.012, out, wet * 0.4);
     } else if (profile === 'gwen') {
-      noiseShot(dur * 0.9, 2100, 4200, 0.24 * v, 4.5, at + 0.008, wet * 0.6, 'bandpass', 0.006, out, true);
+      noiseShot(dur * 0.9, 1800, 3300, 0.2 * v, 4.5, at + 0.008, wet * 0.6, 'bandpass', 0.006, out, true);
     } else if (profile === 'noir') {
-      noiseShot(dur * 1.05, 520, 1450, 0.42 * v, 1.5, at + 0.004, wet * 0.5, 'bandpass', 0.005, out, false);
-      bodyThud(155 * jitter(0.06), 72, 0.14 * v, 0.09, at + 0.006, 0, out);
+      noiseShot(dur * 1.05, 420, 1150, 0.36 * v, 1.5, at + 0.004, wet * 0.5, 'bandpass', 0.005, out, false);
+      bodyThud(145 * jitter(0.06), 66, 0.16 * v, 0.09, at + 0.006, 0, out);
     } else if (profile === 'incendio') {
-      noiseShot(0.018, 3100 * jitter(0.15), 1800, 0.22 * v, 4.2, at + 0.018, 0, 'bandpass', 0.0015, out, true);
+      emberBurst(1, 0.04, 0.16 * v, at + 0.01, out, 0);
     }
   }
 
@@ -474,9 +536,9 @@ export function createAudio() {
   // opts.zip swaps the whip for a staggered twin-wrist zip launch; opts.dist (m) pushes far latches
   // into the stereo canyon; opts.side (-1 left, 1 right) is the firing hand; opts.anchorPan (-1..1).
   function fire(profile = 'incendio', heavyCatch = 0, opts = {}) {
-    if (!ctx) { pendingFire = [profile, heavyCatch, opts]; return; }
+    if (!ctx) { if (isHero) pendingFire = [profile, heavyCatch, opts]; return; }
     if (!ready()) return;
-    const { zip = false, dist = 25, side = 0, anchorPan = 0, latchTime = 0.08 } = opts;
+    const { zip = false, dist = 25, side = 0, anchorPan = 0, latchTime = 0.08, anchor = null } = opts;
     const t = ctx.currentTime;
     const chained = t - lastDuck < SHOT_DUCK.CHAIN_T;
     const basePitch = PITCH[profile] || 1;
@@ -497,41 +559,32 @@ export function createAudio() {
       const outR = panned(0.32, 0.06, 0.18, 0.022);
       wristClick(profile, pitch, 0.22, outL, 0);
       wristClick(profile, pitch * 1.04, 0.19, outR, 0.022);
-      const hi = (f) => Math.min(f, 4200);
-      noiseShot(0.2, 680 * pitch, hi(3450 * pitch), 1.35 * lvl, 2.2, LEAD, 0.06, 'bandpass', 0.007, outL, false);
-      noiseShot(0.18, 980 * pitch, hi(4000 * pitch), 0.95 * lvl, 2.6, 0.026, 0.06, 'bandpass', 0.007, outR, false);
-      noiseShot(0.08, hi(1900 * pitch), hi(4100 * pitch), 0.4 * lvl, 3.0, LEAD + 0.012, 0, 'bandpass', 0.003, outL, true);
-      tone('triangle', 520 * pitch, 2000 * pitch, 0.18 * lvl, 0.006, 0.14, LEAD, 0, outL, { type: 'lowpass', f: 3400 });
+      thwipWhip(profile, pitch * 0.94, lvl, outL, LEAD, { scale: 0.95, wet: 0.06 });
+      thwipWhip(profile, pitch * 1.05, lvl, outR, LEAD + 0.024, { scale: 0.75, wet: 0.06 });
     } else {
       const out = panned(hand * 0.48 + (Math.random() - 0.5) * 0.1, hand * 0.16, 0.12);
       wristClick(profile, pitch, 0.24, out, 0);
       thwipWhip(profile, pitch, lvl, out, LEAD, { scale: 1.0, wet: 0.09 });
     }
 
-    // 3. Tactile anchor latch: sticky thwack + facade thud + taut cord catch + canyon bloom
+    // 3. The catch. Far webs land softer and duller, with a little more street around them.
     const far = clamp01((dist - 10) / 70);
-    const lv = (zip ? 1.15 : 1) * (1 - 0.38 * far);
-    const wet = 0.16 + 0.24 * far;
+    const weight = clamp01(heavyCatch);
+    const lv = (zip ? 1.15 : 1) * (1 - 0.35 * far);
+    const wet = 0.04 + 0.1 * far;
     const spot = panned(clamp(anchorPan * 0.6 + hand * 0.12, -0.65, 0.65), undefined, 0, LATCH);
-    // Facade thud
-    noiseShot(0.075, 1150 * (1 - 0.42 * far) * jitter(0.1), 250, 0.78 * lv, 1.3, LATCH, wet, 'bandpass', 0.0035, spot, false);
-    // Taut cord catch pluck
-    tone('sine', 225 * jitter(0.1), 88, 0.27 * lv, 0.003, 0.095, LATCH, wet, spot);
-    // Close-range sticky web tack / contact slap (rolls off smoothly past ~55 m)
-    const tack = 1 - far / 0.7;
-    if (tack > 0) {
-      noiseShot(0.026, 2150 * jitter(0.07), 920, 0.44 * tack * lv, 2.4, LATCH, 0.04, 'bandpass', 0.0018, spot, true);
-    }
-    // Distant low canyon bloom (far latches feel spacious & heavy instead of thin)
-    if (far > 0.15) {
-      tone('sine', 96 * jitter(0.06), 56, 0.18 * far, 0.006, 0.15, LATCH + 0.004, wet * 0.9, spot);
-    }
+    webGrip(lv, weight, LATCH, wet, spot);
+    if (surfaces && anchor) contact(surfaces.wall(anchor), 0.6 * lv, spot, LATCH);
+    if (weight > 0.25) strain(profile, weight, LATCH + 0.02);
+  }
 
-    if (heavyCatch > 0.25) {
-      const k = Math.min(1, heavyCatch);
-      bodyThud(118, 46, k * 0.38, 0.18, LATCH, 0.12, spot);
-      strain(profile, k, LATCH);
-    }
+  // The moment the rope takes the hero's weight: a deep tug through the body and a creak.
+  function takeWeight(profile, tension, speed) {
+    const k = clamp01(0.35 + 0.4 * tension + speed / 90);
+    bodyThud(92 * jitter(0.06), 36, 0.42 * k, 0.28, 0, 0.06, master);
+    clothWhoosh(0.16, 300, 900, 0.24 * k, 0.01, master, 0.04);
+    strain(profile, 0.55 * k, 0.015);
+    creakT = 0;
   }
 
   // Fire pressed with nothing in reach: mechanical click + downward puff of air, no latch.
@@ -622,6 +675,7 @@ export function createAudio() {
     const S = SOLE[profile] || SOLE.incendio;
     const p = jitter(0.08);
     const v = S.g * jitter(0.1);
+    if (surfaces) contact(surfaces.floor(), { soft: 0.55, normal: 1.1, roll: 1, hard: 1.6 }[style] ?? 1);
 
     if (style === 'soft') {
       const k = clamp01((impact - 1.5) / 6);
@@ -684,11 +738,12 @@ export function createAudio() {
     const S = SOLE[profile] || SOLE.incendio;
     const s = clamp(strength, 0.12, 1.0);
     const p = jitter(0.09);
+    if (surfaces) contact(surfaces.wall(), 0.45 + 0.9 * s);
 
     if (type === 'wallrun') {
       // Glancing sole plant onto vertical facade + forward suit whoosh
       noiseShot(0.045, S.tap * 1.65 * p, 560, 0.28 * S.hard * (0.5 + 0.5 * s), 1.1, 0, 0.09, 'bandpass', 0.002, master, true);
-      tone('sine', S.thud * 1.85 * p, S.thud * 0.85 * p, 0.24 * (0.45 + 0.55 * s), 0.003, 0.09, 0, 0.07, master);
+      noiseShot(0.09, 190 * p, 70, 0.6 * (0.45 + 0.55 * s), 0.6, 0, 0.03, 'lowpass', 0.003, master, false);
       clothWhoosh(0.14, 650, 1850, 0.2 * (0.4 + 0.6 * s), 0.008, master, 0.06);
       return;
     }
@@ -702,13 +757,14 @@ export function createAudio() {
       bodyThud(112 * p, 42, 0.62 * s, 0.24, 0, 0.16, master);
       noiseShot(0.14, 820 * p, 170, 0.36 * s, 0.9, 0.004, 0.14, 'bandpass', 0.004, master, false);
     } else {
-      tone('sine', S.thud * 1.9 * p, S.thud * 0.85 * p, 0.14, 0.003, 0.07, 0, 0.04, master);
+      noiseShot(0.07, 190 * p, 70, 0.36, 0.6, 0, 0.02, 'lowpass', 0.003, master, false);
     }
   }
 
   // Ledge mantle / roof pull-up: hand plant + upward cloth pull + boot hop
   function mantle(profile = 'incendio') {
     if (!ready()) return;
+    if (surfaces) contact(surfaces.floor(), 0.5);
     const S = SOLE[profile] || SOLE.incendio;
     const p = jitter(0.08);
     noiseShot(0.04, 1550 * p, 480, 0.2 * S.g, 1.0, 0, 0.05, 'bandpass', 0.002, panned(-0.18), true);
@@ -733,6 +789,7 @@ export function createAudio() {
     const v = S.g * (0.45 + 0.55 * effort) * jitter(0.18);
     const p = jitter(0.08) * (onWall ? 1.25 : 1);
     const out = panned(side * 0.12);
+    if (surfaces) contact(onWall ? surfaces.wall() : surfaces.floor(), 0.45 + 0.4 * effort, out);
     tone('sine', S.thud * 1.5 * p, S.thud * 0.6 * p, 0.2 * v, 0.004, 0.085, 0, 0.05, out);
     noiseShot(0.045, S.tap * 1.5 * p, S.tap * 0.6 * p, 0.2 * S.hard * v, 0.9, 0, 0.08, 'bandpass', 0.002, out, true);
     noiseShot(0.09, 900 * p, 420 * p, 0.09 * v, 0.7, 0.012, 0, 'bandpass', 0, out, false); // sole rolling through
@@ -744,8 +801,9 @@ export function createAudio() {
     const S = SOLE[profile] || SOLE.incendio;
     const v = (hand ? 1 : 0.6) * jitter(0.2), p = jitter(0.1);
     const out = panned(side * 0.15);
+    if (surfaces) contact(surfaces.wall(), hand ? 0.42 : 0.28, out);
     noiseShot(0.048, (hand ? 1550 : 980) * p, 420 * p, 0.12 * v, 0.85, 0, 0.06, 'bandpass', 0.0025, out, true);
-    tone('sine', S.thud * 2 * p, S.thud * p, 0.07 * v, 0.004, 0.06, 0, 0, out);
+    noiseShot(0.06, 200 * p, 80, 0.18 * v, 0.6, 0, 0, 'lowpass', 0.004, out, false);
   }
 
   // ------------------------------------------------------------------ Combat
@@ -834,8 +892,7 @@ export function createAudio() {
       wristClick(profile, pitch * 1.03, 0.18, outR, 0.018);
       thwipWhip(profile, pitch, 0.9, outL, 0.005, { scale: 0.92, wet: 0.1 });
       // Latch snap at the end of the cast
-      noiseShot(0.04, 1900 * pitch, 650, 0.34, 2.0, 0.075, 0.12, 'bandpass', 0.002, master, true);
-      tone('sine', 240 * jitter(0.08), 96, 0.22, 0.003, 0.08, 0.075, 0.1, master);
+      webGrip(0.75, 0.2, 0.075, 0.08, master);
     } else {
       // Taut cord yank: rising rope-strain tension -> sharp whip-back snap + deep kinetic tug
       strain(profile, 0.9, 0);
@@ -1032,21 +1089,25 @@ export function createAudio() {
     const nadir = swinging && !zipping ? clamp01(tension * (speed - 10) / 30) : 0;
     // weightless apex of a release arc: hush to an airy whisper
     const apex = airborne && !swinging ? clamp01(1 - Math.abs(vy) / 5) : 0;
+    // gaining speed swells the air, losing it lets go: compare with where speed was a moment ago
+    slowSpeed += (speed - slowSpeed) * (1 - Math.exp(-dt / 0.55));
+    const surge = clamp((speed - slowSpeed) / 9, -0.6, 1);
 
     // body
     const press = Math.max(dive, nadir);
-    body.g.gain.setTargetAtTime(gate * clamp01(0.15 * s * s + 0.9 * dive + 0.8 * nadir) * WIND.BODY, t, 0.15);
+    body.g.gain.setTargetAtTime(gate * clamp01(0.2 * s * s + 0.9 * dive + 0.85 * nadir + 0.2 * Math.max(0, surge)) * WIND.BODY, t, 0.15);
     body.f.frequency.setTargetAtTime(70 + 170 * Math.max(press, s * 0.5), t, 0.2);
 
     // rush, leaning into the outside ear on carves (turning right puts the wind on the left)
-    const rushLv = gate * (Math.pow(s, 1.4) * (1 - 0.55 * apex) + (airborne ? 0.05 : 0));
-    const center = (450 + 800 * s) * (1 - 0.25 * apex);
+    const rushLv = gate * (Math.pow(s, 1.9) * (1 - 0.6 * apex) * (1 + 0.5 * surge) + (airborne ? 0.02 : 0));
+    const center = (320 + 1050 * s + 260 * surge * s) * (1 - 0.3 * apex);
     const carve = clamp(steer * 0.6 - yawRate * 0.15, -1, 1);
     rush.g.gain.setTargetAtTime(rushLv * WIND.RUSH, t, 0.12);
     rush.fL.frequency.setTargetAtTime(center, t, 0.15);
     rush.fR.frequency.setTargetAtTime(center * 1.13, t, 0.15);
     rush.gL.gain.setTargetAtTime(1 + 0.45 * carve, t, 0.15);
     rush.gR.gain.setTargetAtTime(1 - 0.45 * carve, t, 0.15);
+
 
     // skim
     skim.g.gain.setTargetAtTime(Math.pow(skimI, 1.2) * WIND.SKIM, t, 0.06);
@@ -1068,13 +1129,29 @@ export function createAudio() {
       if (crackleT <= 0) { crackleT = 0.02 + Math.random() * 0.06; crackleMul = Math.random() < 0.45 ? 1.6 : 0.25; }
       lineLv *= crackleMul;
     }
-    line.g.gain.setTargetAtTime(lineLv * L.g * Math.sqrt(L.q) * 0.5, t, L.crackle ? 0.01 : 0.08);
+    line.g.gain.setTargetAtTime(lineLv * L.g * Math.sqrt(L.q) * 0.36, t, L.crackle ? 0.01 : 0.08);
     line.f.frequency.setTargetAtTime(L.f * (1 + 0.3 * tension) * (1 + 0.28 * sweet), t, 0.1);
 
     // nadir peak: a stretch burst as the rope loads up at the bottom of the arc
     nadirCd -= dt;
     if (nadir > 0.7 && lastNadir <= 0.7 && nadirCd <= 0) { strain(profile, nadir); nadirCd = 0.8; }
     lastNadir = nadir;
+
+    // the rope takes the weight once per swing, then creaks while it stays loaded
+    if (swinging && !wasSwinging) awaitingLoad = true;
+    wasSwinging = swinging;
+    if (awaitingLoad && swinging && !zipping && tension > 0.3) {
+      awaitingLoad = false;
+      takeWeight(profile, tension, speed);
+    }
+    if (swinging && !zipping && tension > 0.25 && ready()) {
+      creakT -= dt;
+      if (creakT <= 0) {
+        creakT = (0.05 + Math.random() * 0.16) / (0.4 + tension);
+        const f = clamp(L.f, 260, 1500) * (0.85 + 0.5 * tension) * jitter(0.14);
+        noiseShot(0.02 + Math.random() * 0.016, f, f * 0.82, 0.2 * tension * jitter(0.5), 7, 0, 0.02, 'bandpass', 0.002, master, false);
+      }
+    }
 
     // zip reel: two strands climbing in pitch as the yank builds
     zipT = zipping ? zipT + dt : 0;
@@ -1092,7 +1169,53 @@ export function createAudio() {
     setDuck('swing', airborne ? clamp01((speed - 28) / 14) * WIND.DUCK_DB : 0);
   }
 
+  // --------------------------------------------------------- Other roles
+
+  /** role 'other': place this voice `dist` metres away, panned -1..1 from the listener. */
+  function setSpatial(dist, pan) {
+    if (!farFilter) return;
+    const t = ctx.currentTime;
+    const level = (0.75 / (1 + Math.pow(dist / 16, 1.7))) * clamp01((HEARING - dist) / 25);
+    master.gain.setTargetAtTime(0.7 * level, t, 0.05);
+    wetIn.gain.setTargetAtTime(Math.sqrt(level) * 0.6, t, 0.05); // echoes carry further than the source
+    farFilter.frequency.setTargetAtTime(Math.max(700, 14000 * Math.exp(-dist / 32)), t, 0.05);
+    farPan.pan?.setTargetAtTime(clamp(pan, -0.9, 0.9), t, 0.05);
+  }
+
+  /** Disconnect a voice that will not be used again. */
+  function dispose() {
+    farPan?.disconnect();
+    wetIn?.disconnect();
+  }
+
+  /** A one-second calling card for the character picker. */
+  function signature(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = PITCH[profile] || 1;
+    wristClick(profile, pitch, 0.16, master, 0);
+    thwipWhip(profile, pitch, 0.55, master, 0.005, { wet: 0.12 });
+    const at = 0.1;
+    if (profile === 'miles') {
+      bodyThud(140, 52, 0.3, 0.2, at, 0.1);
+      crackleBurst(6, 0.26, 0.3, at, master, 0.15);
+    } else if (profile === 'gwen') {
+      silkFlutter(0.4, 900, 3300, 0.34, at, master, 0.2);
+    } else if (profile === 'noir') {
+      leatherSnap(0.5, at, master, 0.15);
+      tone('sawtooth', 110, 98, 0.12, 0.05, 0.6, at, 0.2, master, { type: 'lowpass', f0: 520, f1: 200, q: 1.2 });
+    } else if (profile === 'peter') {
+      wristClick(profile, pitch * 1.05, 0.14, master, at + 0.04);
+      thwipWhip(profile, pitch * 1.08, 0.5, master, at + 0.045, { wet: 0.12 });
+    } else {
+      bodyThud(130, 50, 0.3, 0.22, at, 0.1);
+      emberBurst(6, 0.3, 0.34, at, master, 0.15);
+    }
+  }
+
   return {
+    setSpatial,
+    dispose,
+    signature,
     fire,
     miss,
     vault,

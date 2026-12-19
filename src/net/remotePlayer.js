@@ -13,6 +13,7 @@ import {
   createDetachedWebPool,
 } from '../player/webVisuals.js';
 import { WORLD } from '../world/config.js';
+import { createRemoteVoice } from './remoteVoice.js';
 import { getPlayerPalette } from './palettes.js';
 
 const S = WEB_SEGMENTS; // rope segments
@@ -194,6 +195,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   root.add(pointBadge.sprite);
   scene.add(root);
 
+  const voice = createRemoteVoice({ rig, grid, position: root.position });
   const attackVfx = createAttackVfx(scene);
 
   // Remote realistic spider-silk web visuals
@@ -597,6 +599,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     webSplats.update(dt);
     webMist.update(dt);
     detachedWebs.update(dt);
+    voice.update(camera, {
+      profile: skin.wanted || 'incendio',
+      vel, grounded, climbing, isWallRun, runSpeed, swinging, zipping, tension,
+      attachCount: lastAttachCount, anchor: finalAnchor, fireTime: remoteFireTime,
+      rolling: moveId === MOVE.ROLL, attack: atkState, jump: jumpState,
+    });
 
     if (swinging) {
       if (remoteZipReleased) {
@@ -648,6 +656,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   }
 
   function dispose() {
+    voice.dispose();
     skin.dispose(); // the skinned model shares geometry/materials with the cached source
     scene.remove(root);
     root.traverse((obj) => {

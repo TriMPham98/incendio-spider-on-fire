@@ -18,7 +18,9 @@ import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
 import { createHitStop, hitStopFor } from './player/hitStop.js';
-import { setMuted as setAudioMuted, setDuck } from './audio/bus.js';
+import { setMuted as setAudioMuted, setVolume, previewMix, setDuck } from './audio/bus.js';
+import { bindUiSounds, uiSound } from './audio/ui.js';
+import { createCloseAudio } from './world/closeAudio.js';
 
 const titleScreen = document.getElementById('title-screen');
 const menuBtn = document.getElementById('menu-btn');
@@ -43,6 +45,7 @@ let titleController = null;
 let menuScreen = null;
 let multiplayer = null;
 let cityAudio = null;
+let closeAudio = null;
 let rendererRef = null;
 let sceneRef = null;
 let cameraRef = null;
@@ -62,6 +65,7 @@ const characterSelect = createCharacterSelect({
   container: document.getElementById('char-select'),
   note: document.getElementById('char-note'),
   onPick: (id) => {
+    uiSound.character(id);
     if (multiplayer) {
       multiplayer.pickCharacter(id);
       if (!started && worldReady) warmUpActiveCharacter();
@@ -74,8 +78,12 @@ const characterSelect = createCharacterSelect({
 const menuCharacterSelect = createCharacterSelect({
   container: document.getElementById('menu-char-select'),
   note: document.getElementById('menu-char-note'),
-  onPick: (id) => multiplayer?.pickCharacter(id),
+  onPick: (id) => {
+    uiSound.character(id);
+    multiplayer?.pickCharacter(id);
+  },
 });
+bindUiSounds(titleScreen, document.getElementById('game-menu'), menuBtn);
 const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'Incendio';
 
 const combatHud = createCombatHud();
@@ -140,6 +148,7 @@ function frame() {
   _audioState.grounded = playerRef.grounded;
   _audioState.started = started;
   cityAudio.update(dt, _audioState);
+  closeAudio.update(_audioState);
   multiplayer.update(dt);
   playerTrackerRef.update(dt);
   bossRef.update(gameDt, started);
@@ -416,6 +425,7 @@ async function bootWorld() {
     onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
   });
   playerRef = player;
+  closeAudio = createCloseAudio({ grid: player.grid, signs: city.signPositions });
   _selfTarget = { id: 'self', kind: 'player', pos: player.object.position, height: 1.85, defeated: false };
   environment.setFocus?.(player.object);
 
@@ -429,6 +439,10 @@ async function bootWorld() {
     onRespawn: () => player.respawn(),
     onSensitivityChange: (val) => player.setSensitivity(val),
     onMuteChange: (muted) => setAudioMuted(muted),
+    onVolumeChange: (group, value) => {
+      setVolume(group, value);
+      if (menuScreen) previewMix();
+    },
   });
 
   let pipeline;

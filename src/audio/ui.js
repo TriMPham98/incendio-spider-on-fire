@@ -1,0 +1,64 @@
+// Menu sounds: soft, short and low, so they sit under the city instead of beeping over it.
+import { getAudioBus } from './bus.js';
+import { createAudio } from '../player/audio.js';
+
+const CONTROL = 'button, select, input[type="checkbox"], input[type="range"]';
+const HOVER_GAP = 0.05; // s between hover ticks when sweeping across a list
+
+const voice = createAudio({ role: 'ui' });
+let lastHover = 0;
+
+function blip(f0, f1, vol, dur, at = 0) {
+  const bus = getAudioBus();
+  if (!bus || bus.ctx.state !== 'running') return;
+  const t = bus.ctx.currentTime + at;
+  const osc = bus.ctx.createOscillator();
+  const tone = bus.ctx.createBiquadFilter();
+  const env = bus.ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(f0, t);
+  osc.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  tone.type = 'lowpass';
+  tone.frequency.value = 1800;
+  env.gain.setValueAtTime(0.0001, t);
+  env.gain.linearRampToValueAtTime(vol, t + 0.004);
+  env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(tone).connect(env).connect(bus.buses.ui);
+  osc.start(t);
+  osc.stop(t + dur + 0.02);
+}
+
+export const uiSound = {
+  hover() {
+    const now = performance.now() / 1000;
+    if (now - lastHover < HOVER_GAP) return;
+    lastHover = now;
+    blip(620, 560, 0.028, 0.045);
+  },
+  confirm() { blip(330, 350, 0.09, 0.09); blip(495, 520, 0.07, 0.14, 0.055); },
+  back() { blip(440, 400, 0.07, 0.08); blip(294, 270, 0.07, 0.13, 0.05); },
+  tick() { blip(400, 380, 0.06, 0.05); },
+  character: (id) => voice.signature(id),
+};
+
+/** Sound every control under the given elements. Character cards speak for themselves. */
+export function bindUiSounds(...roots) {
+  const controlOf = (e) => {
+    const el = e.target.closest?.(CONTROL);
+    return el && !el.disabled && !el.classList.contains('char-card') ? el : null;
+  };
+  for (const root of roots) {
+    if (!root) continue;
+    root.addEventListener('pointerover', (e) => {
+      const el = e.target.closest?.('button, select');
+      if (el && !el.disabled && !el.contains(e.relatedTarget)) uiSound.hover();
+    });
+    root.addEventListener('click', (e) => {
+      const el = controlOf(e);
+      if (!el || el.matches('select, input')) return;
+      if (/close|back|-no$/.test(el.id)) uiSound.back();
+      else uiSound.confirm();
+    });
+    root.addEventListener('change', (e) => { if (controlOf(e)) uiSound.tick(); });
+  }
+}

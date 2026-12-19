@@ -1,10 +1,12 @@
 // Shared WebAudio mixer: one AudioContext for the whole game.
 //
-//   hero ─┐
-//   boss ─┤
-//   ui   ─┼─> sum ─> compressor ─> soft clip ─> mute ─> destination
-//   city ─> duck ─┘          ▲
-//   canyon send ─> slapback ─┘   (Times Square glass/concrete echo, shared by every bus)
+//   hero, boss, others ─> effects volume ─┐
+//   city ─> duck ─────> ambience volume ─┼─> sum ─> compressor ─> soft clip ─> pause ─> master/mute ─> out
+//   canyon send ─> slapback (streets) ───┤                                                   ▲
+//              └─> stone hall (cathedral)┘                       ui ─> effects volume ───────┘
+//
+// The ui bus skips the pause gain so menus still click while a solo game is frozen.
+// Each group has its own send into the echoes, so its volume slider scales its reflections too.
 //
 // The context is created on the first user gesture (browser autoplay policy).
 // Modules register with onAudioReady(cb); cb receives the bus once the context exists.
@@ -13,7 +15,9 @@ const DUCK_TAU = 0.25;
 
 let bus = null;
 let muted = false;
+let paused = false;
 const readyCallbacks = [];
+const volumes = { master: 1, effects: 1, ambience: 1 };
 const duckRequests = new Map(); // key -> dB of attenuation wanted on the city bed
 
 function makeClipCurve() {
@@ -30,19 +34,40 @@ function makeClipCurve() {
   return curve;
 }
 
+function makeHallImpulse(ctx, seconds) {
+  const len = Math.floor(ctx.sampleRate * seconds);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  const predelay = Math.floor(ctx.sampleRate * 0.028);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    let lp = 0;
+    for (let i = predelay; i < len; i++) {
+      const k = (i - predelay) / (len - predelay);
+      const a = 0.5 - 0.44 * Math.sqrt(k); // stone and air swallow the highs first
+      lp += a * (Math.random() * 2 - 1 - lp);
+      d[i] = lp * Math.exp(-6.2 * k) * Math.min(1, (i - predelay) / 400);
+    }
+  }
+  return buf;
+}
+
 function build() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
   const ctx = new AC();
 
   const out = ctx.createGain();
-  out.gain.value = muted ? 0 : 1;
+  out.gain.value = muted ? 0 : volumes.master;
   out.connect(ctx.destination);
 
   const clip = ctx.createWaveShaper();
   clip.curve = makeClipCurve();
   clip.oversample = '2x';
-  clip.connect(out);
+  // Pause duck: sits in front of the mute gain so the two never fight over the same value.
+  const pauseGain = ctx.createGain();
+  pauseGain.gain.value = paused ? 0 : 1;
+  pauseGain.connect(out);
+  clip.connect(pauseGain);
 
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = -12;
@@ -63,18 +88,25 @@ function build() {
     return g;
   };
 
-  const cityDuck = mk(1);
+  const effects = mk(volumes.effects);
+  const ambience = mk(volumes.ambience);
+  const uiVolume = mk(volumes.effects, out);
+  const cityDuck = mk(1, ambience);
   const buses = {
-    hero: mk(1),
-    boss: mk(1),
-    ui: mk(1),
+    hero: mk(1, effects),
+    boss: mk(1, effects),
+    others: mk(1, effects),
+    ui: mk(1, uiVolume),
     city: mk(1, cityDuck),
   };
 
   // Shared Times Square canyon slapback: true stereo early reflections off opposite
   // avenues/facades plus a subtle crossed feedback tail.
-  const canyonSend = ctx.createGain();
-  canyonSend.gain.value = 1;
+  const echoIn = ctx.createGain();
+  const canyonSend = mk(volumes.effects, echoIn);
+  const citySend = mk(volumes.ambience, echoIn);
+  const streetEcho = ctx.createGain();
+  echoIn.connect(streetEcho);
   const slapFilter = ctx.createBiquadFilter();
   slapFilter.type = 'bandpass';
   slapFilter.frequency.value = 950;
@@ -92,7 +124,7 @@ function build() {
   canyonTone.type = 'lowpass';
   canyonTone.frequency.value = 14000;
   canyonTone.Q.value = 0.5;
-  canyonSend.connect(slapFilter);
+  streetEcho.connect(slapFilter);
   slapFilter.connect(d1L);
   slapFilter.connect(d1R);
   slapFilter.connect(d2L);
@@ -106,6 +138,14 @@ function build() {
   fbL.connect(slapFilter);
   fbR.connect(slapFilter);
   slapMerge.connect(slapOut).connect(canyonTone).connect(sum);
+
+  // Stone hall: a dark 2.6 s tail that replaces the street echo inside the cathedral.
+  const hallSend = ctx.createGain();
+  hallSend.gain.value = 0;
+  const hall = ctx.createConvolver();
+  hall.buffer = makeHallImpulse(ctx, 2.6);
+  const hallOut = mk(0.9);
+  echoIn.connect(hallSend).connect(hall).connect(hallOut);
 
   // Shared white-noise buffer ([-1, 1], 2s) built lazily on first use.
   let whiteNoise = null;
@@ -125,7 +165,7 @@ function build() {
     else ctx.resume?.().catch?.(() => {});
   });
 
-  return { ctx, buses, canyonSend, canyonTone, cityDuck, out, compressor: comp, getWhiteNoise };
+  return { ctx, buses, effects, ambience, uiVolume, canyonSend, citySend, streetEcho, hallSend, canyonTone, cityDuck, out, pauseGain, compressor: comp, getWhiteNoise };
 }
 
 let draining = false;
@@ -168,7 +208,43 @@ export function getAudioBus() {
 
 export function setMuted(next) {
   muted = Boolean(next);
-  if (bus) bus.out.gain.setTargetAtTime(muted ? 0 : 1, bus.ctx.currentTime, 0.02);
+  if (bus) bus.out.gain.setTargetAtTime(muted ? 0 : volumes.master, bus.ctx.currentTime, 0.02);
+}
+
+/** Set the 'master', 'effects' or 'ambience' volume from a 0..1 slider position. */
+export function setVolume(group, position) {
+  if (!(group in volumes)) return;
+  const v = Math.min(1, Math.max(0, position)) ** 2; // squared: even-sounding steps along the slider
+  volumes[group] = v;
+  if (!bus) return;
+  const t = bus.ctx.currentTime;
+  const set = (node, value) => node.gain.setTargetAtTime(value, t, 0.02);
+  if (group === 'master') set(bus.out, muted ? 0 : v);
+  else if (group === 'ambience') { set(bus.ambience, v); set(bus.citySend, v); }
+  else { set(bus.effects, v); set(bus.uiVolume, v); set(bus.canyonSend, v); }
+}
+
+let previewTimer = 0;
+/** Let the frozen game be heard for a moment, so a volume slider can be judged while paused. */
+export function previewMix() {
+  if (!bus || !paused) return;
+  clearTimeout(previewTimer);
+  bus.pauseGain.gain.setTargetAtTime(1, bus.ctx.currentTime, 0.05);
+  previewTimer = setTimeout(() => setPaused(paused), 1200);
+}
+
+/** 0 = out on the street, 1 = deep inside the cathedral: crossfades the street echo into the stone hall. */
+export function setInterior(amount) {
+  if (!bus) return;
+  const t = bus.ctx.currentTime;
+  bus.streetEcho.gain.setTargetAtTime(1 - amount, t, 0.25);
+  bus.hallSend.gain.setTargetAtTime(amount, t, 0.25);
+}
+
+/** Silence every bus but ui while the game is paused (loops keep running underneath); independent of the mute setting. */
+export function setPaused(next) {
+  paused = Boolean(next);
+  if (bus) bus.pauseGain.gain.setTargetAtTime(paused ? 0 : 1, bus.ctx.currentTime, 0.06);
 }
 
 export function isMuted() {

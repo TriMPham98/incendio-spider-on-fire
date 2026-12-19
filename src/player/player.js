@@ -3,6 +3,7 @@ import { WORLD } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
+import { createSurfaceProbe } from '../audio/surfaces.js';
 import { buildHero, animate, lerpAngle, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { LEDGE_EDGE } from './poses.js';
 import { createCharacterSkin } from './characterRig.js';
@@ -104,7 +105,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // when no character is worn (or the model fails to load)
   const skin = createCharacterSkin(rig);
 
-  const audio = createAudio();
+  const audio = createAudio({ surfaces: createSurfaceProbe(grid, root.position) });
   const footfalls = createFootfalls(rig, audio);
   const audioState = { speed: 0, vel: null, grounded: true, swinging: false, zipping: false, tension: 0, skim: 0, steer: 0, yawRate: 0, profile: 'incendio', sliding: 0, wallSkid: 0, releaseHint: 0 };
   let audioYaw = 0;

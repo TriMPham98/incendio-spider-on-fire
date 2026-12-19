@@ -399,7 +399,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     missArmed = false;
     const cam = camera.matrixWorld.elements; // first column = camera right
     const anchorPan = (dx * cam[0] + dz * cam[2]) / hd;
-    audio?.fire?.(getCharId(), catchImpact, { zip, dist: initDist, side: handSide(), anchorPan, latchTime: fireTime });
+    audio?.fire?.(getCharId(), catchImpact, { zip, dist: initDist, side: handSide(), anchorPan, latchTime: fireTime, anchor: finalAnchor });
     if (ctx.climbing) ctx.stopClimb();
     if (ctx.grounded) ctx.vel.y = Math.max(ctx.vel.y, down ? P.HOP_V : 3); // clear the parapet first
   }
