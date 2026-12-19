@@ -554,8 +554,20 @@ export function createAudio() {
     clothWhoosh(0.15, 780, 2400, 0.22, 0.032, master, 0.05);
   }
 
-  // Swing detach snap + organic character kinetic flourish on Perfect Release
-  function release(profile = 'incendio', quality = 0, speed = 0, side = 0) {
+  // Crisp, quiet mechanical wrist-lock / silk-chime double-tick when entering Point Launch window
+  function pointLaunchReady(profile = 'incendio') {
+    if (!ready()) return;
+    const pitch = (PITCH[profile] || 1) * jitter(0.04);
+    wristClick(profile, pitch * 1.12, 0.14, master, 0);
+    wristClick(profile, pitch * 1.24, 0.11, master, 0.042);
+    noiseShot(0.075, 3200 * pitch, 4200, 0.16, 2.2, 0.036, 0.08, 'highpass', 0.008, master, true);
+    tone('triangle', 1480 * pitch, 1760 * pitch, 0.045, 0.008, 0.085, 0.04, 0.08, master, {
+      type: 'highpass', f: 1100, q: 0.9,
+    });
+  }
+
+  // Swing detach snap + upward launch pop (when Space-launching) + kinetic flourish on Perfect Release
+  function release(profile = 'incendio', quality = 0, speed = 0, side = 0, isLaunch = false) {
     if (!ready()) return;
     const t = ctx.currentTime;
     if (t - lastDuck > 0.3) duckWind(0.4, 0.05, 0.1);
@@ -565,6 +577,13 @@ export function createAudio() {
     noiseShot(0.055, 2550 * jitter(0.08), 780, 0.52 * k, 1.7, 0, 0.04, 'bandpass', 0.002, out, true);
     noiseShot(0.075, 1650 * jitter(0.08), 520, 0.5 * k, 1.4, 0.004, 0.05, 'bandpass', 0.003, out, false);
     tone('triangle', 740 * jitter(0.06), 270, 0.16 * k, 0.003, 0.075, 0, 0, out, { type: 'lowpass', f: 2200 });
+
+    // Punchy upward athletic cloth/air pop when pressing Space to launch off a swing
+    if (isLaunch) {
+      const lk = 0.78 + 0.22 * clamp01(speed / 35);
+      clothWhoosh(0.22, 480, 2600, 0.36 * lk, 0.006, master, 0.1);
+      bodyThud(152 * jitter(0.06), 58, 0.28 * lk, 0.15, 0.004, 0.08, master);
+    }
 
     // Perfect Release kinetic boost flourish (organic air surge + character texture, no raw chimes)
     if (quality >= 0.72 && speed > 15) {
@@ -994,13 +1013,13 @@ export function createAudio() {
   // ------------------------------------------------------- Per-Frame Continuous Mix
 
   // Per-frame wind / line / slide mix.
-  // st: { speed, vel, grounded, swinging, zipping, tension, skim, steer, yawRate, profile, sliding, wallSkid }
+  // st: { speed, vel, grounded, swinging, zipping, tension, skim, steer, yawRate, profile, sliding, wallSkid, releaseHint }
   function update(dt, st) {
     if (!ctx || !body) return;
     const t = ctx.currentTime;
     const {
       speed = 0, vel, grounded = true, swinging = false, zipping = false, tension = 0, skim: skimI = 0,
-      steer = 0, yawRate = 0, profile = 'incendio', sliding: slideI = 0, wallSkid = 0,
+      steer = 0, yawRate = 0, profile = 'incendio', sliding: slideI = 0, wallSkid = 0, releaseHint = 0,
     } = st;
     const vy = vel ? vel.y : 0;
     const s = clamp01(speed / 50);
@@ -1040,13 +1059,17 @@ export function createAudio() {
       line.f.Q.setTargetAtTime(L.q, t, 0.05);
     }
     let lineLv = swinging && !zipping ? tension * tension * clamp01(0.3 + speed / 40) : 0;
+    const sweet = swinging && !zipping && releaseHint > 0.55 && speed > 16
+      ? clamp01((releaseHint - 0.55) / 0.45)
+      : 0;
+    if (sweet > 0) lineLv *= 1 + 0.25 * sweet;
     if (L.crackle) { // sparse random gating reads as electric crackle
       crackleT -= dt;
       if (crackleT <= 0) { crackleT = 0.02 + Math.random() * 0.06; crackleMul = Math.random() < 0.45 ? 1.6 : 0.25; }
       lineLv *= crackleMul;
     }
     line.g.gain.setTargetAtTime(lineLv * L.g * Math.sqrt(L.q) * 0.5, t, L.crackle ? 0.01 : 0.08);
-    line.f.frequency.setTargetAtTime(L.f * (1 + 0.3 * tension), t, 0.1);
+    line.f.frequency.setTargetAtTime(L.f * (1 + 0.3 * tension) * (1 + 0.28 * sweet), t, 0.1);
 
     // nadir peak: a stretch burst as the rope loads up at the bottom of the arc
     nadirCd -= dt;
@@ -1073,6 +1096,7 @@ export function createAudio() {
     fire,
     miss,
     vault,
+    pointLaunchReady,
     release,
     land,
     wallImpact,

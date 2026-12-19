@@ -8,15 +8,22 @@ const HIT_TIME = 0.12; // seconds the hit ticks stay up
 const CSS = `
 #reticle { position: fixed; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; z-index: 37; pointer-events: none; opacity: 0; transition: opacity .15s; filter: drop-shadow(0 0 1px rgba(0,0,0,.9)); }
 #reticle.visible { opacity: .7; }
-#reticle.visible.lock, #reticle.visible.hit { opacity: 1; }
+#reticle.visible.sweet { opacity: .92; }
+#reticle.visible.lock, #reticle.visible.hit, #reticle.visible.point-launch { opacity: 1; }
 #reticle.lock.glow { filter: drop-shadow(0 0 1px rgba(0,0,0,.9)) drop-shadow(0 0 4px var(--rt-lock)); }
+#reticle.sweet.glow { filter: drop-shadow(0 0 1px rgba(0,0,0,.9)) drop-shadow(0 0 3px var(--rt-lock)); }
+#reticle.point-launch { filter: drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 0 6px var(--rt-lock)) drop-shadow(0 0 12px rgba(255,255,255,.55)); animation: rt-point-pulse .28s ease-in-out infinite alternate; }
 #reticle svg { display: block; width: 100%; height: 100%; overflow: visible; }
-#reticle .mark { fill: none; stroke: var(--rt-color); stroke-width: 1.75; transition: stroke .12s; }
+#reticle .mark { fill: none; stroke: var(--rt-color); stroke-width: 1.75; transform-origin: 0 0; transform-box: view-box; transition: stroke .12s, transform .12s ease-out; }
+#reticle.sweet .mark { stroke: var(--rt-lock); transform: scale(1.08); }
 #reticle.lock .mark { stroke: var(--rt-lock); }
+#reticle.point-launch .mark { stroke: #fff; transform: scale(1.18); transition-duration: .08s; }
 #reticle .mark * { transition: transform .14s ease-out, opacity .12s, stroke-dasharray .18s ease-out; }
 #reticle .dot { fill: #fff; }
+#reticle.point-launch .dot { fill: var(--rt-lock); }
 #reticle .ticks { stroke: #fff; stroke-width: 2; opacity: 0; }
 #reticle.hit .ticks { opacity: 1; }
+@keyframes rt-point-pulse { from { transform: scale(1); } to { transform: scale(1.06); } }
 
 #reticle .volt-ring { stroke-dasharray: 28 12; }
 #reticle.lock .volt-ring { transform: scale(.85); }
@@ -43,8 +50,8 @@ const CSS = `
 #reticle.lock .flame { transform: scale(1.15); opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
-  #reticle .mark * { transition: none; }
-  #reticle.lock .volt-arc { animation: none; }
+  #reticle .mark, #reticle .mark * { transition: none; }
+  #reticle.lock .volt-arc, #reticle.point-launch { animation: none; }
 }
 `;
 
@@ -100,7 +107,7 @@ export function createReticle() {
   return {
     /** Flash the hit ticks. Call when an attack lands. */
     hit() { hitTimer = HIT_TIME; },
-    update(dt, { visible, charId, lock }) {
+    update(dt, { visible, charId, lock, sweetSpot = 0, pointLaunch = false }) {
       const spec = getCharacterStyle(charId).reticle;
       if (spec !== current) {
         current = spec;
@@ -111,6 +118,8 @@ export function createReticle() {
       }
       root.classList.toggle('visible', visible);
       root.classList.toggle('lock', lock);
+      root.classList.toggle('sweet', sweetSpot >= 0.72 && !lock);
+      root.classList.toggle('point-launch', Boolean(pointLaunch));
       root.classList.toggle('hit', hitTimer > 0);
       hitTimer -= dt;
     },

@@ -81,7 +81,7 @@ const FLIP_TIME = 0.7;
 const LINES = 36;
 const BASE_MOUSE_SENS = 0.0025;
 
-export function createPlayer(scene, camera, domElement, { colliders = [] } = {}) {
+export function createPlayer(scene, camera, domElement, { colliders = [], onTimePulse = null } = {}) {
   if (DEBUG_BOXES) {
     colliders.push(
       new THREE.Box3(new THREE.Vector3(-200, 0, 0), new THREE.Vector3(-185, 30, 15)),
@@ -106,7 +106,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   const audio = createAudio();
   const footfalls = createFootfalls(rig, audio);
-  const audioState = { speed: 0, vel: null, grounded: true, swinging: false, zipping: false, tension: 0, skim: 0, steer: 0, yawRate: 0, profile: 'incendio', sliding: 0, wallSkid: 0 };
+  const audioState = { speed: 0, vel: null, grounded: true, swinging: false, zipping: false, tension: 0, skim: 0, steer: 0, yawRate: 0, profile: 'incendio', sliding: 0, wallSkid: 0, releaseHint: 0 };
   let audioYaw = 0;
 
   // ------------------------------------------------------------------ state
@@ -177,10 +177,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let speedSmooth = 0, speedBlur = 0;
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
   let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
+  let releaseLag = 0;
+  let mouseIdleT = 0;
+  let skidDustAcc = 0;
   const wallCamOff = new THREE.Vector3();
   const _wallCamTarget = new THREE.Vector3();
   let wallCamDist = 0, wallCamLeadY = 0, wallRunCamRem = 0;
   let seenAttach = 0, seenLatch = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
+  let seenLaunch = 0, seenHeavyCatch = 0, wasPointLaunchWindow = false;
   const baseFov = camera.fov;
 
   const keys = {};
@@ -232,6 +236,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (!inputEnabled || document.pointerLockElement !== domElement) return;
     wrapCam = false;
     wallRunCamRem = 0;
+    mouseIdleT = 0;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
     yaw -= e.movementX * step;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
@@ -378,6 +383,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     climbing = false;
     climbRoll = 0;
     grounded = false;
+    releaseLag = 0;
+    skidDustAcc = 0;
   }
 
   function setSlotAppearance(palette, offset, relocateIfNearSpawn = false) {
@@ -661,6 +668,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     }
     const prof = skin.wanted || 'incendio';
     audio.wallImpact(prof, inward / 35, 'cling');
+    if (inward > 8) {
+      _dustPos.set(pos.x, pos.y + 1.0, pos.z);
+      attackVfx.dustBurst(_dustPos, wallN, Math.min(1, inward / 24), 'wall');
+    }
     if (inward > 7) {
       shake = Math.max(shake, Math.min(0.2, inward * 0.005));
     }
@@ -963,7 +974,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     mantleZipSpeed = 0;
     noClimbTimer = 0.34;
     facing = Math.atan2(dx, dz);
-    return jumpCtrl.doPointLaunch(pos, vel, dx, dz, launchSpd);
+    const ok = jumpCtrl.doPointLaunch(pos, vel, dx, dz, launchSpd);
+    if (ok) {
+      releaseLag = 1.0;
+      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
+      onTimePulse?.(0.042, 0.38);
+    }
+    return ok;
   }
 
   function updateMantle(dt) {
@@ -1174,6 +1191,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
 
   // Space on a wall: boost straight up it, or kick off it when steering away or short of headroom.
   function leapOffWall(hasInput, keep) {
+    _dustPos.set(pos.x, pos.y + 1.0, pos.z);
+    attackVfx.dustBurst(_dustPos, wallN, 0.75, 'wall');
     const away = hasInput && _move.dot(wallN) > 0.35;
     if (away || probeOverhead(SPRING_HEADROOM, wallN)) {
       noClimbTimer = 0.35;
@@ -1194,6 +1213,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     climbN.copy(wallN);
     wallRunT += dt;
     const hSpeed = Math.hypot(vel.x, vel.z);
+    if (sliding && grounded && hSpeed > 15) {
+      skidDustAcc += dt * 14;
+      if (skidDustAcc >= 1.0) {
+        skidDustAcc -= Math.floor(skidDustAcc);
+        _dustDir.set(-vel.x, 0, -vel.z);
+        attackVfx.dustBurst(pos, _dustDir, Math.min(1, hSpeed / 25), 'skid');
+      }
+    } else {
+      skidDustAcc = 0;
+    }
     const wallSpeed = Math.hypot(hSpeed, vel.y);
     const mDotN = hasInput ? _move.dot(climbN) : 0;
     const intoWall = -mDotN;
@@ -1425,6 +1454,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     dodgeBuffer = 0;
     facing = Math.atan2(dx, dz);
     audio.land(prof, isLandingSave ? Math.max(16, impact) : 15, 'roll');
+    _dustDir.set(-dx, 0, -dz);
+    attackVfx.dustBurst(pos, _dustDir, isLandingSave ? 1.05 : 0.7, 'roll');
     fovKick = Math.max(fovKick, isLandingSave ? 5.8 : 4.2);
     shake = Math.max(shake, isLandingSave ? 0.06 : 0.035);
     if (isLandingSave) attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
@@ -1445,11 +1476,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       const keep = 1 - 0.25 * Math.min(1, (impact - ROLL_IMPACT) / 40);
       vel.x *= keep; vel.z *= keep;
       audio.land(prof, impact, 'roll');
+      _dustDir.set(-vel.x, 0, -vel.z);
+      attackVfx.dustBurst(pos, _dustDir, 0.9, 'roll');
     } else if (impact > HARD_LAND) {
       recoverDur = recoverT = 0.15 + 0.3 * Math.min(1, (impact - HARD_LAND) / 38);
       vel.x *= 0.4; vel.z *= 0.4;
       shake = Math.max(shake, Math.min(0.25, impact * 0.005));
       audio.land(prof, impact, 'hard');
+      attackVfx.dustBurst(pos, _upVec, Math.min(1.2, impact / 26), 'land');
     } else if (impact > 7) {
       if (impact > 8 && h > 1) {
         // Medium landings absorb a small share of horizontal speed into the knees
@@ -1457,6 +1491,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         vel.x *= 1 - bleed; vel.z *= 1 - bleed;
       }
       audio.land(prof, impact, 'normal');
+      if (impact > 9) {
+        attackVfx.dustBurst(pos, _upVec, Math.min(0.75, (impact - 6) / 18), 'land');
+      }
     } else if (impact > 2.2) {
       audio.land(prof, impact, 'soft');
     }
@@ -1506,6 +1543,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const _right = new THREE.Vector3();
   const _move = new THREE.Vector3();
   const _dir = new THREE.Vector3();
+  const _upVec = new THREE.Vector3(0, 1, 0);
+  const _dustDir = new THREE.Vector3();
+  const _dustPos = new THREE.Vector3();
 
   // ---------------------------------------------------------------- speed lines
   const lineGeo = new THREE.BufferGeometry();
@@ -1673,7 +1713,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         });
         if (jr.jumped) grounded = false;
         if (jr.jumped) springT = 0;
-        if (jr.wallKicked) noClimbTimer = Math.max(noClimbTimer, 0.3);
+        if (jr.wallKicked) {
+          noClimbTimer = Math.max(noClimbTimer, 0.3);
+          _dustPos.set(pos.x, pos.y + 1.0, pos.z);
+          attackVfx.dustBurst(_dustPos, wallN, 0.75, 'wall');
+        }
 
         const speed = sprint ? SPRINT : WALK;
         if (grounded) {
@@ -1775,15 +1819,47 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       }
     }
     if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; jumpCtrl.triggerSwingFlip(); }
+    if (swing.launchCount !== seenLaunch) {
+      seenLaunch = swing.launchCount;
+      fovKick = Math.max(fovKick, 7.5);
+      shake = Math.max(shake, 0.075);
+      releaseLag = Math.max(releaseLag, 0.9);
+      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 0.85);
+      onTimePulse?.(0.032, 0.50);
+    }
+    if (swing.heavyCatchCount !== seenHeavyCatch) {
+      seenHeavyCatch = swing.heavyCatchCount;
+      onTimePulse?.(0.036, 0.45);
+      fovKick = Math.max(fovKick, 6.5);
+      shake = Math.max(shake, 0.14);
+    }
     if (swing.perfectCount !== seenPerfect) {
       seenPerfect = swing.perfectCount;
       fovKick = Math.max(fovKick, 9);
       shake = Math.max(shake, 0.08);
+      releaseLag = Math.max(releaseLag, 1.0);
       attackVfx.jumpBurst?.(pos, skin.wanted, 'chain');
+      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
+      onTimePulse?.(0.038, 0.42);
     }
+    const plWin = Boolean(swing.pointLaunchWindow);
+    if (plWin && !wasPointLaunchWindow) {
+      audio.pointLaunchReady?.(skin.wanted || 'incendio');
+    }
+    wasPointLaunchWindow = plWin;
 
     // model facing, pose
     const hSpeed = Math.hypot(vel.x, vel.z);
+    if (sliding && grounded && hSpeed > 15) {
+      skidDustAcc += dt * 14;
+      if (skidDustAcc >= 1.0) {
+        skidDustAcc -= Math.floor(skidDustAcc);
+        _dustDir.set(-vel.x, 0, -vel.z);
+        attackVfx.dustBurst(pos, _dustDir, Math.min(1, hSpeed / 25), 'skid');
+      }
+    } else {
+      skidDustAcc = 0;
+    }
     const runSpeed = wallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
     const vertWallRun = wallRun && wallRunVert;
     const swinging = swing.active;
@@ -1931,6 +2007,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       steer: swing.steerInput,
       skim: swing.skimIntensity,
       swingVariant: swing.variant,
+      swingHop: swing.hopPending,
+      nextAnchor: swing.nextAnchor,
+      releaseStyle: swing.lastReleaseStyle,
       diving,
       spread,
       airSteerX,
@@ -1978,6 +2057,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     audioState.profile = skin.wanted || 'incendio';
     audioState.sliding = sliding ? Math.min(1, hSpeed / 22) : 0;
     audioState.wallSkid = climbing && absorbT > 0 ? Math.min(1, absorbVel.length() / 24) : 0;
+    audioState.releaseHint = swingLatched && !swing.zipping ? swing.releaseHint : 0;
     audio.update(dt, audioState);
     updateCamera(dt, speed3);
   }
@@ -2350,6 +2430,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   }
 
   function updateCamera(dt, speed3) {
+    mouseIdleT += dt;
     // speed-driven effects
     speedSmooth += (speed3 - speedSmooth) * (1 - Math.exp(-dt * 3));
     const sf = Math.min(speedSmooth / 55, 1);
@@ -2363,6 +2444,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     spreadCam += (wantSpreadCam - spreadCam) * (1 - Math.exp(-dt * 6));
     fovKick *= Math.exp(-dt * 5);
     shake *= Math.exp(-dt * 6);
+    releaseLag *= Math.exp(-dt * 5.5);
     const tens = swing.tension;
     const fov = baseFov + sf * 18 + fovKick + tens * 3 + diveCam * 4.5 - spreadCam * 2.5;
     if (Math.abs(fov - camera.fov) > 0.01) {
@@ -2370,10 +2452,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       camera.updateProjectionMatrix();
     }
 
-    // camera lags the hero and looks ahead along velocity
+    const isArcSwing = swing.active && swing.latched && !swing.zipping;
+    // camera lags the hero and looks ahead along velocity (looser vertical damping in arc swings)
     const k = 1 - Math.exp(-dt * (12 - 5 * sf));
+    const kY = 1 - Math.exp(-dt * (isArcSwing ? (6.5 - 2.5 * sf) : (12 - 5 * sf)));
     camTarget.x += (pos.x - camTarget.x) * k;
-    camTarget.y += (pos.y + CAM_HEIGHT - camTarget.y) * k;
+    camTarget.y += (pos.y + CAM_HEIGHT - camTarget.y) * kY;
     camTarget.z += (pos.z - camTarget.z) * k;
     const kl = 1 - Math.exp(-dt * 4);
     const la = 0.14; // seconds of look-ahead
@@ -2382,14 +2466,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     const lz = THREE.MathUtils.clamp(vel.z * la, -5, 5);
     lead.x += (lx - lead.x) * kl; lead.y += (ly - lead.y) * kl; lead.z += (lz - lead.z) * kl;
 
-    const isArcSwing = swing.active && swing.latched && !swing.zipping;
     let wantSwingPull = 0;
     let wantSwingDrop = 0;
     let wantSwingSide = 0;
     if (isArcSwing) {
       const nadir = Math.max(0, 1 - Math.abs(vel.y) / 18);
-      wantSwingPull = 1.35 * tens * sf * (0.4 + 0.6 * nadir);
-      wantSwingDrop = -0.38 * tens * sf * nadir;
+      wantSwingPull = 1.95 * tens * sf * (0.45 + 0.55 * nadir);
+      wantSwingDrop = -0.58 * tens * sf * nadir;
       wantSwingSide = swing.hand === 1 ? 0.22 : -0.22;
     }
     const kSwingCam = 1 - Math.exp(-dt * 6);
@@ -2403,6 +2486,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       wallRunCamRem -= stepYaw;
     } else {
       wallRunCamRem = 0;
+      if (isArcSwing && mouseIdleT > 0.75 && Math.hypot(vel.x, vel.z) > 8) {
+        const wantYaw = Math.atan2(-vel.x, -vel.z);
+        const deltaYaw = Math.atan2(Math.sin(wantYaw - yaw), Math.cos(wantYaw - yaw));
+        if (Math.abs(deltaYaw) < 1.35) {
+          const idleRamp = THREE.MathUtils.smoothstep(mouseIdleT, 0.75, 1.4);
+          const rate = 1.3 * idleRamp * Math.min(1, sf * 1.4);
+          yaw += deltaYaw * (1 - Math.exp(-dt * rate));
+        }
+      }
     }
 
     const cp = Math.cos(pitch);
@@ -2434,7 +2526,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
     camPivot.y += swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
 
-    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam + wallCamDist;
+    const camMax = CAM_DIST + sf * 4 + swingCamPull + diveCam * 0.9 + 1.1 * perchCam + wallCamDist + releaseLag * 1.35;
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);

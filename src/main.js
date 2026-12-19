@@ -127,7 +127,10 @@ const environment = createEnvironment(scene, renderer);
 const city = createCity(scene);
 cityAudio = createCityAudio({ city });
 const colliders = [...city.colliders, ...(environment.colliders ?? [])];
-const player = createPlayer(scene, camera, renderer.domElement, { colliders });
+const player = createPlayer(scene, camera, renderer.domElement, {
+  colliders,
+  onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
+});
 environment.setFocus?.(player.object);
 menuScreen = createMenuScreen({
   menuEl: document.getElementById('game-menu'),
@@ -330,6 +333,8 @@ renderer.setAnimationLoop(() => {
     visible: started && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
     charId: player.character,
     lock: player.combat.hasLock || boss.aimLock,
+    sweetSpot: player.swing.active && !player.swing.zipping && player.swing.latched ? player.swing.releaseHint : 0,
+    pointLaunch: player.swing.pointLaunchWindow,
   });
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
   pipeline.render(dt, { speedBlur: started ? player.speedBlur : 0 });

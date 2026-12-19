@@ -4,6 +4,7 @@
 
 const SLOW = 0.05; // how fast game time runs while stopped (never 0: some motion divides by dt)
 const MAX = 0.14; // s
+const PULSE_MAX = 0.06; // s — gentle cap for traversal micro-time-dilation
 const BY_KIND = {
   special: 0.12,
   air: 0.09,
@@ -20,14 +21,33 @@ export const hitStopFor = (attack) =>
 
 export function createHitStop() {
   let left = 0;
+  let pulseLeft = 0;
+  let pulseSlow = 0.45;
   return {
     /** Overlapping hits do not add up, the longest one wins. */
     add(seconds) { left = Math.min(MAX, Math.max(left, seconds)); },
+    /** Gentle traversal micro-time-dilation (Point Launch, Perfect Release, heavy dive-catch). */
+    pulse(seconds, slowFactor = 0.45) {
+      const dur = Math.min(PULSE_MAX, Math.max(0, seconds));
+      if (dur <= 0) return;
+      const sf = Math.min(1, Math.max(0.1, slowFactor));
+      pulseSlow = dur >= pulseLeft ? sf : Math.min(pulseSlow, sf);
+      pulseLeft = Math.min(PULSE_MAX, Math.max(pulseLeft, dur));
+    },
     /** Real frame time in, game time out. The stop lasts the same at any frame rate. */
     step(dt) {
-      const stopped = Math.min(left, dt);
-      left -= stopped;
-      return dt - stopped * (1 - SLOW);
+      if (left > 0) {
+        const stopped = Math.min(left, dt);
+        left -= stopped;
+        pulseLeft = Math.max(0, pulseLeft - dt);
+        return dt - stopped * (1 - SLOW);
+      }
+      if (pulseLeft > 0) {
+        const pulsed = Math.min(pulseLeft, dt);
+        pulseLeft -= pulsed;
+        return dt - pulsed * (1 - pulseSlow);
+      }
+      return dt;
     },
   };
 }

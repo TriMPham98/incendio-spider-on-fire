@@ -146,6 +146,7 @@ function restContact() {
   return {
     mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
+    swingAnchor: null, swingPrimary: 1,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
   };
@@ -365,6 +366,19 @@ const STANCES = {
   peter: { feet: [0.13, 0.05, 0.12, 0.3], soft: 0.025, lean: 0.07, headX: 0.04, hip: 1.1, hold: 5, glance: 0.6, arm: [0.06, 0.04, 0.1, -0.3], breath: [1.5, 1.1] },
 };
 
+// Subtle per-character run/sprint gait personality (all grounded and athletic).
+// lean: extra torso lean; bob: vertical CG shift; bounce: stride bounce scale;
+// knee: knee-lift scale; armOut: elbow clearance from ribs; fore: extra elbow tuck;
+// armAsym: subtle L/R elbow pump asymmetry; twist: torso twist scale;
+// hipZ: pelvis hip-drop scale; toe: extra push-off toe point.
+const RUN_STYLES = {
+  incendio: { lean: 0.00,  bob:  0.000, bounce: 1.00, knee: 1.00, armOut: 0.04,  fore:  0.00, armAsym: 0.00, twist: 1.00, hipZ: 1.00, toe:  0.00 },
+  miles:    { lean: 0.04,  bob: -0.010, bounce: 1.18, knee: 1.06, armOut: 0.06,  fore: -0.05, armAsym: 0.14, twist: 1.14, hipZ: 1.12, toe:  0.06 },
+  gwen:     { lean: -0.06, bob:  0.012, bounce: 0.84, knee: 0.96, armOut: 0.025, fore:  0.06, armAsym: 0.00, twist: 0.92, hipZ: 1.08, toe:  0.18 },
+  noir:     { lean: 0.11,  bob: -0.032, bounce: 0.80, knee: 0.92, armOut: 0.02,  fore: -0.20, armAsym: 0.00, twist: 0.86, hipZ: 0.82, toe: -0.05 },
+  peter:    { lean: 0.02,  bob:  0.000, bounce: 1.04, knee: 1.12, armOut: 0.045, fore: -0.04, armAsym: 0.00, twist: 1.06, hipZ: 1.00, toe:  0.04 },
+};
+
 // Sleek prowling Spider-Man wall-crawl personality per hero: chest hugging close to the wall
 // (half the standing clearance, predatory prowl), elongated legs up on the balls/toes,
 // long unhurried strides, and clean knee clearance outside the facade.
@@ -398,6 +412,7 @@ const PERCHES = {
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
  *      diving (boolean, Shift head-first dive), spread (0..1, Space air-brake),
  *      airSteerX (-1..1 local left/right), airSteerZ (-1..1 local fwd/back), groundDist (m to floor below),
+ *      swingHop (0..1, optional ground-hop takeoff anticipation), nextAnchor (Vector3 | null, target for swingHop),
  *      jump: { id, u, seq } | null,
  *      move (MOVE id), moveU (0..1),
  *      attack: { id, u, seq, target (optional world Vector3 for web-pull aiming) } | null }
@@ -425,7 +440,8 @@ export function animate(rig, dt, s) {
   }
   rig._wasGrounded = s.grounded;
   rig._prevVy = vy;
-  rig._land = (rig._land ?? 0) * Math.exp(-dt * 5);
+  const landDecay = moving && s.grounded && move === MOVE.NONE ? 9.5 : 5;
+  rig._land = (rig._land ?? 0) * Math.exp(-dt * landDecay);
   if (move === MOVE.ROLL) rig._land = 0; // the roll soaks it up
   if (move === MOVE.RECOVER) rig._land = Math.max(rig._land, 1 - mu * mu);
   const land = rig._land;
@@ -829,7 +845,7 @@ export function animate(rig, dt, s) {
       }
       if (!latched) {
         const flick = 1 - smooth(0, 0.10, age);
-        webHand = -0.54 * flick;
+        webHand = -0.32 * flick;
         webFore = -0.08 - 0.36 * flick;
       } else if (latchAge < 0.28) {
         const catchPulse = Math.sin(clamp(latchAge / 0.26, 0, 1) * Math.PI) * (0.38 + (s.catchImpact ?? 0) * 0.65);
@@ -1165,6 +1181,14 @@ export function animate(rig, dt, s) {
     lean = _airPose.lean; twist = _airPose.twist; headX = _airPose.headX;
     lLegY = -soar.kneeOut * soarW; rLegY = soar.kneeOut * soarW;
     hipsY = (rLeg - lLeg) * 0.08 * (1 - diveW * 0.6 - spreadW * 0.5);
+    const sv = s.swingVariant ?? 0;
+    const soarVar = sv === 1 ? 1 : sv === 2 ? -1 : 0;
+    if (soarW > 0.01 && soarVar !== 0) {
+      twist += 0.14 * soarVar * soarW;
+      headY -= 0.12 * soarVar * soarW;
+      lLeg += 0.12 * soarVar * soarW;
+      rLeg -= 0.12 * soarVar * soarW;
+    }
 
     // Organic multi-harmonic wind buffeting (tight micro-flutter in dive, strong wind resistance in spread)
     const t = s.time;
@@ -1390,31 +1414,34 @@ export function animate(rig, dt, s) {
     w = 30; z = 0.95;
     const ph = rig._phase + cadence * Math.max(0, 2 * z / w - Math.min(dt, 1 / 60));
     const pr = ph + Math.PI;
+    const rs = RUN_STYLES[charId] ?? RUN_STYLES.incendio;
     const a = strideAngle(amp, sprint);
     const kneeFold = (p) => Math.pow(pos(-Math.cos(p + 0.25)), 1.4); // heel kicks up through the swing
-    const kAmp = 0.7 + amp * 1.3;
-    lLeg = Math.sin(ph) * a - 0.12 * amp; rLeg = Math.sin(pr) * a - 0.12 * amp;
+    const wave = (p) => Math.sin(p) + 0.08 * amp * Math.sin(p * 2 - 0.5); // subtle push-off / float shape
+    const wL = wave(ph), wR = wave(pr);
+    const kAmp = (0.7 + amp * 1.3) * rs.knee;
+    lLeg = wL * a - 0.12 * amp; rLeg = wR * a - 0.12 * amp;
     lKnee = 0.1 + 0.12 * amp + kneeFold(ph) * kAmp; rKnee = 0.1 + 0.12 * amp + kneeFold(pr) * kAmp;
     // ankle: push off the toes at the back of the stride, toes up through the swing
-    lFoot = (0.2 + 0.4 * amp) * pos(Math.sin(ph - 0.3)) - 0.35 * kneeFold(ph);
-    rFoot = (0.2 + 0.4 * amp) * pos(Math.sin(pr - 0.3)) - 0.35 * kneeFold(pr);
+    lFoot = (0.2 + (0.4 + rs.toe) * amp) * pos(Math.sin(ph - 0.3)) - 0.35 * kneeFold(ph);
+    rFoot = (0.2 + (0.4 + rs.toe) * amp) * pos(Math.sin(pr - 0.3)) - 0.35 * kneeFold(pr);
     // arms counter the legs; elbows pump tighter on the forward swing
     const aa = a * (0.75 + 0.15 * sprint);
-    lArm = -Math.sin(ph) * aa + 0.05; rArm = -Math.sin(pr) * aa + 0.05;
-    lFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(ph));
-    rFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(pr));
-    lArmZ = -0.04; rArmZ = -lArmZ; // elbows clear of the ribs
+    lArm = -wL * aa + 0.05; rArm = -wR * aa + 0.05;
+    lFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(ph)) + rs.fore * amp - rs.armAsym * amp;
+    rFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(pr)) + rs.fore * amp + rs.armAsym * amp;
+    lArmZ = -rs.armOut; rArmZ = rs.armOut; // elbows clear of the ribs
     lHand = rHand = 0.15;
     // trunk: pelvis turns with the leading leg, shoulders counter-rotate, hip drops
     // on the swing side, body is lowest mid-stance and highest at toe-off
     const gy = 0.4 + amp;
-    hipsY = -Math.sin(ph) * 0.13 * gy;
-    twist = Math.sin(ph) * 0.24 * gy;
-    hipsZ = -Math.cos(ph) * 0.055 * (0.3 + amp);
+    hipsY = -Math.sin(ph) * 0.13 * gy * rs.twist;
+    twist = Math.sin(ph) * 0.24 * gy * rs.twist;
+    hipsZ = -Math.cos(ph) * 0.055 * (0.3 + amp) * rs.hipZ;
     torsoZ = -hipsZ * 0.7;
     hipsPX = -Math.cos(ph) * 0.025 * (1 - 0.5 * amp);
-    lean = 0.1 + amp * 0.28 + sprint * 0.08 + 0.03 * Math.cos(ph * 2) * amp;
-    bob = -0.1 * amp - Math.cos(ph * 2) * 0.035 * (0.4 + amp);
+    lean = 0.1 + amp * 0.28 + sprint * 0.08 + rs.lean * amp + 0.03 * Math.cos(ph * 2) * amp;
+    bob = -0.1 * amp + rs.bob * amp - Math.cos(ph * 2) * 0.035 * (0.4 + amp) * rs.bounce;
     if (move === MOVE.RUN_UP) {
       // Upright two-foot vertical wall-sprint: high knee drive, aggressive forward lean into
       // the ascent, tight pumping arms, head tilted up spotting the roofline ahead.
@@ -1512,12 +1539,13 @@ export function animate(rig, dt, s) {
   }
 
   if (land > 0.01 && s.grounded && !atkSpec) {
+    const legLand = land * (moving && move === MOVE.NONE ? 1 - 0.55 * amp : 1);
     if (charId === 'gwen') {
       // Subtle dancer's plié absorb: tall spine, gentle knee turnout, soft balanced arms
-      lLeg -= land * 0.50; rLeg -= land * 0.50;
-      lKnee += land * 1.00; rKnee += land * 1.00;
-      lLegZ -= land * 0.14; rLegZ += land * 0.14;
-      lLegY -= land * 0.16; rLegY += land * 0.16;
+      lLeg -= legLand * 0.50; rLeg -= legLand * 0.50;
+      lKnee += legLand * 1.00; rKnee += legLand * 1.00;
+      lLegZ -= legLand * 0.14; rLegZ += legLand * 0.14;
+      lLegY -= legLand * 0.16; rLegY += legLand * 0.16;
       lArm -= land * 0.32; rArm -= land * 0.32;
       lArmZ -= land * 0.34; rArmZ += land * 0.34;
       lean += land * 0.16;
@@ -1525,19 +1553,19 @@ export function animate(rig, dt, s) {
       lFoot += land * 0.08; rFoot += land * 0.08;
     } else if (charId === 'noir') {
       // Heavy pulp superhero 3-point crouch: deep knee drop, right hand low, left arm back
-      lLeg -= land * 0.72; rLeg -= land * 0.38;
-      lKnee += land * 1.35; rKnee += land * 1.05;
+      lLeg -= legLand * 0.72; rLeg -= legLand * 0.38;
+      lKnee += legLand * 1.35; rKnee += legLand * 1.05;
       lArm -= land * 0.65; rArm += land * 0.65;
       lArmZ -= land * 0.25; rArmZ += land * 0.55;
       lFore -= land * 0.15; rFore -= land * 0.65;
       lean += land * 0.95;
       bob -= land * 0.5;
-      lLegZ -= land * 0.18; rLegZ += land * 0.18;
+      lLegZ -= legLand * 0.18; rLegZ += legLand * 0.18;
       lFoot -= land * 0.3; rFoot -= land * 0.3;
     } else if (charId === 'miles') {
       // Springy street-parkour superhero absorb ready to chain-jump
-      lLeg -= land * 0.65; rLeg -= land * 0.45;
-      lKnee += land * 1.25; rKnee += land * 1.05;
+      lLeg -= legLand * 0.65; rLeg -= legLand * 0.45;
+      lKnee += legLand * 1.25; rKnee += legLand * 1.05;
       lArm += land * 0.45; rArm -= land * 0.55;
       lArmZ -= land * 0.45; rArmZ += land * 0.35;
       lFore -= land * 0.45; rFore -= land * 0.35;
@@ -1545,32 +1573,61 @@ export function animate(rig, dt, s) {
       twist += land * 0.28;
       bob -= land * 0.16;
       lFoot -= land * 0.25; rFoot -= land * 0.25;
-      lLegZ -= land * 0.15; rLegZ += land * 0.15;
+      lLegZ -= legLand * 0.15; rLegZ += legLand * 0.15;
     } else if (charId === 'peter') {
       // Iconic classic Spider-Man three-point crouch landing: deep knee drop, hand grounded, opposite arm swept wide
-      lLeg -= land * 0.76; rLeg -= land * 0.34;
-      lKnee += land * 1.42; rKnee += land * 0.96;
+      lLeg -= legLand * 0.76; rLeg -= legLand * 0.34;
+      lKnee += legLand * 1.42; rKnee += legLand * 0.96;
       lArm -= land * 0.58; rArm += land * 0.55;
       lArmZ -= land * 0.22; rArmZ += land * 0.72;
       lFore -= land * 0.18; rFore -= land * 0.42;
       lean += land * 0.95;
       twist += land * 0.24;
       bob -= land * 0.68;
-      lLegZ -= land * 0.24; rLegZ += land * 0.22;
+      lLegZ -= legLand * 0.24; rLegZ += legLand * 0.22;
       lFoot -= land * 0.28; rFoot -= land * 0.25;
     } else {
-      lLeg -= land * 0.55; rLeg -= land * 0.55;
-      lKnee += land * 1.1; rKnee += land * 1.1;
+      lLeg -= legLand * 0.55; rLeg -= legLand * 0.55;
+      lKnee += legLand * 1.1; rKnee += legLand * 1.1;
       lArm += land * 0.35; rArm += land * 0.35;
       lean += land * 0.4;
       bob -= land * 0.12;
       lFoot -= land * 0.3; rFoot -= land * 0.3;
-      lLegZ -= land * 0.12; rLegZ += land * 0.12;
+      lLegZ -= legLand * 0.12; rLegZ += legLand * 0.12;
       lFore -= land * 0.4; rFore -= land * 0.4;
     }
   }
 
   if (move === MOVE.RECOVER) bob -= 0.22 * land; // sink all the way into the crouch
+
+  // ---- ground-hop takeoff anticipation before the first web fires
+  const hop = clamp(s.swingHop ?? 0, 0, 1);
+  if (hop > 0.01 && !s.swinging && !atkSpec && !jumpSpec) {
+    const hopHand = s.swingHand === 0 ? 0 : 1;
+    const mix = (a, b) => a + (b - a) * hop;
+    // Coiled spring-launch knee drive (mirror lead leg opposite the firing hand)
+    if (hopHand === 1) {
+      lLeg = mix(lLeg, -0.78); lKnee = mix(lKnee, 1.28); lFoot = mix(lFoot, 0.35);
+      rLeg = mix(rLeg, 0.38);  rKnee = mix(rKnee, 0.32); rFoot = mix(rFoot, 0.55);
+      lArm = mix(lArm, 0.42);  lArmZ = mix(lArmZ, -0.48); lFore = mix(lFore, -0.35);
+      if (s.nextAnchor) { aimTarget = s.nextAnchor; aimR = true; }
+      else { rArm = mix(rArm, -2.05); rArmZ = mix(rArmZ, 0.18); }
+      rFore = mix(rFore, -0.14); rHand = mix(rHand, -0.25);
+      twist += 0.16 * hop;
+    } else {
+      rLeg = mix(rLeg, -0.78); rKnee = mix(rKnee, 1.28); rFoot = mix(rFoot, 0.35);
+      lLeg = mix(lLeg, 0.38);  lKnee = mix(lKnee, 0.32); lFoot = mix(lFoot, 0.55);
+      rArm = mix(rArm, 0.42);  rArmZ = mix(rArmZ, 0.48); rFore = mix(rFore, -0.35);
+      if (s.nextAnchor) { aimTarget = s.nextAnchor; aimL = true; }
+      else { lArm = mix(lArm, -2.05); lArmZ = mix(lArmZ, -0.18); }
+      lFore = mix(lFore, -0.14); lHand = mix(lHand, -0.25);
+      twist -= 0.16 * hop;
+    }
+    lean -= 0.14 * hop;
+    bob += 0.06 * hop;
+    headX -= 0.14 * hop;
+    w = Math.max(w, 22);
+  }
 
   // ---- easter egg: the point. One arm locked out at the target, the other hand on the hip.
   if (s.point && !atkSpec) {
@@ -1613,6 +1670,18 @@ export function animate(rig, dt, s) {
   }
   rig._prevYaw = yaw;
   rig._wasSwing = Boolean(s.swinging && !s.zipping && !atkSpec && move !== MOVE.HANG);
+  // carry rotational inertia out of a latched swing release into free air
+  if (s.swinging && !s.zipping && (s.swingLatched ?? true) && move !== MOVE.HANG) {
+    rig._swingExitPitch = s.tilt ?? 0;
+    rig._swingExitRoll = g.rotation.z;
+  } else if (freeAir && !jumpSpec && flip <= 0) {
+    const exitDecay = Math.exp(-dt * 6.5);
+    rig._swingExitPitch = (rig._swingExitPitch ?? 0) * exitDecay;
+    rig._swingExitRoll = (rig._swingExitRoll ?? 0) * exitDecay;
+  } else {
+    rig._swingExitPitch = 0;
+    rig._swingExitRoll = 0;
+  }
   // hanging: over backwards into it, and back up if the swing starts again
   rig._hang = s.swinging ? clamp((rig._hang ?? 0) + (move === MOVE.HANG ? dt : -dt) / 0.75, 0, 1) : 0;
   const totalFlip = flip + jumpFlip + Math.PI * smooth(0, 1, rig._hang);
@@ -1622,7 +1691,7 @@ export function animate(rig, dt, s) {
   rig._flip = totalFlip;
   // the whole body tips into a start and back against a stop, then rocks upright
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
-  const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch);
+  const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
   g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed || zipPose ? 18 : 10) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
   g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : (s.climbing ? 11 : 9), s.climbing ? 0.88 : 0.8, !posed);
@@ -1913,6 +1982,22 @@ function updateContact(rig, dt, s, p) {
     const cast = s.zipLatched === false || (s.zipLatched === undefined && (s.swingAge ?? 1) < 0.14);
     const released = s.zipReleased ?? (!cast && (s.zipLatchAge ?? Math.max(0, (s.swingAge ?? 0) - 0.10)) >= 0.46);
     hl.shape = hr.shape = cast ? 'thwip' : released ? (p.charId === 'noir' ? 'loose' : 'blade') : 'grip';
+  }
+  if ((s.swingHop ?? 0) > 0.01 && !s.swinging && !p.atkSpec && !p.jumpSpec && !s.point) {
+    const hopHand = s.swingHand === 0 ? 0 : 1;
+    if (hopHand === 1) hr.shape = 'thwip';
+    else hl.shape = 'thwip';
+  }
+  if (s.swinging && !s.zipping && s.twoHanded && s.anchor && p.move !== MOVE.HANG) {
+    c.swingAnchor = s.anchor;
+    c.swingPrimary = s.swingHand === 0 ? 0 : 1;
+    const offH = c.hands[1 - c.swingPrimary];
+    offH.kind = 'swingLine';
+    offH.shape = 'grip';
+    offH.w = smooth(0.05, 0.20, s.tension ?? 1) * (s.swingLatched === false ? 0 : 1);
+    offH.aim = true;
+  } else {
+    c.swingAnchor = null;
   }
   if (c.perch) {
     c.hands.forEach((h, i) => {

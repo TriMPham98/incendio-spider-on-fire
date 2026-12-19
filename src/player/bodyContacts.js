@@ -540,6 +540,40 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     setWorldQuat(arm.end, keep);
   }
 
+  // Two-handed swinging: pin the off-hand onto the actual web strand 0.24 * S above the primary wrist.
+  function handOnSwingLine(arm, i, h, primaryArm, anchor, S) {
+    const out = i === 0 ? -1 : 1;
+    quat(arm.end, keep);
+    pos(primaryArm.end, _A);
+    _dir.copy(anchor).sub(_A);
+    const len = _dir.length();
+    if (len < 1e-4) return;
+    _dir.divideScalar(len);
+    const offset = Math.min(0.24 * S, len * 0.9);
+    const wrist = arm.target ??= new THREE.Vector3();
+    _B.copy(_A).addScaledVector(_dir, offset);
+    // Clamp to off-hand shoulder reach so it never hyperextends
+    pos(arm.upper, _A);
+    _old.copy(_B).sub(_A);
+    const maxReach = arm.len * S * 0.96;
+    const dist = _old.length();
+    if (dist > maxReach && dist > 1e-4) {
+      _B.copy(_A).addScaledVector(_old, maxReach / dist);
+    }
+    // Orient palm inward toward the rope with thumbs pointing up along the strand toward the anchor
+    v.copy(fwd).addScaledVector(_dir, -fwd.dot(_dir));
+    if (v.lengthSq() < 1e-4) v.copy(up).addScaledVector(_dir, -up.dot(_dir));
+    if (v.lengthSq() < 1e-4) v.copy(right);
+    else v.normalize();
+    into.crossVectors(v, _dir).multiplyScalar(out).normalize();
+    palmToSurface(arm.hand, into, v, q);
+    keep.slerp(q, h.w);
+    wrist.lerpVectors(pos(arm.end, _C), _B, h.w);
+    hint.copy(back).addScaledVector(right, out * 0.95).addScaledVector(up, -0.25);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
   // Palm heel on the stone, knuckles on the lip, fingers down the face of the wall: leaves the
   // hand's heading in v, the way the palm faces in `into` and where the wrist goes in `out`.
   function lipHold(i, h, S, out) {
@@ -783,6 +817,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
         if (h.kind === 'line') handOnLine(arms[i], i, h);
+        else if (h.kind === 'swingLine' && h.w > 0.01 && c.swingAnchor) handOnSwingLine(arms[i], i, h, arms[c.swingPrimary === 0 ? 0 : 1], c.swingAnchor, S);
         else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
         else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
         else if (h.kind === 'knee') handOnKnee(arms[i], i, h, S);
