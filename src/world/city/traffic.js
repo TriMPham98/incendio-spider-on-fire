@@ -15,6 +15,8 @@ export function signals(scene, lenses) {
   );
   const matrix = new THREE.Matrix4();
   lenses.forEach(({ x, y, z, angle }, i) => mesh.setMatrixAt(i, matrix.makeRotationY(angle).setPosition(x, y, z)));
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   scene.add(mesh);
   const colors = [0x29fda7, 0xffae19, 0xff1936].map(hex => new THREE.Color(hex).multiplyScalar(2.4));
   const off = new THREE.Color(0x292534);

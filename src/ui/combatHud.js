@@ -40,9 +40,7 @@ const CSS = `
   border-radius: 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-right: 3px solid var(--ch-accent);
-  background: rgba(10, 10, 15, 0.72);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(10, 10, 15, 0.86);
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
 }
 
@@ -319,9 +317,30 @@ export function createCombatHud() {
 
   let lastCharId = '';
   let lastCallout = '';
+  let lastVisible = false;
+  const txtCache = new Map();
+  const clsCache = new Map();
+  const tfCache = new Map();
+  const setText = (el, v) => {
+    if (txtCache.get(el) !== v) { txtCache.set(el, v); el.textContent = v; }
+  };
+  const setClass = (el, cls, on) => {
+    const k = cls;
+    let m = clsCache.get(el);
+    if (!m) { m = Object.create(null); clsCache.set(el, m); }
+    const b = Boolean(on);
+    if (m[k] !== b) { m[k] = b; el.classList.toggle(cls, b); }
+  };
+  const setScaleX = (el, v) => {
+    const s = v.toFixed(3);
+    if (tfCache.get(el) !== s) { tfCache.set(el, s); el.style.transform = `scaleX(${s})`; }
+  };
 
   function setVisible(v) {
-    root.classList.toggle('visible', Boolean(v));
+    const b = Boolean(v);
+    if (b === lastVisible) return;
+    lastVisible = b;
+    root.classList.toggle('visible', b);
   }
 
   function render(state) {
@@ -330,95 +349,95 @@ export function createCombatHud() {
       lastCharId = state.charId;
       root.style.setProperty('--ch-accent', state.accent);
       root.style.setProperty('--ch-sec', state.secondary);
-      heroEl.textContent = state.charName;
+      setText(heroEl, state.charName);
     }
 
-    nameMelee.textContent = state.meleeLabel;
-    namePull.textContent = state.pullLabel;
-    nameSpecial.textContent = state.specialLabel;
-    if (state.jumpLabel) nameJump.textContent = state.jumpLabel;
+    setText(nameMelee, state.meleeLabel);
+    setText(namePull, state.pullLabel);
+    setText(nameSpecial, state.specialLabel);
+    if (state.jumpLabel) setText(nameJump, state.jumpLabel);
 
     const res = state.resources;
     if (res) {
       const webScale = res.reloading ? res.reloadFrac : res.webFrac;
-      fillWeb.style.transform = `scaleX(${webScale.toFixed(3)})`;
-      meterWeb.classList.toggle('reloading', Boolean(res.reloading));
-      meterWeb.classList.toggle('low', Boolean(res.webLow));
-      meterWeb.classList.toggle('flash', res.dryFlash > 0.15);
+      setScaleX(fillWeb, webScale);
+      setClass(meterWeb, 'reloading', res.reloading);
+      setClass(meterWeb, 'low', res.webLow);
+      setClass(meterWeb, 'flash', res.dryFlash > 0.15);
       if (res.reloading) {
-        valWeb.textContent = 'Reloading';
+        setText(valWeb, 'Reloading');
       } else if (res.spamStack > 0) {
-        valWeb.textContent = `${Math.round(res.webFrac * 100)}% · Hot`;
+        setText(valWeb, `${Math.round(res.webFrac * 100)}% · Hot`);
       } else {
-        valWeb.textContent = `${Math.round(res.webFrac * 100)}%`;
+        setText(valWeb, `${Math.round(res.webFrac * 100)}%`);
       }
 
-      fillFocus.style.transform = `scaleX(${res.focusFrac.toFixed(3)})`;
-      meterFocus.classList.toggle('full', Boolean(res.focusReady));
-      meterFocus.classList.toggle('flash', res.focusDenyFlash > 0.15);
-      valFocus.textContent = res.focusReady ? 'MAX' : `${Math.round(res.focus)}%`;
+      setScaleX(fillFocus, res.focusFrac);
+      setClass(meterFocus, 'full', res.focusReady);
+      setClass(meterFocus, 'flash', res.focusDenyFlash > 0.15);
+      setText(valFocus, res.focusReady ? 'MAX' : `${Math.round(res.focus)}%`);
     }
 
     const comboMax = state.comboMax ?? 4;
     if (state.meleeRecovering) {
-      tagMelee.textContent = 'Recover';
+      setText(tagMelee, 'Recover');
     } else {
       const baseMeleeTag = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
       const isHeavyPreview = baseMeleeTag === 'Heavy Branch' || baseMeleeTag === 'Reel Chain' || baseMeleeTag === 'Air Dive';
-      tagMelee.textContent = isHeavyPreview && state.heavyReady ? `${baseMeleeTag} ⚡` : baseMeleeTag;
+      setText(tagMelee, isHeavyPreview && state.heavyReady ? `${baseMeleeTag} ⚡` : baseMeleeTag);
     }
 
-    if (res?.reloading) tagPull.textContent = 'Reload';
-    else if (state.pullNeedsWeb) tagPull.textContent = 'Low Web';
-    else if (state.pullCdFrac > 0.01) tagPull.textContent = 'Reeling';
-    else tagPull.textContent = state.hasLock ? 'Locked' : 'Sling';
+    if (res?.reloading) setText(tagPull, 'Reload');
+    else if (state.pullNeedsWeb) setText(tagPull, 'Low Web');
+    else if (state.pullCdFrac > 0.01) setText(tagPull, 'Reeling');
+    else setText(tagPull, state.hasLock ? 'Locked' : 'Sling');
 
-    if (state.specialCdFrac > 0.01) tagSpecial.textContent = 'Cooling';
-    else if (state.specialNeedsFocus) tagSpecial.textContent = res ? `${Math.round(res.focus)}%` : 'Focus';
-    else tagSpecial.textContent = 'Ready';
+    if (state.specialCdFrac > 0.01) setText(tagSpecial, 'Cooling');
+    else if (state.specialNeedsFocus) setText(tagSpecial, res ? `${Math.round(res.focus)}%` : 'Focus');
+    else setText(tagSpecial, 'Ready');
 
     if (state.isAir) {
-      tagJump.textContent = state.jumpAirReady ? '2x Jump' : 'Used';
+      setText(tagJump, state.jumpAirReady ? '2x Jump' : 'Used');
     } else if (state.jumpChain > 0) {
-      tagJump.textContent = `Flow x${state.jumpChain + 1}`;
+      setText(tagJump, `Flow x${state.jumpChain + 1}`);
     } else {
-      tagJump.textContent = 'Ready';
+      setText(tagJump, 'Ready');
     }
 
     const meleeKinds = state.activeKind === 'melee' || state.activeKind === 'air' || state.activeKind === 'air_combo'
       || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain';
     const pullBlocked = state.pullCdFrac > 0.01 || Boolean(state.pullNeedsWeb);
     const specialBlocked = state.specialCdFrac > 0.01 || Boolean(state.specialNeedsFocus);
-    rowMelee.classList.toggle('active', meleeKinds);
-    rowMelee.classList.toggle('cooling', Boolean(state.meleeRecovering) && !meleeKinds);
-    rowPull.classList.toggle('active', state.activeKind === 'pull');
-    rowPull.classList.toggle('locked', state.hasLock && !pullBlocked);
-    rowPull.classList.toggle('cooling', pullBlocked);
-    rowSpecial.classList.toggle('active', state.activeKind === 'special');
-    rowSpecial.classList.toggle('ready', !specialBlocked);
-    rowSpecial.classList.toggle('cooling', specialBlocked);
-    rowJump.classList.toggle('active', Boolean(state.jumpActive));
-    rowJump.classList.toggle('cooling', Boolean(state.isAir && !state.jumpAirReady));
+    setClass(rowMelee, 'active', meleeKinds);
+    setClass(rowMelee, 'cooling', Boolean(state.meleeRecovering) && !meleeKinds);
+    setClass(rowPull, 'active', state.activeKind === 'pull');
+    setClass(rowPull, 'locked', state.hasLock && !pullBlocked);
+    setClass(rowPull, 'cooling', pullBlocked);
+    setClass(rowSpecial, 'active', state.activeKind === 'special');
+    setClass(rowSpecial, 'ready', !specialBlocked);
+    setClass(rowSpecial, 'cooling', specialBlocked);
+    setClass(rowJump, 'active', state.jumpActive);
+    setClass(rowJump, 'cooling', state.isAir && !state.jumpAirReady);
 
-    cdPull.style.transform = `scaleX(${state.pullCdFrac.toFixed(3)})`;
+    setScaleX(cdPull, state.pullCdFrac);
     const specialFill = state.specialCdFrac > 0.01
       ? state.specialCdFrac
       : (state.specialNeedsFocus && res ? res.focusFrac : 0);
-    cdSpecial.style.transform = `scaleX(${specialFill.toFixed(3)})`;
+    setScaleX(cdSpecial, specialFill);
 
     for (let i = 0; i < pips.length; i++) {
-      pips[i].classList.toggle('hidden', i >= comboMax);
-      pips[i].classList.toggle('lit', i < state.comboStep);
+      setClass(pips[i], 'hidden', i >= comboMax);
+      setClass(pips[i], 'lit', i < state.comboStep);
     }
 
     const showChain = (state.chainCount ?? 0) >= 2;
-    if (showChain) chainEl.textContent = `${state.chainCount}x Chain`;
-    chainEl.classList.toggle('show', showChain);
+    if (showChain) setText(chainEl, `${state.chainCount}x Chain`);
+    setClass(chainEl, 'show', showChain);
 
     if (state.callout !== lastCallout) {
       lastCallout = state.callout;
-      if (state.callout) calloutEl.textContent = state.callout;
-      calloutEl.classList.toggle('show', Boolean(state.callout));
+      if (state.callout) setText(calloutEl, state.callout);
+      setClass(calloutEl, 'show', state.callout);
     }
   }
 

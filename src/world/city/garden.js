@@ -159,7 +159,7 @@ export function garden(scene, { geo, collider }) {
         .rotateY(a)
         .translate(...bloom.toArray());
       geo(flower, i % 2 ? 0xfd946b : 0xffe0b4);
-      geo(new THREE.IcosahedronGeometry(0.029, 0).translate(...bloom.toArray()), 0xe6b751);
+      geo(new THREE.OctahedronGeometry(0.029, 0).translate(...bloom.toArray()), 0xe6b751);
     }
   }
   function finish() {
@@ -173,6 +173,8 @@ export function garden(scene, { geo, collider }) {
     );
     lawns.forEach(([x, y, z], i) => grass.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, y + 0.008, z)));
     grass.receiveShadow = true;
+    grass.matrixAutoUpdate = false;
+    grass.updateMatrix();
     scene.add(grass);
     const geometry = new THREE.PlaneGeometry(1.65, 1.65).translate(0, 0.825, 0);
     const material = new THREE.MeshLambertMaterial({ map: branchMap(), side: THREE.DoubleSide, alphaTest: 0.34 });
@@ -187,9 +189,12 @@ export function garden(scene, { geo, collider }) {
     }
     leaves.castShadow = leaves.receiveShadow = true;
     leaves.computeBoundingSphere();
+    leaves.matrixAutoUpdate = false;
+    leaves.updateMatrix();
     scene.add(leaves);
     return (tier) => {
       leaves.count = sprays.length * (tier === 3 ? 0.6 : 1);
+      leaves.castShadow = tier < 2;
     };
   }
   return { tree, shrub, finish };

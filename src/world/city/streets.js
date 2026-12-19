@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { blocks, WORLD } from '../config.js';
+import { enableReflection } from './reflections.js';
 
 // One atlas for the entire neighborhood. Each row is a different shop or street blade.
 const shops = [
@@ -65,7 +66,10 @@ function lettering(scene) {
     pieces.push(g);
   }
   function finish() {
-    scene.add(new THREE.Mesh(mergeGeometries(pieces), labelMat));
+    const mesh = enableReflection(new THREE.Mesh(mergeGeometries(pieces), labelMat));
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
   }
   return { place, finish };
 }

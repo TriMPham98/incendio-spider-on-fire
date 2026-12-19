@@ -1,4 +1,5 @@
 import { createRain } from './city/rain.js';
+import { enableReflection } from './city/reflections.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD } from './config.js';
@@ -57,17 +58,16 @@ function makeMidtownWindowTextures() {
 }
 
 function colored(geo, hex) {
-  const g = geo.index ? geo.toNonIndexed() : geo;
   const c = new THREE.Color(hex);
-  const n = g.attributes.position.count;
+  const n = geo.attributes.position.count;
   const arr = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
     arr[i * 3] = c.r;
     arr[i * 3 + 1] = c.g;
     arr[i * 3 + 2] = c.b;
   }
-  g.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-  return g;
+  geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return geo;
 }
 
 // Single-draw-call Midtown Manhattan backdrop skyline framing our compact Midtown block.
@@ -128,13 +128,12 @@ function buildMidtownBackdrop(scene) {
   geos.push(colored(apron, 0x161922));
 
   const tex = makeMidtownWindowTextures();
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     map: tex.map,
     emissiveMap: tex.emissiveMap,
     emissive: 0xffffff,
     emissiveIntensity: 0.49,
-    roughness: 0.85,
   });
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
   geos.forEach((g) => g.dispose());
@@ -142,6 +141,7 @@ function buildMidtownBackdrop(scene) {
   mesh.receiveShadow = false;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
+  enableReflection(mesh);
   scene.add(mesh);
 }
 
@@ -265,14 +265,15 @@ export function createEnvironment(scene, renderer) {
     if (o !== sky && o.isMesh) { o.geometry.dispose(); o.material.dispose(); }
   });
   envScene.remove(sky);
+  enableReflection(sky);
   scene.add(sky);
 
   // Night ambient: deep navy sky above, warm screen/streetlight bounce from the street below
-  const hemi = new THREE.HemisphereLight(0x5377b9, 0x745142, 0.89);
+  const hemi = enableReflection(new THREE.HemisphereLight(0x5377b9, 0x745142, 0.89));
   scene.add(hemi);
 
   // Cool moonlight: the single shadow caster, tightly fitted over the compact Midtown block
-  const moon = new THREE.DirectionalLight(0xaccaff, 1.02);
+  const moon = enableReflection(new THREE.DirectionalLight(0xaccaff, 1.02));
   moon.position.copy(moonDir).multiplyScalar(280);
   moon.target.position.set(0, 15, 0);
   moon.castShadow = true;
@@ -289,7 +290,7 @@ export function createEnvironment(scene, renderer) {
   scene.add(moon, moon.target);
 
   // Warm spill from the hotel signage across the north side of the plaza.
-  const wash = new THREE.DirectionalLight(0xffb48a, 0.26);
+  const wash = enableReflection(new THREE.DirectionalLight(0xffb48a, 0.26));
   wash.position.set(10, 40, -160);
   wash.castShadow = false;
   scene.add(wash);
@@ -299,12 +300,13 @@ export function createEnvironment(scene, renderer) {
   // Soft screen-glow key light that follows the player from the camera side. The suit is
   // near-black, so at midnight it needs its own light to read against the street. Short
   // range keeps it on the player and a little of the ground at their feet.
-  const playerKey = new THREE.PointLight(0xffe2cc, 14, 9, 2);
+  const playerKey = enableReflection(new THREE.PointLight(0xffe2cc, 14, 9, 2));
   playerKey.castShadow = false;
   scene.add(playerKey);
 
   const rain = createRain(scene);
   let focus = null;
+  let shadowRes = 2048;
   const tgt = new THREE.Vector3();
   const toCam = new THREE.Vector3();
 
@@ -312,6 +314,15 @@ export function createEnvironment(scene, renderer) {
     colliders: [],
     update(dt, tier = 0) {
       rain(dt, tier);
+      const wantShadowRes = tier === 0 ? 2048 : 1024;
+      if (tier < 3 && wantShadowRes !== shadowRes) {
+        shadowRes = wantShadowRes;
+        moon.shadow.mapSize.set(shadowRes, shadowRes);
+        if (moon.shadow.map) {
+          moon.shadow.map.dispose();
+          moon.shadow.map = null;
+        }
+      }
       if (focus) {
         focus.getWorldPosition(tgt);
         sky.position.set(tgt.x, 0, tgt.z);

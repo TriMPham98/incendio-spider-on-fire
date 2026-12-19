@@ -13,8 +13,8 @@ function colored(g, hex) {
   g.setAttribute('color', new THREE.BufferAttribute(values, 3));
   return g;
 }
-function oval(x, y, z, rx, ry, rz, color) {
-  return colored(new THREE.SphereGeometry(1, 8, 5).scale(rx, ry, rz).translate(x, y, z), color);
+function oval(x, y, z, rx, ry, rz, color, wSeg = 7, hSeg = 5) {
+  return colored(new THREE.SphereGeometry(1, wSeg, hSeg).scale(rx, ry, rz).translate(x, y, z), color);
 }
 function strip(x, y, z, w, h, d, color) {
   return colored(new THREE.BoxGeometry(w, h, d).translate(x, y, z), color);
@@ -37,8 +37,8 @@ function raincoat() {
       ).scale(1, 1, 0.73),
       0xffffff,
     ),
-    oval(0, 0.51, -0.075, 0.21, 0.108, 0.17, 0xbcc5d4),
-    colored(new THREE.CylinderGeometry(0.124, 0.139, 0.108, 10).translate(0, 0.547, 0.02), 0xc0b9b3),
+    oval(0, 0.51, -0.075, 0.21, 0.108, 0.17, 0xbcc5d4, 6, 4),
+    colored(new THREE.CylinderGeometry(0.124, 0.139, 0.108, 8).translate(0, 0.547, 0.02), 0xc0b9b3),
     strip(0, 0.12, 0.151, 0.015, 0.59, 0.012, 0x524b45),
     strip(0, 0.397, 0.16, 0.015, 0.15, 0.012, 0x524b45),
   ];
@@ -50,15 +50,15 @@ function raincoat() {
 
 function head() {
   const parts = [
-    oval(0, 0.015, 0, 0.107, 0.143, 0.117, 0xffffff),
-    oval(0, 0.003, 0.11, 0.019, 0.026, 0.024, 0xf3cfb9),
-    oval(0, 0.054, -0.038, 0.117, 0.125, 0.115, 0x3a3033),
-    oval(0, 0.105, 0.005, 0.119, 0.077, 0.124, 0x45383a),
+    oval(0, 0.015, 0, 0.107, 0.143, 0.117, 0xffffff, 7, 5),
+    oval(0, 0.003, 0.11, 0.019, 0.026, 0.024, 0xf3cfb9, 5, 3),
+    oval(0, 0.054, -0.038, 0.117, 0.125, 0.115, 0x3a3033, 6, 4),
+    oval(0, 0.105, 0.005, 0.119, 0.077, 0.124, 0x45383a, 6, 4),
     strip(0, -0.05, 0.108, 0.039, 0.007, 0.006, 0x703e43),
   ];
   for (const s of [-1, 1]) {
-    parts.push(oval(s * 0.044, 0.032, 0.106, 0.009, 0.008, 0.008, 0x252235));
-    parts.push(oval(s * 0.106, 0.009, 0, 0.017, 0.036, 0.023, 0xe8bcad));
+    parts.push(oval(s * 0.044, 0.032, 0.106, 0.009, 0.008, 0.008, 0x252235, 4, 3));
+    parts.push(oval(s * 0.106, 0.009, 0, 0.017, 0.036, 0.023, 0xe8bcad, 4, 3));
   }
   return mergeGeometries(parts);
 }
@@ -66,13 +66,13 @@ function head() {
 // The handle is the local origin. Shape each cloth panel between two ribs
 // and gather the fabric slightly at the tips.
 function umbrella() {
-  const canopy = new THREE.SphereGeometry(0.68, 32, 5, 0, Math.PI * 2, 0, Math.PI / 2);
+  const canopy = new THREE.SphereGeometry(0.68, 24, 4, 0, Math.PI * 2, 0, Math.PI / 2);
   const p = canopy.attributes.position;
   const colors = [];
   for (let i = 0; i < p.count; i++) {
-    const panel = (i % 33) % 4;
+    const panel = (i % 25) % 3;
     const hem = 1 - p.getY(i) / 0.68;
-    const dip = Math.sin((panel * Math.PI) / 4) * hem;
+    const dip = Math.sin((panel * Math.PI) / 3) * hem;
     const shade = panel === 0 ? 0.56 : 1;
     colors.push(shade, shade, shade);
     p.setXYZ(i, p.getX(i) * (1 - 0.06 * dip), 0.81 + 0.51 * p.getY(i) + 0.065 * dip, p.getZ(i) * (1 - 0.06 * dip));
@@ -83,7 +83,7 @@ function umbrella() {
     canopy,
     colored(new THREE.CylinderGeometry(0.012, 0.012, 1.29, 6).translate(0, 0.54, 0), 0x707787),
     colored(new THREE.CylinderGeometry(0.025, 0.025, 0.23, 6).translate(0, -0.03, 0), 0x3b3940),
-    oval(0, 1.177, 0, 0.03, 0.046, 0.03, 0x313038),
+    oval(0, 1.177, 0, 0.03, 0.046, 0.03, 0x313038, 5, 3),
   ]);
 }
 
@@ -128,17 +128,16 @@ function route(root, index, t, scale) {
 
 export function walkers(scene) {
   const batches = [];
+  const matteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const plazaBounds = new THREE.Sphere(new THREE.Vector3(0, 1.5, 0), 56);
   function batch(geometry, perPerson = 1, material) {
     const mesh = new THREE.InstancedMesh(
       geometry,
-      material ??
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.74,
-        }),
+      material ?? matteMat,
       limit * perPerson,
     );
-    mesh.frustumCulled = false;
+    mesh.boundingSphere = plazaBounds;
+    mesh.frustumCulled = true;
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(mesh);
     batches.push({ mesh, perPerson });
@@ -146,18 +145,18 @@ export function walkers(scene) {
   }
   const bodies = batch(raincoat());
   const heads = batch(head());
-  const hands = batch(oval(0, 0, 0, 0.046, 0.059, 0.048, 0xffffff), 2);
+  const hands = batch(oval(0, 0, 0, 0.046, 0.059, 0.048, 0xffffff, 5, 4), 2);
   const sleeves = batch(
     mergeGeometries([
       colored(new THREE.CylinderGeometry(0.084, 0.065, 1, 7).translate(0, -0.5, 0), 0xffffff),
-      oval(0, 0, 0, 0.084, 0.23, 0.084, 0xffffff),
+      oval(0, 0, 0, 0.084, 0.23, 0.084, 0xffffff, 6, 4),
     ]),
     4,
   );
   const pants = batch(colored(new THREE.CylinderGeometry(0.089, 0.069, 1, 7).translate(0, -0.5, 0), 0x282c39), 4);
   const shoes = batch(
     mergeGeometries([
-      oval(0, -0.027, 0.046, 0.079, 0.072, 0.146, 0x302a2c),
+      oval(0, -0.027, 0.046, 0.079, 0.072, 0.146, 0x302a2c, 6, 4),
       strip(0, -0.088, 0.046, 0.15, 0.028, 0.267, 0x524b48),
     ]),
     2,
@@ -224,7 +223,18 @@ export function walkers(scene) {
   const root = new THREE.Object3D(),
     part = new THREE.Object3D(),
     world = new THREE.Matrix4();
+  const pe = part.matrix.elements;
   function place(mesh, i, x, y, z, rx = 0, ry = 0, rz = 0, length = 1) {
+    if (ry === 0 && rz === 0) {
+      const c = rx === 0 ? 1 : Math.cos(rx);
+      const s = rx === 0 ? 0 : Math.sin(rx);
+      pe[0] = 1; pe[1] = 0; pe[2] = 0; pe[3] = 0;
+      pe[4] = 0; pe[5] = c * length; pe[6] = s * length; pe[7] = 0;
+      pe[8] = 0; pe[9] = -s; pe[10] = c; pe[11] = 0;
+      pe[12] = x; pe[13] = y; pe[14] = z; pe[15] = 1;
+      mesh.setMatrixAt(i, world.multiplyMatrices(root.matrix, part.matrix));
+      return;
+    }
     part.position.set(x, y, z);
     part.rotation.set(rx, ry, rz, 'YXZ');
     part.scale.set(1, length, 1);
@@ -243,7 +253,15 @@ export function walkers(scene) {
     place(mesh, id * 2, x, y, z, Math.atan2(z - midZ, y - midY), 0, 0, link + 0.022);
     place(mesh, id * 2 + 1, x, midY, midZ, Math.atan2(midZ - endZ, midY - endY), 0, 0, link);
   }
-  return function update(t, tier) {
+  let lastT = -1;
+  let lastTier = -1;
+  return function update(t, tier, playerPos) {
+    if (lastT >= 0 && tier === lastTier && playerPos) {
+      const far = playerPos.x * playerPos.x + playerPos.z * playerPos.z > 10000;
+      if (far && t - lastT < 0.05) return;
+    }
+    lastT = t;
+    lastTier = tier;
     const count = [48, 36, 24, 12][tier];
     for (const { mesh, perPerson } of batches) mesh.count = count * perPerson;
     for (let i = 0; i < count; i++) {

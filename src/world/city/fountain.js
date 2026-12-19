@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { enableReflection } from './reflections.js';
 
 // Launch from the upper bowl toward the sixteen underwater lights. Use the
 // same time of flight for the droplet path and the point of impact below.
@@ -19,7 +20,7 @@ export function fountain(scene, geo) {
     [1.59, 2.95],
     [1.6, 3.13],
   ].map(([r, y]) => new THREE.Vector2(r, y));
-  geo(new THREE.LatheGeometry(profile, 48).translate(0, 0, 31), 0xc6b7a2);
+  geo(new THREE.LatheGeometry(profile, 32).translate(0, 0, 31), 0xc6b7a2);
   for (const [y, r] of [
     [1.07, 0.94],
     [2.42, 0.54],
@@ -27,7 +28,7 @@ export function fountain(scene, geo) {
     [0.29, 4],
     [0.72, 4],
   ]) {
-    geo(new THREE.TorusGeometry(r, 0.042, 6, 64).rotateX(Math.PI / 2).translate(0, y, 31), 0xb59257);
+    geo(new THREE.TorusGeometry(r, 0.042, 6, 40).rotateX(Math.PI / 2).translate(0, y, 31), 0xb59257);
   }
   for (let i = 0; i < 32; i++) {
     const a = (i * Math.PI) / 16;
@@ -37,8 +38,8 @@ export function fountain(scene, geo) {
     );
   }
 
-  const water = new THREE.Mesh(
-    new THREE.CircleGeometry(3.79, 80).rotateX(-Math.PI / 2),
+  const water = enableReflection(new THREE.Mesh(
+    new THREE.CircleGeometry(3.79, 48).rotateX(-Math.PI / 2),
     new THREE.ShaderMaterial({
       uniforms: { time },
       vertexShader: `
@@ -76,8 +77,10 @@ export function fountain(scene, geo) {
         #include <colorspace_fragment>
       }`,
     }),
-  );
+  ));
   water.position.set(0, 0.9, 31);
+  water.updateMatrix();
+  water.matrixAutoUpdate = false;
   scene.add(water);
 
   const drops = new THREE.BufferGeometry();

@@ -22,7 +22,7 @@ ShaderChunk.skinning_pars_vertex = ShaderChunk.skinning_pars_vertex.replace(/#en
 
 	}
 
-	// adds one bone to the blend: rotation, translation (the dual part) and scale + weight
+	// adds one bone to the blend: rotation, translation (the dual part, pre-scaled by 2) and scale + weight
 	void addBone( const in float index, const in float w, inout vec4 real, inout vec4 dual, inout vec2 size ) {
 
 		if ( w <= 0.0 ) return;
@@ -32,13 +32,15 @@ ShaderChunk.skinning_pars_vertex = ShaderChunk.skinning_pars_vertex.replace(/#en
 		if ( dot( real, q ) < 0.0 ) q = - q; // the short way round
 		vec3 t = m[ 3 ].xyz;
 		real += w * q;
-		dual += 0.5 * w * vec4( t * q.w + cross( t, q.xyz ), - dot( t, q.xyz ) );
+		dual += w * vec4( t * q.w + cross( t, q.xyz ), - dot( t, q.xyz ) );
 		size += w * vec2( s, 1.0 );
 
 	}
 
 	mat4 blendBones( const in vec4 index, const in vec4 weight ) {
 
+		// Fast path for rigid single-bone vertices (skips 4x quatFromBasis + dual-quat blend)
+		if ( weight.y <= 0.0 && weight.z <= 0.0 && weight.w <= 0.0 ) return getBoneMatrix( index.x );
 		vec4 q = vec4( 0.0 ), d = vec4( 0.0 );
 		vec2 size = vec2( 0.0 );
 		addBone( index.x, weight.x, q, d, size );
@@ -46,9 +48,9 @@ ShaderChunk.skinning_pars_vertex = ShaderChunk.skinning_pars_vertex.replace(/#en
 		addBone( index.z, weight.z, q, d, size );
 		addBone( index.w, weight.w, q, d, size );
 		if ( size.y <= 0.0 ) return getBoneMatrix( index.x );
-		float l = length( q );
-		q /= l; d /= l;
-		vec3 t = 2.0 * ( d.xyz * q.w - q.xyz * d.w + cross( q.xyz, d.xyz ) );
+		float invL = inversesqrt( dot( q, q ) );
+		q *= invL; d *= invL;
+		vec3 t = d.xyz * q.w - q.xyz * d.w + cross( q.xyz, d.xyz );
 		vec3 q2 = q.xyz * 2.0;
 		vec3 xx = q.xyz * q2.x, yy = q.xyz * q2.y, ww = q.w * q2;
 		float zz = q.z * q2.z, s = size.x / size.y;
@@ -67,7 +69,7 @@ ShaderChunk.skinning_pars_vertex = ShaderChunk.skinning_pars_vertex.replace(/#en
 ShaderChunk.skinbase_vertex = /* glsl */`
 #ifdef USE_SKINNING
 
-	mat4 skinMatrix = bindMatrixInverse * blendBones( skinIndex, skinWeight ) * bindMatrix;
+	mat4 skinBone = blendBones( skinIndex, skinWeight );
 
 #endif
 `;
@@ -75,11 +77,11 @@ ShaderChunk.skinbase_vertex = /* glsl */`
 ShaderChunk.skinnormal_vertex = /* glsl */`
 #ifdef USE_SKINNING
 
-	objectNormal = ( skinMatrix * vec4( objectNormal, 0.0 ) ).xyz;
+	objectNormal = ( bindMatrixInverse * ( skinBone * ( bindMatrix * vec4( objectNormal, 0.0 ) ) ) ).xyz;
 
 	#ifdef USE_TANGENT
 
-		objectTangent = ( skinMatrix * vec4( objectTangent, 0.0 ) ).xyz;
+		objectTangent = ( bindMatrixInverse * ( skinBone * ( bindMatrix * vec4( objectTangent, 0.0 ) ) ) ).xyz;
 
 	#endif
 
@@ -89,7 +91,7 @@ ShaderChunk.skinnormal_vertex = /* glsl */`
 ShaderChunk.skinning_vertex = /* glsl */`
 #ifdef USE_SKINNING
 
-	transformed = ( skinMatrix * vec4( transformed, 1.0 ) ).xyz;
+	transformed = ( bindMatrixInverse * ( skinBone * ( bindMatrix * vec4( transformed, 1.0 ) ) ) ).xyz;
 
 #endif
 `;

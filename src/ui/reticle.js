@@ -110,6 +110,8 @@ export function createReticle() {
 
   let current = null;
   let hitTimer = 0;
+  let lastVis = false, lastLock = false, lastSweet = false, lastPL = false;
+  let lastWebLow = false, lastWebReload = false, lastHit = false, lastDash = '';
 
   return {
     /** Flash the hit ticks. Call when an attack lands. */
@@ -123,20 +125,25 @@ export function createReticle() {
         root.style.setProperty('--rt-lock', spec.lock);
         root.classList.toggle('glow', spec.glow);
       }
-      root.classList.toggle('visible', visible);
-      root.classList.toggle('lock', lock);
-      root.classList.toggle('sweet', sweetSpot >= 0.72 && !lock);
-      root.classList.toggle('point-launch', Boolean(pointLaunch));
-      root.classList.toggle('web-low', Boolean(webLow && !webReloading));
-      root.classList.toggle('web-reload', Boolean(webReloading));
-      if (webReloading) {
-        const fill = Math.max(4, Math.min(100, webReloadFrac * 100));
-        resRing.style.strokeDasharray = `${fill.toFixed(1)} ${(100 - fill).toFixed(1)}`;
-      } else {
-        resRing.style.strokeDasharray = '';
-      }
-      root.classList.toggle('hit', hitTimer > 0);
-      hitTimer -= dt;
+      const vis = Boolean(visible);
+      const lk = Boolean(lock);
+      const sw = sweetSpot >= 0.72 && !lk;
+      const pl = Boolean(pointLaunch);
+      const wl = Boolean(webLow && !webReloading);
+      const wr = Boolean(webReloading);
+      const ht = hitTimer > 0;
+      if (vis !== lastVis) { lastVis = vis; root.classList.toggle('visible', vis); }
+      if (lk !== lastLock) { lastLock = lk; root.classList.toggle('lock', lk); }
+      if (sw !== lastSweet) { lastSweet = sw; root.classList.toggle('sweet', sw); }
+      if (pl !== lastPL) { lastPL = pl; root.classList.toggle('point-launch', pl); }
+      if (wl !== lastWebLow) { lastWebLow = wl; root.classList.toggle('web-low', wl); }
+      if (wr !== lastWebReload) { lastWebReload = wr; root.classList.toggle('web-reload', wr); }
+      const dash = wr
+        ? `${Math.max(4, Math.min(100, webReloadFrac * 100)).toFixed(1)} ${(100 - Math.max(4, Math.min(100, webReloadFrac * 100))).toFixed(1)}`
+        : '';
+      if (dash !== lastDash) { lastDash = dash; resRing.style.strokeDasharray = dash; }
+      if (ht !== lastHit) { lastHit = ht; root.classList.toggle('hit', ht); }
+      if (hitTimer > 0) hitTimer = Math.max(0, hitTimer - dt);
     },
   };
 }

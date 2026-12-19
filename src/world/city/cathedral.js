@@ -1,4 +1,5 @@
 import { limestone, stainedGlass } from './finishes.js';
+import { enableReflection } from './reflections.js';
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
 
@@ -220,17 +221,20 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     geo(new THREE.ExtrudeGeometry(gable, { depth: 0.45, bevelEnabled: false }).translate(0, 0, z), ivory);
   }
   const glass = roseWindow();
+  const roseGeo = new THREE.CircleGeometry(4.5, 48);
   for (const [z, angle] of [
     [14.65, 0],
     [13.4, Math.PI],
     [-29.15, Math.PI],
     [-27.9, 0],
   ]) {
-    const mesh = new THREE.Mesh(new THREE.CircleGeometry(4.5, 64), glass);
+    const mesh = enableReflection(new THREE.Mesh(roseGeo, glass));
     mesh.rotation.y = angle;
     mesh.position.set(0, 18.6, z);
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
     scene.add(mesh);
-    for (const r of [4.54, 4.97]) geo(new THREE.TorusGeometry(r, 0.2, 6, 48).translate(0, 18.6, z), trim);
+    for (const r of [4.54, 4.97]) geo(new THREE.TorusGeometry(r, 0.2, 6, 36).translate(0, 18.6, z), trim);
   }
   box(0, 29, 15.1, 0.36, 5, 0.36, ivory);
   box(0, 32.4, 15.1, 2.5, 0.36, 0.36, ivory);
@@ -332,7 +336,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     [7, 5, 145],
     [8, 21, 360],
   ]) {
-    const light = new THREE.PointLight(0xffb765, power, 36);
+    const light = enableReflection(new THREE.PointLight(0xffb765, power, 36));
     light.position.set(0, y, z);
     scene.add(light);
   }

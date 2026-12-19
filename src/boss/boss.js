@@ -815,11 +815,16 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
     // model
     if (root.visible) {
       root.rotation.y = lerpAngle(root.rotation.y, s.yaw, 1 - Math.exp(-dt * (st === 'shielded' ? 3.5 : 1.5)));
-      const act = s.atk
-        .map((a) => ({ ...a, age: a.age + since }))
-        .filter((a) => a.age >= 0 && a.age < a.wind + 0.75)
-        .sort((a, b) => b.age - a.age)
-        .pop() ?? null; // the freshest attack drives the pose
+      let act = null;
+      let bestAge = Infinity;
+      for (let i = 0; i < s.atk.length; i++) {
+        const a = s.atk[i];
+        const age = a.age + since;
+        if (age >= 0 && age < a.wind + 0.75 && age < bestAge) {
+          bestAge = age;
+          act = { k: a.k, wind: a.wind, age };
+        }
+      }
       const rate = bossPose(poseT, s, tm, act, time);
       for (const k of POSE_KEYS) pose[k] = damp(pose[k], poseT[k], dt, rate);
       applyFlinch(dt);

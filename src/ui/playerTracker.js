@@ -78,15 +78,28 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
   }
   bakeStaticMap();
 
-  // Setup crisp HiDPI radar canvas
+  // Setup crisp HiDPI radar canvas & cached viewport dimensions (avoid per-frame layout reads)
   let radarDpr = 1;
+  let coneGrd = null;
+  let vw = window.innerWidth;
+  let vh = window.innerHeight;
+  let radarDirty = true;
   function resizeRadar() {
+    vw = window.innerWidth;
+    vh = window.innerHeight;
     if (!radarCanvas) return;
     radarDpr = Math.min(window.devicePixelRatio || 1, 2);
     radarCanvas.width = Math.round(RADAR_SIZE * radarDpr);
     radarCanvas.height = Math.round(RADAR_SIZE * radarDpr);
     radarCanvas.style.width = `${RADAR_SIZE}px`;
     radarCanvas.style.height = `${RADAR_SIZE}px`;
+    if (radarCtx) {
+      const half = RADAR_SIZE * 0.5;
+      coneGrd = radarCtx.createRadialGradient(half, half, 4, half, half, half * 0.72);
+      coneGrd.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+      coneGrd.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    }
+    radarDirty = true;
   }
   resizeRadar();
 
@@ -145,6 +158,8 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
 
   let losTimer = 0;
   let rosterTimer = 0;
+  let radarTimer = 0;
+  let lastRadarX = NaN, lastRadarZ = NaN, lastRadarYaw = NaN, lastRemoteCount = -1;
   let elapsed = 0;
 
   function drawRadar(myPos, camYaw, remotes) {
@@ -190,10 +205,7 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
       ctx.stroke();
     }
 
-    // Soft player view cone pointing straight up
-    const coneGrd = ctx.createRadialGradient(half, half, 4, half, half, half * 0.72);
-    coneGrd.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-    coneGrd.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    // Soft player view cone pointing straight up (cached gradient)
     ctx.fillStyle = coneGrd;
     ctx.beginPath();
     ctx.moveTo(half, half);
@@ -287,6 +299,7 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
     elapsed += dt;
     losTimer -= dt;
     rosterTimer -= dt;
+    radarTimer -= dt;
     const checkLos = losTimer <= 0;
     if (checkLos) losTimer = 0.16;
     const updateRoster = rosterTimer <= 0;
@@ -297,10 +310,26 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
     // Camera heading yaw matching player's yaw convention: forward = (-sin(yaw), -cos(yaw))
     const camYaw = Math.atan2(-_camFwd.x, -_camFwd.z);
 
-    drawRadar(myPos, camYaw, multiplayer.remotes);
+    // Throttle radar Canvas2D redraw to 30 Hz and skip entirely when idle in solo mode
+    const remoteCount = multiplayer.remotes.size;
+    if (radarDirty || radarTimer <= 0) {
+      const moved = radarDirty || remoteCount > 0 || remoteCount !== lastRemoteCount
+        || Math.abs(myPos.x - lastRadarX) > 0.15
+        || Math.abs(myPos.z - lastRadarZ) > 0.15
+        || Math.abs(camYaw - lastRadarYaw) > 0.008;
+      if (moved) {
+        drawRadar(myPos, camYaw, multiplayer.remotes);
+        lastRadarX = myPos.x;
+        lastRadarZ = myPos.z;
+        lastRadarYaw = camYaw;
+        lastRemoteCount = remoteCount;
+        radarDirty = false;
+        radarTimer = 1 / 30;
+      }
+    }
 
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
+    if (remoteCount === 0 && markers.size === 0) return;
+
     const padX = 56;
     const padY = 46;
     const halfW = vw * 0.5;

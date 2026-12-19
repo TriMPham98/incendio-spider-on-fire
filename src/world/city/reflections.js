@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 
+export const REFLECTION_LAYER = 1;
+export function enableReflection(obj) {
+  if (obj) obj.layers.enable(REFLECTION_LAYER);
+  return obj;
+}
+
 // Only the highest tier draws a second view. Lower tiers retain the sky probe
 // and the asphalt's wetness map. Break up the mirror image with that same map.
 export function wetStreet(width, depth, wetness) {
@@ -44,18 +50,37 @@ export function wetStreet(width, depth, wetness) {
       }`,
   };
   const mirror = new Reflector(new THREE.PlaneGeometry(width, depth), {
-    textureWidth: 640,
-    textureHeight: 360,
+    textureWidth: 512,
+    textureHeight: 288,
     multisample: 0,
     clipBias: 0.001,
     shader,
   });
+  // Render only major silhouettes, glowing signs, facades, sky & car lights into puddles
+  // instead of re-rendering 500k+ tris of micro-trim, walkers, leaves, rain and wheel hubs.
+  const baseBeforeRender = mirror.onBeforeRender;
+  const _camDir = new THREE.Vector3();
+  let hasRendered = false;
+  mirror.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
+    if (hasRendered && camera.position.y > 78) return;
+    if (hasRendered && camera.position.y > 12) {
+      camera.getWorldDirection(_camDir);
+      if (_camDir.y > 0.42) return;
+    }
+    const reflCam = this.getReflectionCamera(camera);
+    reflCam.layers.set(REFLECTION_LAYER);
+    hasRendered = true;
+    baseBeforeRender.call(this, renderer, scene, camera, geometry, material, group);
+  };
   mirror.material.uniforms.wetness = { value: wetness };
   mirror.material.uniforms.rainTime = { value: 0 };
   mirror.material.transparent = true;
   mirror.material.depthWrite = false;
   mirror.rotation.x = -Math.PI / 2;
   mirror.position.y = 0.005;
+  mirror.updateMatrix();
+  mirror.updateMatrixWorld(true);
+  mirror.matrixAutoUpdate = false;
   return mirror;
 }
 

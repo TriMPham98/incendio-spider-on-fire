@@ -2,6 +2,7 @@ import { fountain } from './fountain.js';
 import { garden } from './garden.js';
 import { signals } from './traffic.js';
 import { walkers } from './walkers.js';
+import { enableReflection } from './reflections.js';
 import * as THREE from 'three';
 import { WORLD } from '../config.js';
 
@@ -56,12 +57,14 @@ export function makeSign(scene, { box, collider }, text, x, y, z, nx, nz) {
   const d = depth + lip;
   collider(x + (nx * d) / 2, y - h / 2, z + (nz * d) / 2, nx ? d : w, h, nx ? w : d);
 
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(screenW, screenH), new THREE.MeshBasicMaterial({ map }));
+  const mesh = enableReflection(new THREE.Mesh(new THREE.PlaneGeometry(screenW, screenH), new THREE.MeshBasicMaterial({ map })));
   mesh.position.set(x + nx * depth, y, z + nz * depth);
   mesh.rotation.y = Math.atan2(nx, nz);
+  mesh.updateMatrix();
+  mesh.matrixAutoUpdate = false;
   // Keep the source in front of the cabinet so the surrounding masonry,
   // roof lip and passing characters pick up the same pulsing red wash.
-  const spill = new THREE.PointLight(0xff4859, 30, 23, 1.5);
+  const spill = enableReflection(new THREE.PointLight(0xff4859, 30, 23, 1.5));
   spill.position.set(x + nx * 5, y, z + nz * 5);
   scene.add(mesh, spill);
   return {
@@ -132,7 +135,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   }
   // Bronze paving inlays and underwater lights surround the basin.
   for (const radius of [4.6, 6.9, 7.24]) {
-    geo(new THREE.RingGeometry(radius - 0.085, radius, 80).rotateX(-Math.PI / 2).translate(0, 0.198, 31), 0xc8a161);
+    geo(new THREE.RingGeometry(radius - 0.085, radius, 48).rotateX(-Math.PI / 2).translate(0, 0.198, 31), 0xc8a161);
   }
   for (let i = 0; i < 32; i++) {
     const a = (i * Math.PI) / 16;
@@ -149,7 +152,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
     [3.9, 0.84],
     [1.55, 3.15],
   ]) {
-    geo(new THREE.TorusGeometry(r, 0.12, 6, 64).rotateX(Math.PI / 2).translate(0, y, 31), 0xfbdeaf);
+    geo(new THREE.TorusGeometry(r, 0.12, 6, 40).rotateX(Math.PI / 2).translate(0, y, 31), 0xfbdeaf);
   }
 
   pool(0, 0.195, 31, 14, 14, 0x257fff, 0.18);
@@ -250,7 +253,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   const updateWalkers = walkers(scene);
   function update(t, player, tier) {
     updateSignals(t);
-    updateWalkers(t, tier);
+    updateWalkers(t, tier, player.object.position);
     updateGarden(tier);
     updateWater(t, tier);
     const pos = player.object.position;

@@ -94,17 +94,20 @@ export function createBossHud() {
   let bannerTimer = 0, toastTimer = 0, flash = 0;
   const markerPool = [];
   let lastStatus = '';
+  let lastVis = false, lastEngaged = false, lastShielded = false, lastPhase = '';
+  let lastBossFill = '', lastHeroShow = false, lastHeroFill = '', lastHeroLow = false;
+  let lastFlashStr = '0.000', lastBannerShow = false, lastToastShow = false, lastWin = false;
 
   function banner(title, sub = '', seconds = 3.2) {
     el.bannerH.textContent = title;
     el.bannerP.textContent = sub;
-    el.banner.classList.add('show');
+    if (!lastBannerShow) { lastBannerShow = true; el.banner.classList.add('show'); }
     bannerTimer = seconds;
   }
 
   function toast(text, seconds = 1.2) {
     el.toast.textContent = text;
-    el.toast.classList.add('show');
+    if (!lastToastShow) { lastToastShow = true; el.toast.classList.add('show'); }
     toastTimer = seconds;
   }
 
@@ -121,6 +124,8 @@ export function createBossHud() {
       m.className = 'bh-marker';
       m.innerHTML = '<i></i><span></span>';
       m.label = m.querySelector('span');
+      m._vis = true;
+      m._cls = 'bh-marker';
       el.markers.appendChild(m);
       markerPool[i] = m;
     }
@@ -130,7 +135,12 @@ export function createBossHud() {
   return {
     banner,
     toast,
-    setVisible(v) { root.classList.toggle('hidden', !v); },
+    setVisible(v) {
+      const b = Boolean(v);
+      if (b === lastVis) return;
+      lastVis = b;
+      root.classList.toggle('hidden', !b);
+    },
     damageFlash(amount) { flash = Math.min(1, flash + amount); },
     setKO(v) { el.ko.style.opacity = v ? '1' : '0'; },
     /**
@@ -139,39 +149,63 @@ export function createBossHud() {
      * markers: [{ x, y, text, kind, edge }] (screen px)
      */
     update(dt, { boss, status, hero, markers, win }) {
-      el.top.classList.toggle('off', !boss.engaged);
-      if (boss.engaged) {
-        const f = boss.mhp ? Math.max(0, boss.hp / boss.mhp) : 0;
-        el.fill.style.transform = `scaleX(${f})`;
-        el.lag.style.transform = `scaleX(${f})`;
-        el.bar.classList.toggle('shielded', boss.shielded);
-        el.phase.textContent = boss.phaseLabel;
+      const eng = Boolean(boss.engaged);
+      if (eng !== lastEngaged) { lastEngaged = eng; el.top.classList.toggle('off', !eng); }
+      if (eng) {
+        const f = (boss.mhp ? Math.max(0, boss.hp / boss.mhp) : 0).toFixed(4);
+        if (f !== lastBossFill) {
+          lastBossFill = f;
+          el.fill.style.transform = `scaleX(${f})`;
+          el.lag.style.transform = `scaleX(${f})`;
+        }
+        const sh = Boolean(boss.shielded);
+        if (sh !== lastShielded) { lastShielded = sh; el.bar.classList.toggle('shielded', sh); }
+        if (boss.phaseLabel !== lastPhase) { lastPhase = boss.phaseLabel; el.phase.textContent = boss.phaseLabel; }
       }
       setStatus(status);
 
-      el.hp.classList.toggle('off', !hero.show);
-      el.hpFill.style.transform = `scaleX(${Math.max(0, hero.hp / 100)})`;
-      el.hpFill.classList.toggle('low', hero.hp < 35);
+      const hShow = Boolean(hero.show);
+      if (hShow !== lastHeroShow) { lastHeroShow = hShow; el.hp.classList.toggle('off', !hShow); }
+      if (hShow) {
+        const hf = Math.max(0, hero.hp / 100).toFixed(3);
+        if (hf !== lastHeroFill) { lastHeroFill = hf; el.hpFill.style.transform = `scaleX(${hf})`; }
+        const low = hero.hp < 35;
+        if (low !== lastHeroLow) { lastHeroLow = low; el.hpFill.classList.toggle('low', low); }
+      }
 
-      flash *= Math.exp(-dt * 3);
-      el.vignette.style.opacity = flash.toFixed(3);
+      if (flash > 0.0005) {
+        flash *= Math.exp(-dt * 3);
+        if (flash < 0.0005) flash = 0;
+      }
+      const fStr = flash.toFixed(3);
+      if (fStr !== lastFlashStr) { lastFlashStr = fStr; el.vignette.style.opacity = fStr; }
 
-      bannerTimer -= dt;
-      if (bannerTimer <= 0) el.banner.classList.remove('show');
-      toastTimer -= dt;
-      if (toastTimer <= 0) el.toast.classList.remove('show');
+      if (bannerTimer > 0) {
+        bannerTimer -= dt;
+        if (bannerTimer <= 0 && lastBannerShow) { lastBannerShow = false; el.banner.classList.remove('show'); }
+      }
+      if (toastTimer > 0) {
+        toastTimer -= dt;
+        if (toastTimer <= 0 && lastToastShow) { lastToastShow = false; el.toast.classList.remove('show'); }
+      }
 
-      markers.forEach((mk, i) => {
+      for (let i = 0; i < markers.length; i++) {
+        const mk = markers[i];
         const m = marker(i);
-        m.style.display = '';
-        m.style.transform = `translate(${mk.x}px, ${mk.y}px) translate(-50%, -50%)`;
-        m.className = `bh-marker ${mk.kind}${mk.edge ? ' edge' : ''}`;
+        if (!m._vis) { m._vis = true; m.style.display = ''; }
+        m.style.transform = `translate3d(${mk.x.toFixed(1)}px, ${mk.y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        const cls = `bh-marker ${mk.kind}${mk.edge ? ' edge' : ''}`;
+        if (m._cls !== cls) { m._cls = cls; m.className = cls; }
         if (m.label.textContent !== mk.text) m.label.textContent = mk.text;
-      });
-      for (let i = markers.length; i < markerPool.length; i++) markerPool[i].style.display = 'none';
+      }
+      for (let i = markers.length; i < markerPool.length; i++) {
+        const m = markerPool[i];
+        if (m._vis) { m._vis = false; m.style.display = 'none'; }
+      }
 
-      el.win.classList.toggle('show', !!win);
-      if (win) {
+      const wShow = Boolean(win);
+      if (wShow !== lastWin) { lastWin = wShow; el.win.classList.toggle('show', wShow); }
+      if (wShow) {
         el.wTime.textContent = fmtTime(win.time);
         el.wShields.textContent = String(win.shields);
         el.wCrew.textContent = win.crew === 1 ? 'Solo' : `${win.crew} heroes`;

@@ -433,7 +433,7 @@ async function bootWorld() {
   // Let the browser paint the title screen immediately before starting WebGL / city build.
   await yieldFrame();
 
-  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, powerPreference: 'high-performance' });
   rendererRef = renderer;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);

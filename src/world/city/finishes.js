@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { enableReflection } from './reflections.js';
 
 function surface(size, draw) {
   const canvas = document.createElement('canvas');
@@ -81,7 +82,7 @@ export function limestone(scene, random) {
     pieces.push(g);
   }
   function finish() {
-    const mesh = new THREE.Mesh(
+    const mesh = enableReflection(new THREE.Mesh(
       mergeGeometries(pieces),
       new THREE.MeshStandardMaterial({
         map,
@@ -89,8 +90,10 @@ export function limestone(scene, random) {
         roughness: 0.85,
         envMapIntensity: 0.35,
       }),
-    );
+    ));
     mesh.castShadow = mesh.receiveShadow = true;
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
     scene.add(mesh);
   }
   return { stone, finish };
@@ -147,16 +150,17 @@ export function stainedGlass(scene) {
     return g;
   }
   function finish() {
-    scene.add(
-      new THREE.Mesh(
-        mergeGeometries(panes),
-        new THREE.MeshBasicMaterial({
-          map,
-          vertexColors: true,
-          color: new THREE.Color(2.2, 1.95, 1.8),
-        }),
-      ),
-    );
+    const mesh = enableReflection(new THREE.Mesh(
+      mergeGeometries(panes),
+      new THREE.MeshBasicMaterial({
+        map,
+        vertexColors: true,
+        color: new THREE.Color(2.2, 1.95, 1.8),
+      }),
+    ));
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
   }
   return { pane, finish };
 }
@@ -189,7 +193,10 @@ export function lightPools(scene) {
       depthWrite: false,
       fog: false,
     });
-    scene.add(new THREE.Mesh(mergeGeometries(pieces), mat));
+    const mesh = enableReflection(new THREE.Mesh(mergeGeometries(pieces), mat));
+    mesh.updateMatrix();
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
   }
   return { pool, finish };
 }
