@@ -13,6 +13,7 @@ import {
   createDetachedWebPool,
 } from '../player/webVisuals.js';
 import { WORLD } from '../world/config.js';
+import { createPoseClock } from './poseClock.js';
 import { createRemoteVoice } from './remoteVoice.js';
 import { getPlayerPalette } from './palettes.js';
 
@@ -303,17 +304,18 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let pointTargetId = null;
   const pointTarget = new THREE.Vector3();
   let atkId = null;
-  let atkU = 0;
+  const atkClock = createPoseClock();
   let atkSeq = 0;
   let atkHasTarget = false;
   const atkTarget = new THREE.Vector3();
   const _atkState = { id: null, u: 0, seq: 0, target: null, remote: true };
   let jumpId = null;
-  let jumpU = 0;
+  const jumpClock = createPoseClock();
   let jumpSeq = 0;
   const _jumpState = { id: null, u: 0, seq: 0, remote: true };
   let moveId = MOVE.NONE;
   let moveU = 0;
+  const moveClock = createPoseClock();
   let extend = 0;
   let lastAttachCount = -1;
   let time = 0;
@@ -349,9 +351,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
     if (pointing) pointTarget.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
     if (typeof s.at === 'string' && getAttack(s.at)) {
+      const seq = s.aq || 0;
+      atkClock.sync(s.au || 0, atkId !== s.at || atkSeq !== seq || dist > 20);
       atkId = s.at;
-      atkU = s.au || 0;
-      atkSeq = s.aq || 0;
+      atkSeq = seq;
       if (typeof s.tx === 'number') {
         atkTarget.set(s.tx, s.ty ?? s.y + 1.3, s.tz ?? s.z);
         atkHasTarget = true;
@@ -360,23 +363,25 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     } else {
       atkId = null;
-      atkU = 0;
       atkHasTarget = false;
     }
 
-    moveId = s.mv || MOVE.NONE;
-    moveU = s.mu || 0;
+    const move = s.mv || MOVE.NONE;
+    if (move === MOVE.ROLL || move === MOVE.MANTLE) {
+      moveClock.sync(s.mu || 0, move !== moveId || dist > 20);
+    } else moveU = s.mu || 0;
+    moveId = move;
     steer = s.st || 0;
     recoil = s.rc || 0;
     recoilSide = s.rs || 0;
 
     if (typeof s.jp === 'string' && getJumpTrick(s.jp)) {
+      const seq = s.jq || 0;
+      jumpClock.sync(s.ju || 0, jumpId !== s.jp || jumpSeq !== seq || dist > 20);
       jumpId = s.jp;
-      jumpU = s.ju || 0;
-      jumpSeq = s.jq || 0;
+      jumpSeq = seq;
     } else {
       jumpId = null;
-      jumpU = 0;
     }
 
     if (swinging) {
@@ -475,7 +480,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       const spec = getAttack(atkId);
       if (spec) {
         // Smoothly extrapolate normalized progress between 30 Hz network packets
-        atkU = Math.min(1, atkU + dt / spec.duration);
+        const atkU = atkClock.advance(dt, spec.duration);
         _atkState.id = atkId;
         _atkState.u = atkU;
         _atkState.seq = atkSeq;
@@ -487,14 +492,14 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
     }
 
-    if (moveId === MOVE.ROLL) moveU = Math.min(1, moveU + dt / ROLL_TIME);
-    else if (moveId === MOVE.MANTLE) moveU = Math.min(1, moveU + dt / 0.22); // typical mantle length
+    if (moveId === MOVE.ROLL) moveU = moveClock.advance(dt, ROLL_TIME);
+    else if (moveId === MOVE.MANTLE) moveU = moveClock.advance(dt, 0.22); // typical mantle length
 
     let jumpState = null;
     if (jumpId) {
       const jSpec = getJumpTrick(jumpId);
       if (jSpec) {
-        jumpU = Math.min(1, jumpU + dt * (1 + 0.24 * (rig.tuck ?? 0)) / jSpec.duration);
+        const jumpU = jumpClock.advance(dt, jSpec.duration / (1 + 0.24 * (rig.tuck ?? 0)));
         _jumpState.id = jumpId;
         _jumpState.u = jumpU;
         _jumpState.seq = jumpSeq;

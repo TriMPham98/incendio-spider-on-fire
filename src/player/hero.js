@@ -179,7 +179,9 @@ function spring(rig, key, target, dt, w, z, wrap = false, push = 0) {
     while (st[0] - target > Math.PI) st[0] -= TAU;
     while (st[0] - target < -Math.PI) st[0] += TAU;
   }
-  const n = dt > 1 / 60 ? Math.min(4, Math.ceil(dt * 60)) : 1;
+  // Fast casts use stiff springs. Integrate those at a smaller step so
+  // their initial acceleration stays close across render rates.
+  const n = Math.max(1, Math.min(8, Math.ceil(dt * Math.max(60, w * 3))));
   const h = dt / n;
   let x = st[0], v = st[1];
   for (let i = 0; i < n; i++) {
@@ -1014,13 +1016,13 @@ export function animate(rig, dt, s) {
     // knees angled back-and-out (not flat sideways frog-splat), long push-off leg extension
     // contrasting with a tucked advancing knee.
     const style = CLIMB_STYLES[charId] ?? CLIMB_STYLES.incendio;
-    const side = s.climbSide ?? 0, climbSpeed = Math.hypot(side, s.climbVel);
+    const side = s.climbSide ?? 0, climbVel = s.climbVel ?? 0, climbSpeed = Math.hypot(side, climbVel);
     rig._crawl = damp(rig._crawl ?? 0, climbSpeed > 0.15 ? 1 : 0, dt, 8);
     const m = rig._crawl;
     const sprintCrawl = clamp((climbSpeed - 3.2) / 1.3, 0, 1) * m;
     if (g.parent) {
       rig.gait.update(
-        dt, g.parent.position, s.wallYaw ?? g.rotation.y, g.rotation.z, side, s.climbVel,
+        dt, g.parent.position, s.wallYaw ?? g.rotation.y, g.rotation.z, side, climbVel,
         move === MOVE.ABSORB, s.grid,
         { handX: style.handX, handY: style.handY, footX: style.footX, footY: style.footY, scale: style.scale, skidVel: s.wallSkidVel },
       );
@@ -1033,8 +1035,8 @@ export function animate(rig, dt, s) {
     // Transform wall velocity into the climber's rotated body frame so head/trunk/lean
     // behave identically whether crawling upright, sideways, diagonally, or head-down.
     const cr = Math.cos(g.rotation.z), sr = Math.sin(g.rotation.z);
-    const localSide = side * cr + s.climbVel * sr;
-    const localUp = -side * sr + s.climbVel * cr;
+    const localSide = side * cr + climbVel * sr;
+    const localUp = -side * sr + climbVel * cr;
     const toSide = localSide / Math.max(climbSpeed, 1) * m;
     const down = pos(-localUp) / Math.max(climbSpeed, 1) * m;
     const upAmt = pos(localUp) / Math.max(climbSpeed, 1) * m;
@@ -1745,15 +1747,18 @@ export function animate(rig, dt, s) {
   // hanging: over backwards into it, and back up if the swing starts again
   rig._hang = s.swinging ? clamp((rig._hang ?? 0) + (move === MOVE.HANG ? dt : -dt) / 0.75, 0, 1) : 0;
   const totalFlip = flip + jumpFlip + Math.PI * smooth(0, 1, rig._hang);
-  // a flip cut short in the air (a web fired mid-dive) unwinds from where it was instead of snapping upright
+  // Preserve unfinished rotation on interruption, including touchdown or a roll.
   const cut = wrapAngle((rig._flip ?? 0) - totalFlip);
-  if (!s.grounded && (jumpChanged || (!jumpSpec && totalFlip === 0))) rig._flipPrev -= cut;
+  if (jumpChanged || (!jumpSpec && totalFlip === 0)) rig._flipPrev -= cut;
   rig._flip = totalFlip;
   // the whole body tips into a start and back against a stop, then rocks upright
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   let pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
   pitchT += (heldPitch - pitchT) * tipped;
-  g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed || zipPose ? 18 : 10) + totalFlip + sway;
+  const basePitch = g.rotation.x - rig._flipPrev;
+  const nextPitch = damp(basePitch, pitchT, dt, posed || zipPose ? 18 : 10);
+  // Limit recovery only. Authored spins still follow their keyframes exactly.
+  g.rotation.x = basePitch + clamp(nextPitch - basePitch, -18 * dt, 18 * dt) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
   g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : (s.climbing ? 11 : 9), s.climbing ? 0.88 : 0.8, !posed);
   _v.set(0, 1, 0).applyEuler(g.rotation);
@@ -1952,6 +1957,7 @@ function updateContact(rig, dt, s, p) {
   const tumbling = p.flip > 0 || p.move === MOVE.ROLL || p.move === MOVE.MANTLE;
   const wallRun = p.move === MOVE.RUN_UP || p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT;
   const onGround = s.grounded && !s.swinging && !s.climbing && !wallRun && !tumbling;
+  c.grid = s.grid;
   c.mode = s.climbing ? 'wall' : wallRun ? 'wallrun' : onGround ? 'ground' : null;
   c.wallRunSide = p.move === MOVE.RUN_LEFT ? 1 : p.move === MOVE.RUN_RIGHT ? -1 : 0;
   c.wallYaw = (s.climbing || wallRun || p.move === MOVE.MANTLE) ? (s.wallYaw ?? rig.group.rotation.y) : null;
@@ -1995,7 +2001,7 @@ function updateContact(rig, dt, s, p) {
     const brake = onGround && p.moving && !free ? rig._mo.brake : 0, dug = i === rig._mo.lead ? 1 : 0;
     c.feet[i] = Math.max(rig._stand, gait + (dug - gait) * brake);
     c.clear[i] = runningFeet ? 0.09 * smooth(0, 0.6, -k) * (1 - brake) : 0;
-    c.flat[i] = Math.max(rig._stand, smooth(0.75, 0.95, k));
+    c.flat[i] = Math.max(rig._stand, smooth(0.45, 0.95, k));
   }
 
   // hands

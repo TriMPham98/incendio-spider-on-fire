@@ -6,12 +6,13 @@
 // LEDGE_POSES
 //          feet: [side, over, toe-out] per foot: metres from the middle, metres the ball of the
 //            foot sits past the lip (negative = behind it), rad
-//          heel: rad each heel is lifted; toes: rad below level at which they hook over the lip
+//          heel: rad each heel is lifted; solePad: metres of sole below the ball contact proxy
 //          open: how far the knees splay (0..1)
 //          hips: [sideways, down, forward] (m); pelvis / lean / twist: rad the hips and the trunk pitch and turn;
 //          side: rad the trunk tips toward side 0
 //          hands: per hand, where it rests: { lip: side } palm on the stone with the fingers hooked
 //            over the edge, { touch: [side, over] } arm hanging, fingers toward the stone, { knee: side } forearm over a knee, or null
+//          kneeReach: wrist offset in front of the knee (m); elbowDrop: guide the elbow down (0..1)
 //          arms: [x, z, elbow] for hands that rest nowhere
 //          scan: [widest look to the side (rad), seconds per look, resting head pitch]
 // HANGS    feet: per foot, height up the line it grips (m above the soles line, measured on
@@ -20,39 +21,38 @@
 //          legs / arms: angles for free limbs
 // ===========================================================================
 
-// One squat for everybody: feet together on the lip, sitting on the heels, knees thrown wide, the back
-// rounded but up, the head high over the city. What differs is the hands, the weight and the gaze.
+// Each perch keeps weight over the ledge while the head scans the city.
 export const LEDGE_POSES = {
   // one hand trailing to the stone by his foot, the other arm across his knee
   peter: {
-    feet: [[0.09, 0, 0.5], [0.09, -0.02, 0.5]], heel: [0.7, 0.7], toes: 0.8, open: 1,
-    hips: [0, 0.7, -0.1], pelvis: 0.2, lean: 1.1, twist: -0.08, side: 0.08, tilt: 0.14,
-    hands: [{ touch: [0.0, -0.02] }, { knee: 1 }],
+    feet: [[0.11, 0, 0.46], [0.11, -0.02, 0.46]], heel: [0.3, 0.3], solePad: 0.019, open: 1, kneeReach: 0.086,
+    hips: [0, 0.655, -0.1], pelvis: 0.2, lean: 1.1, twist: -0.08, side: 0.08, tilt: 0.14,
+    hands: [{ touch: [0.015, -0.045] }, { knee: 1 }],
     scan: [0.85, 2.2, -0.2], sway: 1,
   },
   // looser and more upright, both wrists hanging off his knees over nothing
   miles: {
-    feet: [[0.1, 0.01, 0.4], [0.11, -0.05, 0.5]], heel: [0.7, 0.6], toes: 0.8, open: 0.8,
-    hips: [0, 0.69, -0.1], pelvis: 0.15, lean: 0.95, twist: 0.06, tilt: 0.13,
+    feet: [[0.1, 0.01, 0.4], [0.11, -0.05, 0.5]], heel: [0.32, 0.24], solePad: 0.013, open: 0.8,
+    hips: [0, 0.61, -0.1], pelvis: 0.15, lean: 0.95, twist: 0.06, tilt: 0.13,
     hands: [{ knee: 0 }, { knee: 1 }],
     scan: [0.7, 1.8, -0.2], sway: 1.5,
   },
   // neat and tall on her toes, the other hand down
   gwen: {
-    feet: [[0.07, 0, 0.55], [0.07, 0, 0.55]], heel: [0.85, 0.85], toes: 0.7, open: 0.9,
-    hips: [0, 0.69, -0.08], pelvis: 0.2, lean: 1.0, side: -0.08, twist: 0.1, tilt: 0.08,
-    hands: [{ knee: 0 }, { touch: [0.0, -0.02] }],
-    scan: [0.75, 2.8, -0.2], sway: 0.7,
+    feet: [[0.07, 0, 0.55], [0.07, 0, 0.55]], heel: [0.32, 0.32], solePad: 0.022, open: 0.76, kneeReach: 0.065, elbowDrop: 0.55,
+    hips: [0, 0.712, -0.08], pelvis: 0.16, lean: 1.01, side: -0.09, twist: 0.05, tilt: 0.08,
+    hands: [{ knee: 0 }, { touch: [0.035, -0.035] }],
+    scan: [0.65, 2.8, -0.34], sway: 0.7,
   },
   // heavier and wider, elbows on his knees, hat low
   noir: {
-    feet: [[0.13, 0.01, 0.4], [0.13, -0.03, 0.4]], heel: [0.45, 0.45], toes: 0.75, open: 0.9,
+    feet: [[0.13, 0.01, 0.4], [0.13, -0.03, 0.4]], heel: [0.23, 0.23], solePad: 0.011, open: 0.9,
     hips: [0, 0.68, -0.12], pelvis: 0.18, lean: 1.1, twist: 0.08, tilt: 0,
     hands: [{ knee: 0 }, { knee: 1 }],
     scan: [0.55, 4.5, -0.1], sway: 0.4,
   },
   incendio: {
-    feet: [[0.12, 0, 0.4], [0.12, 0, 0.4]], heel: [0.6, 0.6], toes: 0.8, open: 0.8,
+    feet: [[0.12, 0, 0.4], [0.12, 0, 0.4]], heel: [0.6, 0.6], open: 0.8,
     hips: [0, 0.6, -0.12], pelvis: 0, lean: 0.75, twist: -0.12, tilt: 0.05,
     hands: [{ knee: 0 }, { knee: 1 }],
     scan: [0.7, 2.6, -0.15], sway: 0.8,

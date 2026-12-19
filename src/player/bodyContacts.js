@@ -58,7 +58,7 @@ const _wgIn = new THREE.Vector3(), _wgTan = new THREE.Vector3(), _wgMid = new TH
 /** Two-bone IK in world space. Keeps the current bend plane; `hint` settles it for a straight limb.
  *  Optional `wallGuard = { point, into, outDir, pad, minInto }` keeps the middle joint (knee/elbow)
  *  at least `pad` metres outside the wall plane by rotating the bend pole outward along the IK circle. */
-function solveLimb(limb, target, hint, wallGuard = null) {
+function solveLimb(limb, target, hint, wallGuard = null, poleWeight = 0) {
   const A = pos(limb.upper, _A), B = pos(limb.lower, _B), C = pos(limb.end, _C);
   const la = A.distanceTo(B), lb = B.distanceTo(C);
   _dir.copy(target).sub(A);
@@ -69,6 +69,12 @@ function solveLimb(limb, target, hint, wallGuard = null) {
   _pole.addScaledVector(_old, -_pole.dot(_old)).addScaledVector(hint, la * 0.12);
   _pole.applyQuaternion(_dq.setFromUnitVectors(_old, _dir));
   _pole.addScaledVector(_dir, -_pole.dot(_dir)).normalize();
+  if (poleWeight > 0) {
+    // In deep flexion the ankle can be almost under the hip. Guide the knee
+    // directly in the ledge frame instead of rotating the old bend plane.
+    _nb.copy(hint).addScaledVector(_dir, -hint.dot(_dir)).normalize();
+    _pole.lerp(_nb, poleWeight).normalize();
+  }
   const x = (la * la - lb * lb + d * d) / (2 * d);
   const y = Math.sqrt(Math.max(0, la * la - x * x));
   if (wallGuard && y > 1e-4) {
@@ -101,7 +107,7 @@ function solveLimb(limb, target, hint, wallGuard = null) {
  * `volumes`: [{ bone, to, below, match(bone) }] parts of the trunk the hands must stay out of,
  * from `below` metres under `bone` up to `to`.
  */
-export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hipRoot }) {
+export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, chest, hipBone, volumes, hipRoot }) {
   const g = rig.group;
   const v = new THREE.Vector3(), t = new THREE.Vector3();
 
@@ -189,6 +195,14 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     arm.len = reach + arm.upper.getWorldPosition(new THREE.Vector3()).distanceTo(arm.lower.getWorldPosition(t));
     arm.palmLen = reach * 0.32; // wrist to the middle of the palm
     arm.tipLen = reach * 0.62;
+    // Capture the padded fingertip in its own bone's frame. Different gloves
+    // have substantially different reach even for the same forearm length.
+    const tips = samples.filter(s => under(s.bone, arm.end));
+    const tip = tips.length && tips.reduce((a, b) =>
+      a.p.distanceToSquared(v) > b.p.distanceToSquared(v) ? a : b);
+    arm.tipBone = tip ? tip.bone : arm.end;
+    arm.tip = tip ? tip.bone.worldToLocal(tip.p.clone())
+      : hand.along.clone().multiplyScalar(arm.tipLen / arm.end.getWorldScale(_A).y);
     const knuckle = hand.joints.find((j) => j.finger >= 1 && j.i === 0) ?? hand.joints.find((j) => j.finger === 0);
     arm.knuckle = knuckle ? knuckle.bone.getWorldPosition(t).distanceTo(v) : reach * 0.4; // v: the wrist
     arm.probes = hand.joints.map((j) => j.bone);
@@ -265,7 +279,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     const homeYaw = (perch ? Math.atan2(lipDir.x, lipDir.z) : Math.atan2(fwd.x, fwd.z)) + side * (perch ? perch[2] : i === 0 ? toeR : toeL);
     if (perch) {
       // the ball of the foot goes on the lip; the ankle stands behind it, by less the higher the heel
-      onLip(side * (perch[0] + 0.04) * S, (perch[1] - 0.045) * S, 0, leg.home);
+      onLip(side * (perch[0] + 0.095) * S, (perch[1] - 0.075) * S, 0, leg.home);
       const back = ballAhead(leg, c.perch.heel[i]) * S;
       leg.home.x -= Math.sin(homeYaw) * back; leg.home.z -= Math.cos(homeYaw) * back;
     }
@@ -313,16 +327,6 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
   }
 
-  // On a ledge the toes have no ground under them: they close down over the lip.
-  function hookToes(leg, slope, dt) {
-    if (!leg.toeBone) return;
-    _dir.copy(leg.tip).applyMatrix4(leg.toeBone.matrixWorld).sub(pos(leg.toeBone, _A)).normalize();
-    const pitch = Math.asin(clamp(-_dir.y, -1, 1));
-    leg.bend = (leg.bend ?? 0) + (clamp(pitch - slope, -0.8, 0.8) - (leg.bend ?? 0)) * (1 - Math.exp(-dt * 10));
-    _pole.set(-_dir.z, 0, _dir.x).normalize();
-    rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
-  }
-
   function feetOnGround(c, dt, S) {
     const floor = rootPos.y;
     let need = 0;
@@ -364,7 +368,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
           const slip = (ballAhead(leg, c.perch.heel[i]) - ballAhead(leg, leg.heel)) * S * c.stand;
           target.x += Math.sin(leg.yaw) * slip; target.z += Math.cos(leg.yaw) * slip;
         }
-        target.y += lift;
+        target.y += lift + (c.perch?.solePad ?? 0) * S;
       } else hold(leg, target, w > 0.05, w, 0.3 * S, up);
       leg.w = w;
       if (w > 0.3) {
@@ -388,10 +392,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     for (const leg of legs) {
       // knees over the toes, opening wide in a deep crouch
       hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + (c.perch ? 14 : 6) * c.crouch));
-      solveLimb(leg, leg.target, hint);
+      if (c.perch) hint.copy(lipDir).addScaledVector(up, 1.5)
+        .addScaledVector(lipRight, (leg === legs[0] ? -1 : 1) * c.perch.open * 1.1);
+      solveLimb(leg, leg.target, hint, null, c.perch ? c.stand : 0);
       setWorldQuat(leg.end, leg.q);
-      if (c.perch && leg.step < 0) hookToes(leg, c.perch.toes, dt);
-      else bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
+      bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
     }
   }
 
@@ -462,7 +467,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       setWorldQuat(leg.end, keep.slerp(q, w));
       const target = leg.target ??= new THREE.Vector3();
       v.copy(leg.roll ? leg.roll[1] : leg.toe).applyMatrix4(leg.end.matrixWorld);
-      onWall(v, limb, (0.015 + 0.10 * lift) * S, limbInto);
+      onWall(v, limb, (0.036 + 0.10 * lift) * S, limbInto);
       target.copy(_C).addScaledVector(t, w);
       // Sleek prowling knee clearance: anatomically forward, angled cleanly outward beside the ribs
       // so knees glide along the facade without clipping into the glass when the chest hugs close.
@@ -675,7 +680,10 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     palmToSurface(arm.hand, into, v, q);
     keep.slerp(q, h.w);
     const wrist = arm.target ??= new THREE.Vector3();
-    onLip(out * h.at[0] * S, h.at[1] * S, 0.01 * S, t).addScaledVector(v, -arm.tipLen * 0.95 * S);
+    // Rotate the curled fingertip into the intended wrist orientation.
+    _dir.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(pos(arm.end, _C))
+      .applyQuaternion(quat(arm.end, _dq).invert()).applyQuaternion(keep);
+    onLip(out * h.at[0] * S, h.at[1] * S, 0.004 * S, t).sub(_dir);
     wrist.lerpVectors(pos(arm.end, _C), t, h.w);
     hint.copy(lipDir).multiplyScalar(-0.5).addScaledVector(lipRight, out * 0.7);
     solveLimb(arm, wrist, hint);
@@ -690,11 +698,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     palmToSurface(arm.hand, into, v, q);
     keep.slerp(q, h.w);
     const wrist = arm.target ??= new THREE.Vector3();
-    v.copy(pos(legs[h.at].lower, _A)).addScaledVector(up, 0.085 * S).addScaledVector(fwd, 0.035 * S)
+    v.copy(pos(legs[h.at].lower, _A)).addScaledVector(up, 0.085 * S).addScaledVector(fwd, (rig.contact.perch.kneeReach ?? 0.035) * S)
       .addScaledVector(right, (i === 0 ? 1 : -1) * 0.05 * S);
     wrist.lerpVectors(pos(arm.end, _C), v, h.w);
-    hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 0.8);
-    solveLimb(arm, wrist, hint);
+    const drop = rig.contact.perch.elbowDrop ?? 0;
+    hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 0.8).addScaledVector(up, -drop);
+    solveLimb(arm, wrist, hint, null, h.w * drop);
     setWorldQuat(arm.end, keep);
   }
 
@@ -823,7 +832,69 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
     setWorldQuat(arm.end, keep);
   }
 
+  // The collision capsule stays upright through flips. Check the animated
+  // upper body against nearby facade planes before solving the grips.
+  const headBox = new THREE.Box3();
+  for (const sample of samples) if (under(sample.bone, headBone)) headBox.expandByPoint(sample.p);
+  const headCenter = headBox.isEmpty() ? new THREE.Vector3() : headBone.worldToLocal(headBox.getCenter(new THREE.Vector3()));
+  // Include broad headwear when looking sideways during a wall idle.
+  const size = headBox.getSize(new THREE.Vector3());
+  const guards = [
+    { bone: headBone, offset: headCenter, radius: Math.max(0.16, 0.52 * Math.max(size.x, size.z)) },
+    { bone: chest, radius: 0.2 }, { bone: hipBone, radius: 0.16 },
+    ...arms.map(arm => ({ bone: arm.upper, radius: 0.12 })),
+  ];
+  const nearby = [], bounds = new THREE.Box3(), correction = new THREE.Vector3();
+  function clearFacade(c, dt, S) {
+    if (!c.grid?.queryAABB || c.perch) { correction.set(0, 0, 0); return; }
+    bounds.min.copy(rootPos).addScalar(-1.4 * S);
+    bounds.max.copy(rootPos).addScalar(1.4 * S);
+    bounds.max.y += S;
+    c.grid.queryAABB(bounds, nearby);
+    correction.multiplyScalar(Math.exp(-dt * 16));
+    for (const { min, max } of nearby) {
+      if (max.y <= rootPos.y + 0.05 * S) continue;
+      // Pick the face nearest the player, even if a head has passed through it.
+      const dx = rootPos.x - clamp(rootPos.x, min.x, max.x);
+      const dz = rootPos.z - clamp(rootPos.z, min.z, max.z);
+      const distance = Math.hypot(dx, dz);
+      if (distance < 1e-5 || distance > 1.4 * S) continue;
+      _dir.set(dx / distance, 0, dz / distance);
+      for (const { bone, offset, radius } of guards) {
+        if (offset) v.copy(offset).applyMatrix4(bone.matrixWorld);
+        else pos(bone, v);
+        if (v.y > max.y + radius * S || v.y < min.y - radius * S) continue;
+        const depth = radius * S - distance - v.add(correction).sub(rootPos).dot(_dir);
+        if (depth > 0) correction.addScaledVector(_dir, depth);
+      }
+    }
+    correction.clampLength(0, 0.85 * S);
+    if (correction.lengthSq() > 1e-8) hipRoot.shift(correction.x / S, 0, correction.z / S);
+  }
+
+  // A relaxed hand on a one-handed wall perch still has to clear the glass.
+  function clearHand(arm, limb, S) {
+    setLimbWallBasis(limb);
+    let depth = pos(arm.end, v).sub(limb.point).dot(limbInto) + 0.035 * S;
+    for (const b of arm.probes) depth = Math.max(depth, pos(b, v).sub(limb.point).dot(limbInto) + 0.018 * S);
+    depth = Math.max(depth, v.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(limb.point).dot(limbInto) + 0.005 * S);
+    if (depth <= 0) return;
+    quat(arm.end, keep);
+    const wrist = pos(arm.end, t).addScaledVector(limbInto, -depth);
+    hint.copy(limbInto).negate().addScaledVector(limbUpR, -0.5);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
   return {
+    // The displayed legs can trail the IK solution during a rapid transition.
+    // Lift the skeleton only by the remaining sole penetration, without moving
+    // the physical player or feeding the correction into the next solve.
+    clearFloor() {
+      if (rig.contact.mode !== 'ground' || Math.cos(g.rotation.x) * Math.cos(g.rotation.z) <= 0.75) return;
+      const depth = (this.floor - Math.min(soleLow(legs[0]), soleLow(legs[1]))) / this.scale;
+      if (depth > 1e-4) hipRoot.lower(-Math.min(depth, 0.08));
+    },
     floor: 0, // world height under the feet
     scale: 1, // world scale of the rig
     ledge: null, // the ledge being perched on (ledge.js), so cloth hangs over its edges
@@ -858,6 +929,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
       lip = this.ledge = c.lip;
       if (lip) { lipDir.copy(lip.dir); lipRight.set(lipDir.z, 0, -lipDir.x); }
 
+      clearFacade(c, dt, S);
       const upright = Math.cos(g.rotation.x) * Math.cos(g.rotation.z) > 0.75;
       this.wall = null;
       if (c.mode === 'ground' && upright) feetOnGround(c, dt, S);
@@ -895,6 +967,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, volumes, hi
           arms[i].planted = false;
           if (!h.aim) handOffBody(arms[i], S);
         }
+        if (h.kind === 'wall') clearHand(arms[i], rig.gait.limbs[i], S);
       }
     },
   };

@@ -1,3 +1,4 @@
+import { createPoseClock } from '../src/net/poseClock.js';
 import assert from 'node:assert/strict';
 import { Group, Vector3 } from 'three';
 import { animate, buildHero } from '../src/player/hero.js';
@@ -68,4 +69,34 @@ for (const fps of [30, 60, 144]) {
   frame({ grounded: true });
   assert.equal(steps.length, 7, 'extra footstep on landing');
   console.log('ok  run → backflip → swing → zip → land at', fps, 'fps');
+}
+
+for (const fps of [30, 60, 144]) {
+  const dt = 1 / fps, rig = buildHero();
+  new Group().add(rig.group);
+  const pose = { hSpeed: 0, tilt: 0, grounded: false };
+  animate(rig, dt, { ...pose, time: 0 });
+  for (let i = 0; i <= Math.floor(mid * backflip.duration * fps); i++) {
+    animate(rig, dt, { ...pose, time: i * dt, jump: { id: backflip.id, u: i * dt / backflip.duration } });
+  }
+  const before = rig.group.quaternion.clone();
+  for (let i = 0; i < fps; i++) {
+    animate(rig, dt, { ...pose, time: mid * backflip.duration + i * dt, grounded: true });
+    assert(before.angleTo(rig.group.quaternion) <= 19 * dt, 'interrupted flip snapped on landing');
+    before.copy(rig.group.quaternion);
+  }
+  assert(Math.abs(rig.group.rotation.x) < 0.01);
+
+  const clock = createPoseClock();
+  clock.sync(0, true);
+  let last = 0;
+  for (let i = 0; i < fps; i++) {
+    if (i % 3 === 0) clock.sync(Math.max(0, i * dt + (i % 2 ? -0.07 : 0.04)), false);
+    const u = clock.advance(dt, 1);
+    assert(u >= last && u - last <= 2 * dt + 1e-8, 'remote animation jumped between packets');
+    last = u;
+  }
+  assert(last > 0.9);
+  clock.sync(0, true);
+  assert.equal(clock.advance(dt, 1), dt);
 }

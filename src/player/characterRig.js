@@ -613,16 +613,17 @@ function attach(rig, model, cfg) {
     arm.endPainted = (paintedPose(arm.end, skinnedMeshes) ?? arm.end.quaternion.clone()).invert();
   }
   const contacts = createBodyContacts({
-    rig, meshes: skinnedMeshes, legs, arms, hands,
+    rig, meshes: skinnedMeshes, legs, arms, hands, headBone, chest, hipBone,
     volumes: [
       ...legs.map((l) => ({ bone: l.upper, to: l.lower, match: thighOf(l) })),
       { bone: hipBone, to: chest, below: cfg.skirt ?? 0.16, match: (b) => trunk(b) && !lead.has(b) },
       { bone: chest, to: headBone, match: trunk },
     ],
     hipRoot: {
-      // lower the whole skeleton by d metres, straight down in the world
-      lower(d) {
-        lowered.set(0, -d, 0).applyQuaternion(_q.copy(g.quaternion).invert())
+      // Offsets in player metres, independent of the current flip and bank.
+      lower(d) { this.shift(0, -d, 0); },
+      shift(x, y, z) {
+        lowered.set(x, y, z).applyQuaternion(_q.copy(g.quaternion).invert())
           .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
         bobRoot.bone.position.add(lowered);
         bobRoot.bone.updateMatrixWorld(true);
@@ -695,19 +696,30 @@ function attach(rig, model, cfg) {
   let poolI = 0;
   // IK owns the final perch angles. Carry them through the first frames of
   // standing or launching so releasing the contacts cannot pop the limbs.
-  const release = [...arms, ...legs].flatMap(({ upper, lower, end }) =>
-    [upper, lower, end].map(bone => ({ bone, from: new THREE.Quaternion() })));
-  let releaseTime = 0;
-  function releaseContacts(dt) {
-    if (rig.contact.perch) {
-      for (const { bone, from } of release) from.copy(bone.quaternion);
-      releaseTime = 0.18;
-    } else if (releaseTime > 0) {
-      releaseTime = Math.max(0, releaseTime - dt);
-      const weight = THREE.MathUtils.smoothstep(releaseTime, 0, 0.18);
-      for (const { bone, from } of release) bone.quaternion.slerp(from, weight);
-      g.updateMatrixWorld(true);
+  const joints = [...arms, ...legs].flatMap(({ upper, lower, end }) =>
+    [upper, lower, end].map(bone => ({ bone, from: new THREE.Quaternion(), previous: new THREE.Quaternion() })));
+  let releaseTime = 0, havePose = false;
+  // A contact can change the IK bend plane in one frame. Bound only the
+  // excess local rotation, leaving ordinary motion and settled holds exact.
+  // Track the displayed pose, including any perch release, before cloth and
+  // twist helpers read the skeleton.
+  function blendContacts(dt) {
+    const perched = rig.contact.perch;
+    releaseTime = perched ? 0.18 : Math.max(0, releaseTime - dt);
+    const weight = perched ? 0 : THREE.MathUtils.smoothstep(releaseTime, 0, 0.18);
+    const step = 24 * dt; // radians, a half turn in ~130 ms
+    let changed = weight > 0;
+    for (const { bone, previous, from } of joints) {
+      const q = bone.quaternion;
+      if (weight > 0) q.slerp(from, weight);
+      if (havePose && previous.angleTo(q) > step) {
+        q.copy(previous.rotateTowards(q, step));
+        changed = true;
+      } else previous.copy(q);
+      if (perched) from.copy(q);
     }
+    havePose = true;
+    if (changed) g.updateMatrixWorld(true);
   }
 
   function apply(bone, parentQ) {
@@ -741,7 +753,8 @@ function attach(rig, model, cfg) {
         .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
       bobRoot.bone.position.copy(hipRest).add(hipOffset);
       contacts.update(dt);
-      releaseContacts(dt);
+      blendContacts(dt);
+      contacts.clearFloor();
       for (const { bone, leader, offset } of loose) {
         leader.getWorldQuaternion(_q).multiply(offset);
         bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);

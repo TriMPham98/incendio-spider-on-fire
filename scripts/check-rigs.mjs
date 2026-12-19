@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 import { animate, buildHero, MOVE } from '../src/player/hero.js';
+import { getAttack } from '../src/player/attackData.js';
 import { createCharacterSkin } from '../src/player/characterRig.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
 
@@ -72,6 +73,7 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
       assert.ok(knee.distanceTo(knees[j]) < 0.06, charId + ' knee moved at ' + time);
     });
   }
+  checkPerchMesh(charId, rig, meshes, feet);
   for (let i = 0; i < 120; i++) {
     const t = i / 60;
     animate(rig, 1 / 60, {
@@ -129,6 +131,8 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
     });
   }
   if (charId === 'noir') coatOnParapets(rig, root, skin, meshes);
+  for (const rate of [30, 60, 144]) checkTransitions(rig, root, skin, feet, charId, rate);
+  checkWallMesh(charId, rig, root, skin, meshes);
   skin.dispose();
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
 }
@@ -171,6 +175,99 @@ function coatOnParapets(rig, root, skin, meshes) {
     }
     assert.equal(rig.contact.lip.corner, x !== 0);
     console.log(`    coat in the parapet toward ${x},${z}: ${(worst * 100).toFixed(1)} cm`);
-    assert.ok(worst < (x ? 0.03 : 0.08), `noir's coat is ${(worst * 100).toFixed(1)} cm into the parapet toward ${x},${z}`);
+    assert.ok(worst < 0.03, `noir's coat is ${(worst * 100).toFixed(1)} cm into the parapet toward ${x},${z}`);
+  }
+}
+
+// Check the actual skin after contact solving, including the frames before a
+// grip settles. The procedural pose alone cannot detect a flipped IK elbow.
+function checkTransitions(rig, root, skin, feet, charId, fps) {
+  const joints = [...feet, ...rig.gauntlets.map(g => g.parent)]
+    .flatMap(end => [end, end.parent, end.parent.parent]);
+  const previous = joints.map(bone => bone.quaternion.clone());
+  const dt = 1 / fps;
+  let time = 0;
+  function play(name, seconds, state) {
+    for (let i = 0; i < Math.ceil(seconds * fps); i++) {
+      time += dt;
+      const frame = state(i * dt);
+      if (name === 'run') root.position.z += 12 * dt;
+      animate(rig, dt, { charId, time, tilt: 0, hSpeed: 12, vz: 12, vy: 0,
+        sprint: true, grounded: false, ...frame });
+      skin.update(dt);
+      root.updateMatrixWorld(true);
+      joints.forEach((bone, j) => {
+        const turn = previous[j].angleTo(bone.quaternion);
+        assert.ok(turn <= 25 * dt, `${charId} ${name} at ${fps} fps frame ${i}: ${bone.name} turned ${turn} rad`);
+        previous[j].copy(bone.quaternion);
+      });
+    }
+  }
+  play('run', 1.3, () => ({ grounded: true }));
+  play('takeoff', 0.4, () => ({ vy: 8 }));
+  for (const swingHand of [0, 1]) {
+    const anchor = new THREE.Vector3(swingHand ? 5 : -5, 14, root.position.z + 12);
+    play('catch', 1, t => {
+      root.position.z += 24 * dt;
+      return { swinging: true, swingHand, anchor, swingAge: t, swingLatchAge: t - 0.12,
+        swingLatched: t >= 0.12, tension: t >= 0.12 ? 1 : 0, hSpeed: 24, vz: 24 };
+    });
+  }
+  play('release', 0.5, () => ({ vy: -10 }));
+  play('wall', 0.75, () => ({ climbing: true, climbVel: 4, wallYaw: 0 }));
+  play('land', 0.75, () => ({ grounded: true }));
+  const attack = getAttack(charId + '_m1');
+  play('strike', attack.duration, t => ({ grounded: true, attack: { id: attack.id, u: t / attack.duration } }));
+  play('stop', 0.7, () => ({ grounded: true, hSpeed: 0, vz: 0 }));
+  root.position.set(0, 0, 0);
+}
+
+// Stable ankles can still leave the toes through the parapet. Measure the
+// posed vertices belonging to each boot and the hand touching the stone.
+function checkPerchMesh(id, rig, meshes, feet) {
+  const hands = rig.gauntlets.map(g => g.parent);
+  const ends = [...feet, ...hands], low = ends.map(() => Infinity);
+  const p = new THREE.Vector3();
+  const knee = feet.find(b => b.getWorldPosition(p).x > 0).parent.getWorldPosition(p.clone());
+  let gloveGap = Infinity;
+  for (const mesh of meshes) {
+    const { skinIndex } = mesh.geometry.attributes;
+    const part = mesh.skeleton.bones.map(b => {
+      while (b && !ends.includes(b)) b = b.parent;
+      return ends.indexOf(b);
+    });
+    for (let i = 0; i < skinIndex.count; i++) {
+      const j = part[skinIndex.getX(i)];
+      if (j < 0) continue;
+      mesh.localToWorld(mesh.getVertexPosition(i, p));
+      if (p.z <= rig.contact.lip.front) low[j] = Math.min(low[j], p.y);
+      if (j === 3) gloveGap = Math.min(gloveGap, knee.distanceTo(p));
+    }
+  }
+  for (const y of low.slice(0, 2)) assert(Math.abs(y) < 0.012, id + ' boot clearance ' + y);
+  for (const [i, h] of rig.contact.hands.entries()) {
+    if (h.kind === 'touch') assert(Math.abs(low[i + 2]) < 0.018, id + ' fingertip clearance ' + low[i + 2]);
+  }
+  if (id === 'peter') assert(gloveGap > 0.075, 'glove inside knee');
+}
+
+function checkWallMesh(id, rig, root, skin, meshes) {
+  const wall = new THREE.Box3(new THREE.Vector3(-10, -10, 0.4), new THREE.Vector3(10, 10, 10));
+  const grid = createColliderGrid([wall]), p = new THREE.Vector3();
+  rig.group.rotation.y = 0;
+  // Hold the two extreme glances instead of drawing a random idle on the wall.
+  for (const pose of [...[-0.75, 0, 0.75].map(glance => ({ climbing: true, wallYaw: 0, glance })), { flip: 1.5 }, { diving: true, tilt: 1.9, vy: -20 }]) {
+    if (pose.climbing) rig._climbIdle = { side: 1, shift: 0, hold: 5, look: 5, yaw: pose.glance, pitch: 0.22 };
+    for (let i = 0; i < 160; i++) {
+      animate(rig, 1 / 60, { charId: id, grid, time: i / 60, hSpeed: 0, tilt: 0, grounded: false, ...pose });
+      skin.update(1 / 60);
+      root.updateMatrixWorld(true);
+    }
+    let deepest = -Infinity, bone;
+    for (const m of meshes) for (let i = 0; i < m.geometry.attributes.position.count; i++) {
+      m.localToWorld(m.getVertexPosition(i, p));
+      if (p.z - wall.min.z > deepest) { deepest = p.z - wall.min.z; bone = m.skeleton.bones[m.geometry.attributes.skinIndex.getX(i)].name; }
+    }
+    assert(deepest < 0.012, id + " " + bone + " through wall by " + deepest + ' in ' + JSON.stringify(pose));
   }
 }
