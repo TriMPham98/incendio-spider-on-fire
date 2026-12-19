@@ -3,7 +3,7 @@
 globalThis.window = { addEventListener() {} };
 globalThis.document = { addEventListener() {}, pointerLockElement: null };
 const THREE = await import('three');
-const { createResources, SWING_REFIRE_CD, FOCUS_START, FOCUS_HEAVY_COST, FOCUS_SPECIAL_COST } = await import('../src/player/resources.js');
+const { createResources, SWING_REFIRE_CD, SWING_COMMIT, FOCUS_START, FOCUS_HEAVY_COST, FOCUS_SPECIAL_COST } = await import('../src/player/resources.js');
 const { createSwing } = await import('../src/player/swing.js');
 const { createCombat } = await import('../src/player/combat.js');
 const { createColliderGrid } = await import('../src/world/colliderGrid.js');
@@ -28,7 +28,7 @@ const bool = (b) => (b ? 1 : 0);
   check('noir has tighter 92 web tank', res.webMax, 92, 92);
 }
 
-// 2. LMB swing cost, 0.35s anti-spam re-fire beat, rapid re-latch escalating surcharge, and reload lockout
+// 2. LMB swing cost, anti-spam re-fire beat, rapid re-latch escalating surcharge, and reload lockout
 {
   let dryHits = 0, reloadStarts = 0, reloadDones = 0;
   const audio = {
@@ -60,16 +60,16 @@ const bool = (b) => (b ? 1 : 0);
   }
   ctx.keys.KeyE = false;
   swing.update(ctx, 1 / 60);
-  check('released swing starts 0.35s re-fire beat', res.swingRefireCd, SWING_REFIRE_CD - 0.01, SWING_REFIRE_CD + 0.01);
+  check('letting go early still waits out the commit time (s)', res.swingRefireCd, SWING_COMMIT - 0.21, SWING_COMMIT - 0.19);
 
   // Immediately try to re-fire LMB -> must be blocked during re-fire beat!
   ctx.keys.KeyE = true;
   swing.update(ctx, 1 / 60);
   check('immediate LMB spam is blocked during re-fire beat', bool(swing.active), 0, 0);
 
-  // Wait past re-fire beat (0.4s) but within 1.2s rapid window -> attaches with surcharge!
+  // Wait past the commit time but within 1.2s rapid window -> attaches with surcharge!
   ctx.keys.KeyE = false;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 50; i++) {
     swing.update(ctx, 1 / 60);
     res.update(1 / 60, { grounded: false, swinging: false });
   }
@@ -78,9 +78,20 @@ const bool = (b) => (b ? 1 : 0);
   ctx.keys.KeyE = true;
   swing.update(ctx, 1 / 60);
   const rapidCost = webBeforeRapid - res.web;
-  check('rapid re-latch attaches after 0.35s beat', bool(swing.active), 1, 1);
+  check('rapid re-latch attaches after the commit time', bool(swing.active), 1, 1);
   check('rapid re-latch incurs escalating fluid surcharge (>14)', rapidCost, 19, 25);
   check('spamStack incremented', res.spamStack, 1, 1);
+
+  // A swing held past the commit time still leaves a beat before the next shot
+  {
+    const late = createResources({ getCharacter: () => 'miles' });
+    late.trySpendSwing();
+    for (let i = 0; i < 120; i++) late.update(1 / 60, { swinging: true });
+    late.onSwingRelease({ wasLatched: true });
+    check('full swing leaves the re-fire beat (s)', late.swingRefireCd, SWING_REFIRE_CD - 0.01, SWING_REFIRE_CD + 0.01);
+    late.update(1 / 60, { grounded: true });
+    check('landing clears the beat', late.swingRefireCd, 0, 0);
+  }
 
   // Mid-swing LMB -> RMB zip conversion costs Zip fluid instead of being free
   const webBeforeMidZip = res.web;
@@ -92,7 +103,7 @@ const bool = (b) => (b ? 1 : 0);
   ctx.keys.KeyE = false; ctx.keys.KeyQ = false;
   swing.update(ctx, 1 / 60);
   res.trySpendZip(); // spend remaining or fail
-  while (!res.reloading) res.trySpendSwing();
+  while (!res.reloading) { res.update(1, { swinging: true }); res.trySpendSwing(); } // a shot per commit time
   check('depleting web triggers reload lockout', bool(res.reloading && reloadStarts >= 1), 1, 1);
   check('cannot zip while reloading', bool(res.trySpendZip()), 0, 0);
   check('dry audio cue fired when blocked', dryHits, 1, 10);

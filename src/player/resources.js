@@ -17,7 +17,8 @@ export const FOCUS_START = 35;
 export const FOCUS_HEAVY_COST = 30;
 export const FOCUS_SPECIAL_COST = 100;
 
-export const SWING_REFIRE_CD = 0.35;      // s minimum beat after releasing a swing before LMB can fire again
+export const SWING_REFIRE_CD = 0.5;       // s minimum beat after releasing a swing before LMB can fire again
+export const SWING_COMMIT = 1.0;          // s minimum between two swing shots, however early the first is let go
 export const SWING_SPAM_WINDOW = 1.20;    // s window where immediate re-latches incur escalating fluid surcharge
 export const SWING_SPAM_STEP = 0.55;      // +55% fluid cost per rapid re-latch stack (up to 3 stacks)
 export const SWING_SPAM_MAX = 3;
@@ -274,6 +275,7 @@ export function createResources({ getCharacter, audio = null } = {}) {
       spamStack = 0;
     }
     const cost = profile.swingCost * (1 + SWING_SPAM_STEP * spamStack);
+    swingRefireCd = SWING_COMMIT;
     rapidWindow = SWING_SPAM_WINDOW;
     regenDelay = WEB_REGEN_DELAY;
     web = Math.max(0, web - cost);
@@ -322,11 +324,9 @@ export function createResources({ getCharacter, audio = null } = {}) {
   }
 
   /** Called when an LMB swing ends so the crisp anti-spam re-fire beat kicks in. */
-  function onSwingRelease({ wasZip = false, wasLatched = false, isPerfect = false } = {}) {
+  function onSwingRelease({ wasZip = false, isPerfect = false } = {}) {
     syncProfile();
-    if (!wasZip && wasLatched) {
-      swingRefireCd = SWING_REFIRE_CD;
-    }
+    if (!wasZip) swingRefireCd = Math.max(swingRefireCd, SWING_REFIRE_CD);
     if (isPerfect) {
       spamStack = 0;
       rapidWindow = 0;
@@ -425,6 +425,7 @@ export function createResources({ getCharacter, audio = null } = {}) {
       spamStack = 0;
       rapidWindow = 0;
     }
+    if (state.grounded && !state.swinging) swingRefireCd = 0; // a hop off the ground is always a fresh start
 
     if (reloading) {
       const rate = parkour ? 1.25 : 1.0;
@@ -471,7 +472,7 @@ export function createResources({ getCharacter, audio = null } = {}) {
     _hud.reloading = reloading;
     _hud.reloadFrac = reloading && reloadDuration > 0 ? Math.max(0, Math.min(1, 1 - reloadTimer / reloadDuration)) : 0;
     _hud.webLow = !reloading && webFrac <= WEB_LOW_FRAC;
-    _hud.swingCdFrac = swingRefireCd > 0 ? Math.min(1, swingRefireCd / SWING_REFIRE_CD) : 0;
+    _hud.swingCdFrac = swingRefireCd > 0 ? Math.min(1, swingRefireCd / SWING_COMMIT) : 0;
     _hud.spamStack = spamStack;
     _hud.canPull = !reloading && web >= profile.pullCost;
     _hud.canZip = !reloading && web >= profile.zipCost;

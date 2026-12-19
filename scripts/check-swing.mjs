@@ -48,6 +48,7 @@ function run({ fps = 60, v = [0, 0, -20], y = 40, top = 70, time = 2, keys = {},
   return out;
 }
 
+const bool = (b) => (b ? 1 : 0);
 let failed = 0;
 function check(name, value, min, max) {
   const ok = value >= min && value <= max;
@@ -70,6 +71,43 @@ const a = run({ fps: 30 }), b = run({ fps: 144 });
 check('30 vs 144 fps drift (m)', Math.hypot(a.y - b.y, a.z - b.z), 0, 0.6);
 const w = run({ keys: { KeyW: true } });
 check('W pump adds speed, under the cap', w.maxSpeed, free.maxSpeed + 5, SWING.SPEED_CAP);
+
+// One press is one swing: a line that ends by itself must not fire the next while the button is held.
+for (const end of ['top-out', 'snag', 'landing']) {
+  const tower = new THREE.Box3(new THREE.Vector3(-1, 69, -31), new THREE.Vector3(1, 70, -29));
+  const grid = createColliderGrid([tower]);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, -500, 0);
+  const pos = new THREE.Vector3(0, 40, 0), vel = new THREE.Vector3(0, 0, -20);
+  const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'miles');
+  const ctx = {
+    pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+    moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+    meetWall: () => false,
+  };
+  const frames = (n) => { for (let i = 0; i < n; i++) swing.update(ctx, 1 / 60); };
+  swing.update(ctx, 0);
+  frames(30);
+  const { raycast } = grid;
+  if (end === 'top-out') pos.set(0, 72, -20);
+  if (end === 'landing') { ctx.grounded = true; vel.set(0, 0, 0); }
+  if (end === 'snag') { // a wall with no way round it cuts the line
+    const wall = new THREE.Box3(new THREE.Vector3(-900, 0, -20), new THREE.Vector3(900, 900, -19));
+    grid.raycast = (o, d, m) => ({ distance: Math.min(1, m), point: o.clone(), normal: new THREE.Vector3(0, 0, 1), box: wall });
+  }
+  swing.update(ctx, 1 / 60);
+  check(`${end} ends the swing`, bool(swing.active), 0, 0);
+  grid.raycast = raycast;
+  ctx.grounded = false;
+  const reset = () => { pos.set(0, 40, 0); vel.set(0, 0, -20); };
+  reset();
+  frames(30);
+  check('  holding on does not fire again', swing.attachCount, 1, 1);
+  reset();
+  ctx.keys.KeyE = false; frames(1);
+  ctx.keys.KeyE = true; frames(1);
+  check('  a new press does', swing.attachCount, 2, 2);
+}
 
 // Zip with the camera looking `pitch` down from `y`, over the street or a 10 m high roof.
 function zipDown({ y = 40, pitch = 0.8, roof = false, fps = 60, v = [0, 0, 0] }) {
@@ -100,7 +138,6 @@ function zipDown({ y = 40, pitch = 0.8, roof = false, fps = 60, v = [0, 0, 0] })
   for (let i = 0; i < 10; i++) swing.update(ctx, 1 / fps);
   return { attached: true, t, miss, speed, again: swing.active, y: target.y };
 }
-const bool = (b) => (b ? 1 : 0);
 for (const fps of [30, 60, 144]) {
   const z = zipDown({ fps });
   check(`zip down to the street, ${fps} fps: miss (m)`, z.miss, 0, 2);

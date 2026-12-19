@@ -11,7 +11,8 @@ import {
 
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
-//   LMB / E  : fire tether (hop first on the ground). Hold to swing.
+//   LMB / E  : fire tether (hop first on the ground). Hold to swing. One press is one swing: a line
+//             that snags, tops out or lands is over, and holding on never fires the next one.
 //   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
 //             Look down and it goes to the exact point under the crosshair: roof, street or wall.
@@ -39,15 +40,15 @@ export const SWING = {
   TENSION_FULL: 105,      // m/s^2 of rope pull that reads as full tension (pose, camera, audio)
   MAX_STRETCH: 5,         // m, beyond this the rope is clamped
   REEL: 0,                // m/s passive rest-length shortening
-  REEL_W: 9,              // extra m/s while holding W
+  REEL_W: 8,              // extra m/s while holding W
   PULL: 0,                // m/s^2 passive pull along the rope
-  PULL_W: 14,             // extra m/s^2 while holding W
+  PULL_W: 12,             // extra m/s^2 while holding W
   PULL_FADE_D: 16,        // pull fades out inside this distance to the anchor (m)
-  PUMP: 12,               // m/s^2 nadir/tension-gated forward tangent pump (W)
+  PUMP: 10,               // m/s^2 nadir/tension-gated forward tangent pump (W)
   STEER: 14,              // m/s^2 sideways (A/D), scaled by rope load
   LOOK_STEER: 0.9,        // rad/s the horizontal heading turns toward the camera's look direction
   LOOK_STEER_MAX: 1.9,    // rad: looking further back than this does not steer (no U-turns)
-  SPEED_CAP: 52,          // m/s; a faster dive eases down to this instead of being cut
+  SPEED_CAP: 44,          // m/s; a faster dive eases down to this instead of being cut
   CAP_EASE: 6,            // 1/s
   GROUND_ASSIST: 4,       // m/s^2 subtle cushion right above asphalt (SMART_REEL does the real work)
   GROUND_ASSIST_H: 3.5,
@@ -119,7 +120,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let lastReleaseStyle = 'none';
   let pointLaunchWindow = false;
   let previewOK = false;
-  let needRepress = false, wallT = 0, stuckT = 0;
+  let needRepress = false, fireSpent = false, wallT = 0, stuckT = 0;
   let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
   let swingHand = 1;
   let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
@@ -791,11 +792,13 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Returns true while the tether drives movement.
   function update(ctx, dt) {
     const keys = ctx.keys;
-    const fire = !!(keys.KeyE || mouseL);
+    const fireHeld = !!(keys.KeyE || mouseL);
     const zip = !!(keys.KeyQ || mouseR);
-    const firePressed = fire && !prevFire;
+    const firePressed = fireHeld && !prevFire;
+    if (!fireHeld) fireSpent = false;
+    const fire = fireHeld && !fireSpent; // a press whose swing already ended counts as let go
     const zipPressed = zip && !prevZip;
-    prevFire = fire; prevZip = zip;
+    prevFire = fireHeld; prevZip = zip;
     const spacePressed = !!keys.Space && !prevSpace;
     prevSpace = !!keys.Space;
     time += dt;
@@ -873,7 +876,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     // rope integrity
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
-    if (!checkRope()) { if (zipDown) needRepress = true; release(ctx, true); return false; }
+    if (!checkRope()) { if (zipping) needRepress = true; else fireSpent = true; release(ctx, true); return false; }
 
     const wDown = !!keys.KeyW;
     const lat = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
@@ -965,8 +968,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       && hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST;
 
     // end conditions
-    if (!zipping && age > Math.max(0.25, fireTime + 0.12) && ctx.grounded && ctx.vel.y <= 0.5) { release(ctx, false); return false; }
-    if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { release(ctx, true); return false; }
+    if (!zipping && age > Math.max(0.25, fireTime + 0.12) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
+    if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { fireSpent = true; release(ctx, true); return false; }
     return true;
   }
 
@@ -1023,7 +1026,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       reticle.scale.setScalar(Math.max(0.45, dist * 0.032) * pulse);
       const dry = Boolean(resources?.reloading);
       reticle.material.color.setHex(dry ? 0xff7c66 : 0xeaf2ff);
-      reticle.material.opacity = dry ? 0.28 : 0.52;
+      reticle.material.opacity = dry ? 0.28 : resources?.swingRefireCd > 0 ? 0.2 : 0.52; // dim until the next web is ready
       reticle.lookAt(camera.position);
     } else {
       reticle.visible = false;
@@ -1217,6 +1220,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       prevFire = !!(keys.KeyE || mouseL);
       prevZip = !!(keys.KeyQ || mouseR);
       prevSpace = !!keys.Space;
+      if (!prevFire) fireSpent = false;
       if (!prevFire && !prevZip) needRepress = false;
       previewOK = downOK = false;
       previewTimer = 0;
