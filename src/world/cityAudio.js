@@ -639,7 +639,7 @@ export function createCityAudio({ city } = {}) {
     if (cars && cars.length) {
       for (let i = 0; i < cars.length; i++) {
         const c = cars[i];
-        if (!c.moving) continue;
+        if (!c.moving || c.hidden) continue;
         const cx = c.axis === 'z' ? c.fixed : c.coord;
         const cz = c.axis === 'z' ? c.coord : c.fixed;
         const dx = cx - pos.x;

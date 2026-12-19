@@ -10,7 +10,7 @@ import { airKick } from './physics.js';
 //   - Mid-air Wall-Kick (alleyway bouncing between skyscrapers)
 //   - Character Signature Double-Jump (Miles Venom Leap, Gwen Swan Pirouette,
 //     Noir Shadow Vault, Incendio Solar Boost)
-//   - Character-unique Climb Wall-Leap & Swing-Release Acrobatic
+//   - Character-unique boost straight up a held wall (steer away to kick off it instead) & Swing-Release Acrobatic
 // Zero per-frame allocations on the hot path.
 // ===========================================================================
 
@@ -20,6 +20,7 @@ const CHAIN_WINDOW = 0.44;
 const WALL_KICK_DIST = 1.05; // raycast reach from center (RADIUS 0.4 + 0.65m margin)
 const WALL_KICK_CD = 0.22;
 const MAX_AIR_REDIRECT_CAP = 52;
+const SPRING_OUT = 1.4; // m/s off the wall in a boost, just enough to keep the limbs out of it
 const LEAP_OUT = 8.5, LEAP_UP = 7.5; // m/s off a ledge
 
 const _probeOrigin = new THREE.Vector3();
@@ -336,6 +337,34 @@ export function createJump({
     return true;
   }
 
+  /** Boost straight up from a held wall. `keep`: share of the speed along the wall carried over. */
+  function doWallSpring(pos, vel, wallNormal, moveDir, hasInput, keep = 0.35) {
+    const charId = currentCharId();
+    const profile = getJumpProfile(charId);
+    const vn = vel.x * wallNormal.x + vel.z * wallNormal.z;
+    const mn = hasInput ? moveDir.dot(wallNormal) : 0;
+    const steer = hasInput && keep <= 0.5 ? 4 : 0;
+    vel.x = (vel.x - wallNormal.x * vn) * keep + (moveDir.x - wallNormal.x * mn) * steer + wallNormal.x * SPRING_OUT;
+    vel.z = (vel.z - wallNormal.z * vn) * keep + (moveDir.z - wallNormal.z * mn) * steer + wallNormal.z * SPRING_OUT;
+    vel.y = Math.max(profile.wallSpringVy, Math.min(22, vel.y + 3));
+
+    wallKickCd = WALL_KICK_CD;
+    holdTimer = profile.holdDuration;
+    floatTimer = 0;
+    bufferTimer = 0;
+    coyoteTimer = 0;
+    jumpedThisAir = true;
+    hasLastWall = false;
+    sameWallUsed = false;
+
+    startTrick(profile.springTrick);
+    _burstPos.set(pos.x, pos.y + 0.25, pos.z);
+    vfx.jumpBurst?.(_burstPos, charId, 'boost');
+    audio.jump?.(charId, 'wall');
+    onFovKick?.(profile.fovKickAir);
+    onShake?.(profile.shakeAir);
+  }
+
   function doAirJump(pos, vel, moveDir, hasInput, yaw) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
@@ -532,6 +561,7 @@ export function createJump({
     updateFree,
     tickPassive,
     doWallKick,
+    doWallSpring,
     doLedgeLeap,
     doPointLaunch,
     triggerSwingFlip,

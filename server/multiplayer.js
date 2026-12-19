@@ -1,8 +1,9 @@
+import { blocks, WORLD } from '../src/world/config.js';
 import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 import { createBossAuthority } from '../src/boss/bossLogic.js';
 
-export const DEFAULT_MAX_PLAYERS = 4;
+export const DEFAULT_MAX_PLAYERS = blocks.length;
 const BOSS_TICK_MS = 50;     // 20 Hz simulation
 const BOSS_SEND_EVERY = 2;   // 10 Hz snapshots
 const BOSS_HITS_PER_SEC = 8; // per player, generous for the 0.3 s blast cooldown
@@ -11,13 +12,6 @@ const POINT_AT_RADIUS = 4.5; // m: generous chest radius so moving players still
 const POINT_CHEST = 1.35;    // m above the feet
 const POINT_GRACE_MS = 450;  // ms: tolerate network transit when one player's pose just ended
 const POINT_MEME_LINES = 4;  // matches MEME_LINES.length in src/ui/pointMeme.js
-
-const SPAWN_OFFSETS = [
-  { x: 0, y: 0, z: 0 },
-  { x: -2.6, y: 0, z: 1.8 },
-  { x: 2.6, y: 0, z: 1.8 },
-  { x: 0, y: 0, z: 3.4 },
-];
 
 function sanitizeName(raw, fallback) {
   if (typeof raw !== 'string') return fallback;
@@ -92,10 +86,8 @@ function sanitizeState(raw) {
 }
 
 function getSpawnOffset(slot) {
-  if (slot < SPAWN_OFFSETS.length) return SPAWN_OFFSETS[slot];
-  const ring = Math.ceil((slot - 2) / 2);
-  const sign = slot % 2 === 0 ? 1 : -1;
-  return { x: 0, y: 0, z: sign * (2.8 + ring * 2.5) };
+  const { x, y, z } = blocks[slot % blocks.length].spawn;
+  return { x: x - WORLD.spawn.x, y: y - WORLD.spawn.y, z: z - WORLD.spawn.z };
 }
 
 export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet = false } = {}) {

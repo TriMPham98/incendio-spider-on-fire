@@ -1,0 +1,217 @@
+import * as THREE from 'three';
+import { WORLD } from '../config.js';
+
+// Leaded glass. A radial fan of ruby and sapphire panes, surrounded by gold tracery.
+function roseWindow() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const c = canvas.getContext('2d');
+  c.translate(256, 256);
+  c.fillStyle = '#221c38';
+  c.fillRect(-256, -256, 512, 512);
+  for (const [r, count] of [
+    [210, 24],
+    [133, 12],
+    [55, 8],
+  ]) {
+    for (let i = 0; i < count; i++) {
+      c.rotate((Math.PI * 2) / count);
+      c.beginPath();
+      c.ellipse(r, 0, r === 210 ? 34 : 48, ((r * Math.PI) / count) * 0.83, 0, 0, Math.PI * 2);
+      c.fillStyle = ['#e23051', '#2264df', '#ffa329', '#35baff'][i % 4];
+      c.fill();
+      c.strokeStyle = '#ffcf77';
+      c.lineWidth = 4;
+      c.stroke();
+      c.beginPath();
+      c.arc(r, 0, 9, 0, 2 * Math.PI);
+      c.fillStyle = '#fff3bc';
+      c.fill();
+    }
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(2.6, 2, 1.8) });
+}
+
+export function buildCathedral(scene, { box, solid, geo, beam, collider }) {
+  const ivory = 0xfff0d9,
+    pearl = 0xe0d6c9,
+    trim = 0xafaaa7,
+    slate = 0x354560;
+  const gold = 0xffbc50,
+    wood = 0x743b24;
+  const sides = [-1, 1];
+  WORLD.mapFootprints.push({ x0: -15, x1: 15, z0: -29, z1: 16, h: 64, kind: 'landmark' });
+
+  function pinnacle(x, y, z, radius, h) {
+    geo(new THREE.ConeGeometry(radius, h, 8).translate(x, y + h / 2, z), ivory);
+    geo(new THREE.SphereGeometry(Math.min(0.19, radius * 0.4), 6, 4).translate(x, y + h, z), gold, true);
+  }
+
+  // Orient a lancet along the facade tangent. Layering narrow panes leaves stone mullions.
+  function lancet(x, y, z, w, h, angle, color) {
+    const a = w / 2,
+      t = h - w * 0.8;
+    const s = new THREE.Shape();
+    s.moveTo(-a, 0);
+    s.lineTo(a, 0);
+    s.lineTo(a, t);
+    s.quadraticCurveTo(a, t + w * 0.4, 0, h);
+    s.quadraticCurveTo(-a, t + w * 0.4, -a, t);
+    s.closePath();
+    const pane = new THREE.ShapeGeometry(s, 5).rotateY(angle).translate(x, y, z);
+    geo(pane, color, true);
+    const point = (u, v) => [x + Math.cos(angle) * u, y + v, z - Math.sin(angle) * u];
+    const outline = s.getPoints(5);
+    for (let i = 1; i < outline.length; i++) {
+      const p = outline[i - 1],
+        q = outline[i];
+      beam(point(p.x, p.y), point(q.x, q.y), 0.1, ivory);
+    }
+    for (let i = 1; i < 4; i++) beam(point(-a, (t * i) / 4), point(a, (t * i) / 4), 0.046, slate);
+    for (let i = 0; i < 4; i++) {
+      const mid = (t * (i + 0.5)) / 4;
+      for (const side of sides) {
+        beam(point(0, (t * i) / 4), point(side * a, mid), 0.036, slate);
+        beam(point(0, (t * (i + 1)) / 4), point(side * a, mid), 0.036, slate);
+      }
+    }
+    beam(point(0, 0), point(0, h), 0.055, slate);
+  }
+
+  // Raised marble floor and open south portal. No enclosing collider across the nave.
+  solid(0, 0.18, -7, 30, 1.2, 44, pearl);
+  for (let i = 0; i < 8; i++) solid(0, 0.18, 15.4 + 0.8 * i, 17 + i, (8 - i) * 0.15, 0.8, ivory);
+  solid(0, 1.38, -28.5, 30, 22, 1, pearl);
+  solid(0, 10, 14, 16, 13.4, 1, pearl);
+  for (const s of sides) {
+    solid(s * 5.8, 1.38, 14, 4.4, 8.62, 1, ivory);
+    solid(s * 14.5, 1.38, -7, 1, 22, 42, pearl);
+    // Twin bell towers, openwork crowns and crocketed corner pinnacles.
+    const x = s * 11.6;
+    solid(x, 1.38, 12, 7.6, 36.62, 8, pearl);
+    for (const y of [2, 10, 21, 23, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
+    for (const dx of [-3.5, 3.5])
+      for (const z of [8, 16]) {
+        box(x + dx, 1.38, z, 1, 38, 1, ivory);
+        pinnacle(x + dx, 39, z, 0.84, 5);
+      }
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      for (const offset of [-1.25, 1.25]) {
+        const px = x + Math.sin(a) * 4.06 + Math.cos(a) * offset;
+        const pz = 12 + Math.cos(a) * 4.06 - Math.sin(a) * offset;
+        lancet(px, 24, pz, 1.8, 11, a, gold);
+        lancet(px, 11, pz, 1.8, 9, a, 0x498aed);
+      }
+    }
+    lancet(x, 3, 16.08, 3.8, 6, 0, gold);
+    pinnacle(x, 38, 12, 4.25, 25);
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, trim);
+    }
+    for (let i = 0; i < 5; i++) {
+      const w = 7.5 - i * 1.5;
+      collider(x, 38 + i * 5, 12, w, 5, w);
+    }
+    for (const y of [12, 26, 39, 48]) {
+      const r = y < 38 ? 3.6 : (63 - y) * 0.17;
+      geo(new THREE.CylinderGeometry(r, r + 0.2, 0.32, 8).translate(x, y, 12), ivory);
+    }
+    // Side galleries, flying buttresses and stained glass on both sides of the masonry.
+    for (let i = 0; i < 6; i++) {
+      const z = -25 + 6 * i;
+      for (const face of sides)
+        for (const dz of [-1.32, 0, 1.32]) {
+          lancet(
+            s * (14.5 + face * 0.54),
+            5,
+            z + dz,
+            1.16,
+            13,
+            (s * face * Math.PI) / 2,
+            [0xffb94a, 0x317edf, 0xef425a][(i + Math.sign(dz) + 3) % 3],
+          );
+        }
+      const bz = z - 3;
+      solid(18 * s, 0.18, bz, 1.3, 10, 1.4, pearl);
+      pinnacle(18 * s, 10, bz, 0.96, 4);
+      beam([18 * s, 9, bz], [14.5 * s, 18, bz], 0.54, ivory);
+      box(15 * s, 1.38, bz, 1.1, 23, 1.1, ivory);
+      pinnacle(15 * s, 24, bz, 0.8, 4);
+      solid(9 * s, 1.38, bz, 1, 14, 1, ivory);
+      for (const y of [1.4, 14.5]) box(9 * s, y, bz, 1.5, 0.65, 1.5, trim);
+      const rib = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(9 * s, 15, bz),
+        new THREE.Vector3(9 * s, 21, bz),
+        new THREE.Vector3(0, 22.8, bz),
+      );
+      geo(new THREE.TubeGeometry(rib, 12, 0.29, 6), ivory);
+    }
+    // Solid roof steps under a pitched copper roof.
+    beam([0, 32, -7], [15 * s, 23, -7], 0.55, slate, 44);
+    for (let i = 0; i < 5; i++) collider(s * (1.5 + i * 3), 23.4, -7, 3, 7.7 - i * 1.8, 44);
+    for (const z of [-29.1, 15]) beam([0, 32, z], [15 * s, 23, z], 0.42, ivory);
+    for (let i = 0; i < 7; i++) {
+      const x = (i + 1) * 0.89;
+      box(s * x, 24, 15.02, 0.17, 7.5 - x * 0.6, 0.29, ivory);
+    }
+    for (const dx of [5.6, 7.2]) {
+      box(s * dx, 1.38, 14.93, 0.55, 21.6, 0.92, ivory);
+      pinnacle(s * dx, 23, 14.93, 0.55, 4);
+    }
+    for (let i = 0; i < 4; i++) {
+      box(s * (3.68 + i * 0.34), 1.38, 14.64 + i * 0.1, 0.3, 8.6, 0.38, trim);
+      beam([s * (3.68 + i * 0.34), 10, 14.64 + i * 0.1], [0, 13 + i * 0.28, 14.64 + i * 0.1], 0.17, ivory);
+    }
+    // Pew banks keep a wide central aisle clear.
+    for (let i = 0; i < 10; i++) {
+      const z = 9 - i * 2.9;
+      solid(s * 5, 1.38, z, 5.4, 0.55, 0.75, wood);
+      box(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
+    }
+  }
+  solid(0, 23, -7, 30, 0.4, 44, trim);
+  for (const z of [-29, 14.5]) {
+    const gable = new THREE.Shape();
+    gable.moveTo(-15, 23);
+    gable.lineTo(15, 23);
+    gable.lineTo(0, 32);
+    gable.closePath();
+    geo(new THREE.ExtrudeGeometry(gable, { depth: 0.45, bevelEnabled: false }).translate(0, 0, z), ivory);
+  }
+  const glass = roseWindow();
+  for (const [z, angle] of [
+    [14.65, 0],
+    [13.4, Math.PI],
+    [-29.15, Math.PI],
+    [-27.9, 0],
+  ]) {
+    const mesh = new THREE.Mesh(new THREE.CircleGeometry(4.5, 64), glass);
+    mesh.rotation.y = angle;
+    mesh.position.set(0, 18.6, z);
+    scene.add(mesh);
+    for (const r of [4.54, 4.97]) geo(new THREE.TorusGeometry(r, 0.2, 6, 48).translate(0, 18.6, z), trim);
+  }
+  box(0, 29, 15.1, 0.36, 5, 0.36, ivory);
+  box(0, 32.4, 15.1, 2.5, 0.36, 0.36, ivory);
+  box(0, 1.39, -4, 3.8, 0.02, 36, 0xa41835);
+  solid(0, 1.38, -23, 6, 1.3, 2, ivory);
+  box(0, 3, -27, 0.42, 9, 0.38, gold, true);
+  box(0, 9, -27, 4, 0.48, 0.38, gold, true);
+  for (const x of [-2.6, -2, 2, 2.6]) {
+    box(x, 2.68, -23, 0.14, 0.8, 0.14, ivory);
+    geo(new THREE.SphereGeometry(0.13, 8, 5).scale(1, 2, 1).translate(x, 3.58, -23), gold, true);
+  }
+  for (const [y, z, power] of [
+    [6, -21, 200],
+    [7, 5, 230],
+    [10, 24, 540],
+  ]) {
+    const light = new THREE.PointLight(0xffbc71, power, 36);
+    light.position.set(0, y, z);
+    scene.add(light);
+  }
+}

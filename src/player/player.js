@@ -41,6 +41,9 @@ const INNER_GLIDE = 0.36; // m along the new face out of an inner corner
 
 // contact response: momentum is redirected or scrubbed off, never deleted
 const HARD_HIT = 14; // m/s into a wall that forces a braced cling
+const SPRING_TIME = 0.6; // s into a wall boost before the hero can grab on again
+const SPRING_RETURN = 0.18; // s before the end of that from which steering back in works
+const SPRING_HEADROOM = 2.5; // m of open air above the head it needs
 const LIP = 1; // m below a roof edge from which the hero mantles instead of climbing
 const RUN_MIN = 8.5; // m/s along/into the wall needed to start a wall-run
 const RUN_END = 4.5; // m/s below which it ends
@@ -129,6 +132,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const wrapPivot = new THREE.Vector3();
   const _wrapFace = new THREE.Vector3(), _wrapT = new THREE.Vector3();
   let noClimbTimer = 0;
+  let springT = 0; // s left of a wall boost, held clear of the wall it left (springN)
+  const springN = new THREE.Vector3();
   let noWallRunTimer = 0; // anti-bounce cooldown after a wall-run hits an un-clearable blocker
   let wallRunClear = 0; // metres to step outward around an overhead lip/cornice while sprinting up
   let contactSpeed = 0; // hardest horizontal hit this frame, along the wall normal
@@ -150,7 +155,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   let perchCorner = null; // { x, z } to stand on when the perch is a corner; perchDir is then diagonal
   const perchDir = new THREE.Vector3(); // out over the drop
   let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
-  let facing = 0;
+  let facing = Math.PI;
   let time = 0;
   let impact = 0;
   let tilt = 0;
@@ -162,7 +167,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   const spawnOffset = { x: 0, y: 0, z: 0 };
 
   let yaw = 0.0;
-  let pitch = 0.22;
+  let pitch = 0.32;
   let camDist = CAM_DIST;
   const camTarget = new THREE.Vector3(pos.x, pos.y + CAM_HEIGHT, pos.z);
   const camPivot = new THREE.Vector3();
@@ -355,12 +360,20 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     stillT = 0;
   }
 
+  function placeOnRoof() {
+    pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
+    yaw = Math.atan2(pos.x, pos.z);
+    facing = yaw + Math.PI;
+    pitch = Math.atan2(pos.y - 20, Math.hypot(pos.x, pos.z));
+    camTarget.set(pos.x, pos.y + CAM_HEIGHT, pos.z);
+  }
+
   function respawn() {
     cancelMoves();
     swing.cancel(ctx);
     combat.cancel();
     jumpCtrl.reset();
-    pos.set(WORLD.spawn.x + spawnOffset.x, WORLD.spawn.y + spawnOffset.y, WORLD.spawn.z + spawnOffset.z);
+    placeOnRoof();
     vel.set(0, 0, 0);
     climbing = false;
     climbRoll = 0;
@@ -379,12 +392,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (relocateIfNearSpawn) {
         const distFromDefaultSpawn = Math.hypot(pos.x - WORLD.spawn.x, pos.z - WORLD.spawn.z);
         if (distFromDefaultSpawn < 4) {
-          pos.set(
-            WORLD.spawn.x + spawnOffset.x,
-            WORLD.spawn.y + spawnOffset.y,
-            WORLD.spawn.z + spawnOffset.z,
-          );
-          camTarget.set(pos.x, pos.y + CAM_HEIGHT, pos.z);
+          placeOnRoof();
         }
       }
     }
@@ -553,7 +561,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
         ceilBox = b;
       }
     }
-    if (pos.y <= 0) { // ground plane across Times Square
+    if (pos.y <= 0) { // ground plane across Midtown
       pos.y = 0;
       if (vel.y < 0) { if (-vel.y > impact) impact = -vel.y; vel.y = 0; }
       grounded = true;
@@ -1164,11 +1172,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     return best;
   }
 
+  // Space on a wall: boost straight up it, or kick off it when steering away or short of headroom.
+  function leapOffWall(hasInput, keep) {
+    const away = hasInput && _move.dot(wallN) > 0.35;
+    if (away || probeOverhead(SPRING_HEADROOM, wallN)) {
+      noClimbTimer = 0.35;
+      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true, keep);
+      return;
+    }
+    noClimbTimer = springT = SPRING_TIME;
+    springN.copy(wallN);
+    jumpCtrl.doWallSpring(pos, vel, wallN, _move, hasInput, keep);
+  }
+
   function updateWallRun(dt, jump, hasInput, sprint) {
     if (jump) {
       endWallRun();
-      noClimbTimer = 0.35;
-      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true, 0.95);
+      leapOffWall(hasInput, 0.95);
       return;
     }
     climbN.copy(wallN);
@@ -1544,6 +1564,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
   function update(dt) {
     time += dt;
     noClimbTimer = Math.max(0, noClimbTimer - dt);
+    springT = Math.max(0, springT - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
     wrapCooldown = Math.max(0, wrapCooldown - dt);
     pointLaunchGrace = Math.max(0, pointLaunchGrace - dt);
@@ -1651,6 +1672,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           yaw,
         });
         if (jr.jumped) grounded = false;
+        if (jr.jumped) springT = 0;
         if (jr.wallKicked) noClimbTimer = Math.max(noClimbTimer, 0.3);
 
         const speed = sprint ? SPRINT : WALK;
@@ -1664,7 +1686,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
           sliding = false;
           perching = false;
           stillT = 0;
-          if (hasInput) airSteer(vel, _move, jr.airControl, speed, dt);
+          _dir.copy(_move);
+          if (springT > SPRING_RETURN) _dir.addScaledVector(springN, -Math.min(0, _dir.dot(springN))); // no steering back yet
+          if (hasInput && _dir.lengthSq() > 0.01) airSteer(vel, _dir, jr.airControl, speed, dt);
           spread = spreadAmount(vel.y, !!keys.Space);
           diving = sprint && spread === 0;
           applyDrag(vel, postureDrag(sprint, spread), dt);
@@ -1712,7 +1736,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       if (tumbleT >= dodgeDur) { tumbleT = -1; dodgeActive = false; }
     }
 
-    // world limits (soft clamp to the Times Square arena bounds)
+    // world limits (soft clamp to the Midtown arena bounds)
     const pad = 2.0;
     if (pos.x < WORLD.land.minX + pad) { pos.x = WORLD.land.minX + pad; if (vel.x < 0) vel.x = 0; }
     if (pos.x > WORLD.land.maxX - pad) { pos.x = WORLD.land.maxX - pad; if (vel.x > 0) vel.x = 0; }
@@ -1782,6 +1806,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * (wrapT >= 0 ? 22 : 14)));
     } else if (perching) {
       facing = lerpAngle(facing, Math.atan2(perchDir.x, perchDir.z), 1 - Math.exp(-dt * 9));
+    } else if (springT > 0 && !swinging && !grounded) {
+      facing = lerpAngle(facing, Math.atan2(-springN.x, -springN.z), 1 - Math.exp(-dt * 14));
     } else if (hSpeed > 0.5) {
       // in the air the heading turns slower when nearly still (top of an arc), so the
       // body does not snap round when horizontal velocity briefly reverses
@@ -2085,8 +2111,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
       exitCornerWrap();
       climbing = false;
       climbRoll = 0;
-      noClimbTimer = 0.35;
-      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true);
+      leapOffWall(hasInput);
       return;
     }
 
@@ -2192,8 +2217,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [] } = {})
     if (jump) { // character-styled leap off the wall
       climbing = false;
       climbRoll = 0;
-      noClimbTimer = 0.35;
-      jumpCtrl.doWallKick(vel, wallN, _move, hasInput, true);
+      leapOffWall(hasInput);
       return;
     }
     climbN.copy(wallN);

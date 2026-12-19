@@ -1,3 +1,5 @@
+import { poseSegment } from './motionCurve.js';
+
 // ===========================================================================
 // Character-specific jump physics, 3D acrobatic trick keyframes, airborne
 // stances, and landing styles.
@@ -60,6 +62,8 @@ export const JUMP_PROFILES = {
     wallTricks: ['miles_wall_rebound', 'miles_wall_pop'],
     swingTricks: ['miles_cork', 'miles_side_flip'],
     leapTrick: 'miles_leap',
+    springTrick: 'miles_wall_boost',
+    wallSpringVy: 17.5,     // boost straight up the wall
   },
   gwen: {
     id: 'gwen',
@@ -86,6 +90,8 @@ export const JUMP_PROFILES = {
     wallTricks: ['gwen_wall_turn', 'gwen_wall_vault'],
     swingTricks: ['gwen_silk_layout', 'gwen_aerial_turn'],
     leapTrick: 'gwen_leap',
+    springTrick: 'gwen_wall_boost',
+    wallSpringVy: 18.2,     // boost straight up the wall
   },
   noir: {
     id: 'noir',
@@ -112,6 +118,8 @@ export const JUMP_PROFILES = {
     wallTricks: ['noir_alley_ricochet', 'noir_wall_drop'],
     swingTricks: ['noir_gargoyle_flip', 'noir_shoulder_tuck'],
     leapTrick: 'noir_leap',
+    springTrick: 'noir_wall_boost',
+    wallSpringVy: 19.0,     // boost straight up the wall
   },
   peter: {
     id: 'peter',
@@ -138,6 +146,8 @@ export const JUMP_PROFILES = {
     wallTricks: ['peter_wall_spring', 'peter_wall_backflip'],
     swingTricks: ['peter_twist_flip', 'peter_backflip'],
     leapTrick: 'peter_leap',
+    springTrick: 'peter_wall_boost',
+    wallSpringVy: 18.0,     // boost straight up the wall
   },
   incendio: {
     id: 'incendio',
@@ -164,6 +174,8 @@ export const JUMP_PROFILES = {
     wallTricks: ['incendio_wall_kick', 'incendio_wall_twist'],
     swingTricks: ['incendio_flare_flip', 'incendio_barrel'],
     leapTrick: 'incendio_leap',
+    springTrick: 'incendio_wall_boost',
+    wallSpringVy: 17.8,     // boost straight up the wall
   },
 };
 
@@ -186,7 +198,7 @@ const ZERO_JUMP_POSE = {
 // ===========================================================================
 // Keyframed 3D Jump Tricks
 // Each trick has:
-//   id, char, kind ('ground'|'chain'|'air'|'wall'), label, duration (s),
+//   id, char, kind ('ground'|'chain'|'air'|'wall'|'leap'|'boost'), label, duration (s),
 //   w (spring stiffness), z (damping),
 //   vfx ('pop'|'ring'|'burst'|'silk'|'venom'|'shadow'|'flare'),
 //   keys: [ { t: 0..1, ...poseOverrides } ]
@@ -775,6 +787,66 @@ export const JUMP_TRICKS = {
       { t: 1.0, flipPitch: TAU, lArm: -1.9, rArm: -1.3, lArmZ: -0.4, rArmZ: 0.5, lFore: -0.3, rFore: -0.4, lLeg: -0.7, rLeg: 0.35, lKnee: 1.0, rKnee: 0.2, lFoot: 0.45, rFoot: 0.35, lean: 0.1 },
     ],
   },
+
+  // -------------------------------------------------------------------------
+  // WALL BOOSTS: Space while holding a wall. Push off, stretch up it, hands ready to grab again.
+  // No spins: each hero differs only in the line they hold on the way up.
+  // -------------------------------------------------------------------------
+  miles_wall_boost: {
+    id: 'miles_wall_boost', char: 'miles', kind: 'boost',
+    label: 'Wall Pop', duration: 0.7, w: 24, z: 0.76,
+    vfx: 'venom',
+    keys: [
+      { t: 0.0, lArm: -2.2, rArm: -1.9, lArmZ: -0.3, rArmZ: 0.35, lFore: -0.9, rFore: -1.0, lLeg: -1.3, rLeg: -0.9, lLegZ: -0.2, rLegZ: 0.2, lKnee: 1.9, rKnee: 1.6, lean: 0.18, bob: -0.18 },
+      { t: 0.3, lArm: -2.95, rArm: -0.3, lArmZ: -0.15, rArmZ: 0.45, lFore: -0.15, rFore: -0.8, lLeg: 0.15, rLeg: -0.9, lKnee: 0.2, rKnee: 1.5, lFoot: 0.6, rFoot: 0.3, lean: -0.05, twist: 0.15, headX: -0.3 },
+      { t: 0.65, lArm: -2.95, rArm: -0.3, lArmZ: -0.15, rArmZ: 0.45, lFore: -0.15, rFore: -0.8, lLeg: 0.15, rLeg: -0.9, lKnee: 0.2, rKnee: 1.5, lFoot: 0.6, rFoot: 0.3, lean: -0.05, twist: 0.15, headX: -0.3 },
+      { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
+    ],
+  },
+  gwen_wall_boost: {
+    id: 'gwen_wall_boost', char: 'gwen', kind: 'boost',
+    label: 'Light Rise', duration: 0.7, w: 25, z: 0.8,
+    vfx: 'silk',
+    keys: [
+      { t: 0.0, lArm: -1.6, rArm: -1.6, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.8, rFore: -0.8, lLeg: -1.1, rLeg: -1.0, lLegZ: -0.3, rLegZ: 0.3, lKnee: 1.7, rKnee: 1.6, lFoot: 0.2, rFoot: 0.2, lean: 0.05, bob: -0.16 },
+      { t: 0.3, lArm: -2.8, rArm: -2.6, lArmZ: -0.25, rArmZ: 0.3, lFore: -0.25, rFore: -0.3, lLeg: 0.15, rLeg: -0.35, lKnee: 0.05, rKnee: 0.6, lFoot: 0.95, rFoot: 0.9, lean: -0.08, headX: -0.2 },
+      { t: 0.65, lArm: -2.8, rArm: -2.6, lArmZ: -0.25, rArmZ: 0.3, lFore: -0.25, rFore: -0.3, lLeg: 0.15, rLeg: -0.35, lKnee: 0.05, rKnee: 0.6, lFoot: 0.95, rFoot: 0.9, lean: -0.08, headX: -0.2 },
+      { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
+    ],
+  },
+  noir_wall_boost: {
+    id: 'noir_wall_boost', char: 'noir', kind: 'boost',
+    label: 'Heavy Vault', duration: 0.7, w: 19, z: 0.86,
+    vfx: 'shadow',
+    keys: [
+      { t: 0.0, lArm: -1.9, rArm: -1.9, lArmZ: -0.4, rArmZ: 0.4, lFore: -1.1, rFore: -1.1, lLeg: -1.35, rLeg: -1.2, lLegZ: -0.3, rLegZ: 0.3, lKnee: 2.0, rKnee: 1.9, lean: 0.3, bob: -0.22, headX: 0.1 },
+      { t: 0.3, lArm: -2.5, rArm: -0.5, lArmZ: -0.25, rArmZ: 0.35, lFore: -0.5, rFore: -1.1, lLeg: -0.1, rLeg: -0.7, lKnee: 0.5, rKnee: 1.25, lFoot: 0.4, rFoot: 0.3, lean: 0.12, headX: -0.1 },
+      { t: 0.65, lArm: -2.5, rArm: -0.5, lArmZ: -0.25, rArmZ: 0.35, lFore: -0.5, rFore: -1.1, lLeg: -0.1, rLeg: -0.7, lKnee: 0.5, rKnee: 1.25, lFoot: 0.4, rFoot: 0.3, lean: 0.12, headX: -0.1 },
+      { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
+    ],
+  },
+  peter_wall_boost: {
+    id: 'peter_wall_boost', char: 'peter', kind: 'boost',
+    label: 'Wall Boost', duration: 0.7, w: 25, z: 0.76,
+    vfx: 'ring',
+    keys: [
+      { t: 0.0, lArm: -2.3, rArm: -2.3, lArmZ: -0.5, rArmZ: 0.5, lFore: -0.8, rFore: -0.8, lLeg: -1.4, rLeg: -1.4, lLegZ: -0.5, rLegZ: 0.5, lKnee: 2.0, rKnee: 2.0, lean: 0.2, bob: -0.2 },
+      { t: 0.3, lArm: -2.9, rArm: -2.7, lArmZ: -0.2, rArmZ: 0.25, lFore: -0.2, rFore: -0.35, lLeg: 0.1, rLeg: -0.8, lLegZ: -0.1, rLegZ: 0.2, lKnee: 0.2, rKnee: 1.35, lFoot: 0.6, rFoot: 0.4, lean: -0.08, headX: -0.3 },
+      { t: 0.65, lArm: -2.9, rArm: -2.7, lArmZ: -0.2, rArmZ: 0.25, lFore: -0.2, rFore: -0.35, lLeg: 0.1, rLeg: -0.8, lLegZ: -0.1, rLegZ: 0.2, lKnee: 0.2, rKnee: 1.35, lFoot: 0.6, rFoot: 0.4, lean: -0.08, headX: -0.3 },
+      { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
+    ],
+  },
+  incendio_wall_boost: {
+    id: 'incendio_wall_boost', char: 'incendio', kind: 'boost',
+    label: 'Ember Rise', duration: 0.7, w: 24, z: 0.76,
+    vfx: 'flare',
+    keys: [
+      { t: 0.0, lArm: -1.8, rArm: -1.8, lArmZ: -0.35, rArmZ: 0.35, lFore: -0.8, rFore: -0.8, lLeg: -1.25, rLeg: -1.1, lLegZ: -0.25, rLegZ: 0.25, lKnee: 1.85, rKnee: 1.7, lean: 0.2, bob: -0.18 },
+      { t: 0.3, lArm: 0.45, rArm: 0.45, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.2, rFore: -0.2, lLeg: 0.15, rLeg: -0.15, lKnee: 0.15, rKnee: 0.4, lFoot: 0.7, rFoot: 0.65, lean: -0.08, headX: -0.3 },
+      { t: 0.65, lArm: 0.45, rArm: 0.45, lArmZ: -0.4, rArmZ: 0.4, lFore: -0.2, rFore: -0.2, lLeg: 0.15, rLeg: -0.15, lKnee: 0.15, rKnee: 0.4, lFoot: 0.7, rFoot: 0.65, lean: -0.08, headX: -0.3 },
+      { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
+    ],
+  },
 };
 
 export function getJumpTrick(trickId) {
@@ -793,13 +865,14 @@ export function sampleJumpPose(trick, u, out) {
   const k0 = keys[i];
   const k1 = keys[Math.min(i + 1, keys.length - 1)];
   const span = Math.max(1e-5, k1.t - k0.t);
-  let f = Math.min(1, Math.max(0, (clamped - k0.t) / span));
-  f = f * f * (3 - 2 * f);
+  const f = (clamped - k0.t) / span;
+  const prev = keys[i - 1], next = keys[i + 2];
   for (let p = 0; p < POSE_KEYS.length; p++) {
     const key = POSE_KEYS[p];
     const v0 = k0[key] !== undefined ? k0[key] : ZERO_JUMP_POSE[key];
     const v1 = k1[key] !== undefined ? k1[key] : ZERO_JUMP_POSE[key];
-    out[key] = v0 + (v1 - v0) * f;
+    out[key] = poseSegment(f, span, prev?.[key] ?? ZERO_JUMP_POSE[key], v0, v1,
+      next?.[key] ?? ZERO_JUMP_POSE[key], prev && k0.t - prev.t, next && next.t - k1.t);
   }
   return out;
 }

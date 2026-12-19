@@ -1,3 +1,4 @@
+import { blocks } from '../world/config.js';
 import { createRemotePlayer } from './remotePlayer.js';
 import { getPlayerPalette } from './palettes.js';
 import { CHARACTERS, isCharacterId } from '../player/characterList.js';
@@ -59,7 +60,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
   let ws = null;
   let status = 'connecting'; // connecting | connected | full | offline
   let statusMessage = 'Connecting to local server...';
-  let maxPlayers = 4;
+  let maxPlayers = blocks.length;
   let self = null; // { id, slot, name, palette, character }
   let desiredName = getSavedCallsign();
   // the character this player wants; the server may hand out another (first come, first served)
@@ -207,7 +208,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
       switch (msg.type) {
         case 'welcome': {
           clearRemotes();
-          maxPlayers = msg.maxPlayers || 4;
+          maxPlayers = msg.maxPlayers || blocks.length;
           const palette = getPlayerPalette(msg.slot ?? 0);
           self = {
             id: msg.id,
@@ -295,7 +296,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           break;
         }
         case 'full': {
-          maxPlayers = msg.maxPlayers || 4;
+          maxPlayers = msg.maxPlayers || blocks.length;
           status = 'full';
           statusMessage = msg.message || `Room full (${maxPlayers}/${maxPlayers})`;
           self = null;

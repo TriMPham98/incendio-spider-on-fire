@@ -87,7 +87,7 @@ export const SWING = {
   RELEASE_FWD: 1.7,
   SLING: 0.06,            // extra speed multiplier at full tension, 40 m/s and perfect timing
   PERFECT: 0.75,          // release timing quality counted as a perfect release
-  FLIP_SPEED: 24,         // release speed above which the hero tucks and flips
+  FLIP_SPEED: 24,         // release speed above which a perfect release flips
   BODY_HEIGHT: 1.3,       // rope pulls at this height above the feet
   FIRE_TIME: 0.08,            // fallback visual travel time (s)
   WEB_SPEED: 180,             // m/s RMB zip web projectile flight speed before anchor latch
@@ -452,7 +452,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       const cap = Math.max(P.SPEED_CAP, speed); // the boost stops at the cap, carried speed is kept
       if (s > cap) vel.multiplyScalar(cap / s);
       lastReleaseSpeed = vel.length();
-      if (lastReleaseSpeed > P.FLIP_SPEED && vel.y > -3) flipCount++;
+      if (q >= P.PERFECT && lastReleaseSpeed > P.FLIP_SPEED) flipCount++;
     }
     if (!(wasZip && wasZipReleased)) {
       audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide());

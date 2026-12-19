@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { Group, Vector3 } from 'three';
+import { animate, buildHero } from '../src/player/hero.js';
+import { JUMP_TRICKS, sampleJumpPose } from '../src/player/jumpData.js';
+import { createFootfalls } from '../src/player/footfalls.js';
+
+const sample = (trick, u) => {
+  const pose = {};
+  sampleJumpPose(trick, u, pose);
+  return pose;
+};
+
+// Interpolation may carry speed through a key, but must never extend a joint
+// past both authored endpoints (including channels omitted from a key).
+for (const trick of Object.values(JUMP_TRICKS)) {
+  for (let i = 1; i < trick.keys.length; i++) {
+    const a = trick.keys[i - 1].t, b = trick.keys[i].t;
+    const start = sample(trick, a), end = sample(trick, b);
+    for (let j = 1; j < 20; j++) {
+      const pose = sample(trick, a + (b - a) * j / 20);
+      for (const [key, x] of Object.entries(pose)) {
+        assert((x - start[key]) * (x - end[key]) <= 1e-8, trick.id + ' ' + key);
+      }
+    }
+  }
+}
+const backflip = Object.values(JUMP_TRICKS).find(t => t.keys[1].flipPitch < -2);
+const mid = backflip.keys[1].t;
+const pitch = u => sample(backflip, u).flipPitch;
+const incoming = pitch(mid) - pitch(mid - 0.001);
+const outgoing = pitch(mid + 0.001) - pitch(mid);
+assert(incoming < -0.003 && Math.abs(incoming - outgoing) < 0.0001);
+
+for (const fps of [30, 60, 144]) {
+  const rig = buildHero(), dt = 1 / fps;
+  new Group().add(rig.group);
+  const steps = [];
+  const sounds = createFootfalls(rig, { footstep: (_, __, side) => steps.push(side) });
+  let time = 0;
+  function frame(state) {
+    time += dt;
+    animate(rig, dt, { time, tilt: 0, hSpeed: 12, vz: 12, sprint: true, ...state });
+    sounds.update(state.grounded ? 'run' : null, 12);
+  }
+  for (let i = 0; i < fps * 2; i++) frame({ grounded: true });
+  assert.equal(steps.length, 7);
+  assert(steps.every((side, i) => !i || side === -steps[i - 1]));
+  const phase = rig._phase;
+  for (let i = 0; i <= Math.ceil(fps * backflip.duration); i++) {
+    const u = Math.min(1, i / (fps * backflip.duration));
+    frame({ grounded: false, jump: { id: backflip.id, u } });
+    assert(Math.abs(rig.group.rotation.x - pitch(u)) < 0.01, 'backflip lost rotation at ' + fps);
+  }
+  const anchor = new Vector3(4, 14, 10);
+  for (const zipping of [false, true]) {
+    for (let i = 0; i < fps; i++) {
+      const age = i * dt, latch = age - 0.12;
+      frame({ grounded: false, swinging: true, anchor, zipping, swingAge: age,
+        swingLatched: latch >= 0, swingLatchAge: latch, zipLatched: latch >= 0,
+        zipLatchAge: latch, zipReleased: latch >= 0.46, zipReleaseAge: latch - 0.46 });
+      assert.equal(rig._phase, phase);
+      if (i === Math.round(0.1 * fps)) {
+        assert(rig.armR.pivot.rotation.x < -1.5, 'late cast at ' + fps);
+      }
+      if (zipping && age > 0.9) assert(rig.armL.pivot.rotation.x > 0.6);
+    }
+  }
+  frame({ grounded: true });
+  assert.equal(steps.length, 7, 'extra footstep on landing');
+  console.log('ok  run → backflip → swing → zip → land at', fps, 'fps');
+}

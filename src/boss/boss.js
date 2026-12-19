@@ -906,7 +906,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
     // HUD
     markers.length = 0;
     const fighting = engaged(st);
-    if (started && st !== 'defeated') {
+    if (started && st !== 'defeated' && (fighting || AGGRO_ENABLED)) {
       if (!fighting || st === 'stunned') project(CHEST.x, CHEST.y + 3, CHEST.z, st === 'dormant' ? 'Kingpin' : '', 'boss');
       if (st === 'shielded') {
         for (const c of s.cells) {
@@ -926,7 +926,7 @@ export function createBoss({ scene, camera, player, multiplayer, onHitMarker, on
         phaseLabel: st === 'defeated' ? 'Defeated' : `Phase ${s.ph + 1}/3${s.mode === 'coop' ? ` · Co-op ×${crew}` : ''}`,
       },
       status: st === 'dormant' && started && AGGRO_ENABLED
-        ? `Kingpin waits beneath One Times Square. Get close to challenge him${crew > 1 ? ` (co-op: ${crew} heroes)` : ''}`
+        ? `Kingpin waits north of the cathedral. Get close to challenge him${crew > 1 ? ` (co-op: ${crew} heroes)` : ''}`
         : statusLine(s, st, cellsDone),
       hero: { hp: heroHp, show: fighting },
       markers,

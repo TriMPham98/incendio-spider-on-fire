@@ -1,3 +1,4 @@
+import { createRain } from './city/rain.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD } from './config.js';
@@ -61,7 +62,7 @@ function colored(geo, hex) {
   return g;
 }
 
-// Single-draw-call Midtown Manhattan backdrop skyline framing our compact Times Square block.
+// Single-draw-call Midtown Manhattan backdrop skyline framing our compact Midtown block.
 function buildMidtownBackdrop(scene) {
   const r = rng(1904);
   const geos = [];
@@ -86,8 +87,8 @@ function buildMidtownBackdrop(scene) {
 
   // Place a realistic 360-degree Manhattan skyline ring immediately outside the playable bounds.
   // Keep avenue sightlines slightly open at the north/south/east/west ends so the city stretches into haze!
-  const minPadX = land.maxX + 18;
-  const minPadZ = land.maxZ + 18;
+  const minPadX = land.maxX + 26;
+  const minPadZ = land.maxZ + 26;
 
   for (let i = 0; i < 150; i++) {
     const angle = (i / 150) * Math.PI * 2 + (r() - 0.5) * 0.05;
@@ -96,7 +97,7 @@ function buildMidtownBackdrop(scene) {
     const cx = Math.cos(angle) * dist;
     const cz = Math.sin(angle) * dist * 1.08;
 
-    // Never intrude into the playable Times Square rectangle
+    // Never intrude into the playable Midtown rectangle
     if (Math.abs(cx) < minPadX && Math.abs(cz) < minPadZ) continue;
 
     const w = 22 + r() * 28;
@@ -124,7 +125,7 @@ function buildMidtownBackdrop(scene) {
     map: tex.map,
     emissiveMap: tex.emissiveMap,
     emissive: 0xffffff,
-    emissiveIntensity: 1.55,
+    emissiveIntensity: 0.48,
     roughness: 0.85,
   });
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
@@ -192,7 +193,7 @@ function createNightSky(moonDir) {
         float h = d.y;
         vec3 zenith = vec3(0.003, 0.005, 0.014);
         vec3 mid = vec3(0.014, 0.018, 0.04);
-        vec3 horizon = vec3(0.15, 0.08, 0.07);
+        vec3 horizon = vec3(0.06, 0.085, 0.16);
         float t = max(h, 0.0);
         vec3 col = mix(horizon, mid, smoothstep(0.0, 0.25, t));
         col = mix(col, zenith, smoothstep(0.2, 0.9, t));
@@ -227,12 +228,12 @@ export function createEnvironment(scene, renderer) {
     THREE.MathUtils.degToRad(-20),
   );
   patchFogChunks(moonDir);
-  scene.fog = new THREE.FogExp2(new THREE.Color(0x0b0e18), 0.0021);
+  scene.fog = new THREE.FogExp2(new THREE.Color(0x081a3a), 0.0036);
 
   const sky = createNightSky(moonDir);
 
   // Bake PMREM reflections from the night sky plus a ring of glowing screen-colored panels,
-  // so tower glass and wet asphalt mirror Times Square's neon instead of a flat dark sky.
+  // so tower glass and wet asphalt mirror Midtown's neon instead of a flat dark sky.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   envScene.add(sky);
@@ -259,29 +260,28 @@ export function createEnvironment(scene, renderer) {
   scene.add(sky);
 
   // Night ambient: deep navy sky above, warm screen/streetlight bounce from the street below
-  const hemi = new THREE.HemisphereLight(0x23335c, 0x6b4636, 0.75);
+  const hemi = new THREE.HemisphereLight(0x688bbc, 0x89654a, 1.05);
   scene.add(hemi);
 
-  // Cool moonlight: the single shadow caster, tightly fitted over the compact Times Square block
-  const moon = new THREE.DirectionalLight(0x9db4e6, 0.55);
+  // Cool moonlight: the single shadow caster, tightly fitted over the compact Midtown block
+  const moon = new THREE.DirectionalLight(0xb5caff, 1.15);
   moon.position.copy(moonDir).multiplyScalar(280);
   moon.target.position.set(0, 15, 0);
   moon.castShadow = true;
   moon.shadow.mapSize.set(2048, 2048);
   const sc = moon.shadow.camera;
-  sc.left = -126;
-  sc.right = 126;
-  sc.top = 136;
-  sc.bottom = -136;
+  sc.left = -194;
+  sc.right = 194;
+  sc.top = 194;
+  sc.bottom = -194;
   sc.near = 60;
   sc.far = 560;
   moon.shadow.bias = -0.00045;
   moon.shadow.normalBias = 0.28;
   scene.add(moon, moon.target);
 
-  // Warm, low "billboard wash" from the north (One Times Square's screen stack) so facades
-  // facing the bowtie read as screen-lit rather than moonlit
-  const wash = new THREE.DirectionalLight(0xffb48a, 0.45);
+  // Warm spill from the hotel signage across the north side of the plaza.
+  const wash = new THREE.DirectionalLight(0xffb48a, 0.26);
   wash.position.set(10, 40, -160);
   wash.castShadow = false;
   scene.add(wash);
@@ -295,13 +295,15 @@ export function createEnvironment(scene, renderer) {
   playerKey.castShadow = false;
   scene.add(playerKey);
 
+  const rain = createRain(scene);
   let focus = null;
   const tgt = new THREE.Vector3();
   const toCam = new THREE.Vector3();
 
   return {
     colliders: [],
-    update() {
+    update(dt, tier = 0) {
+      rain(dt, tier);
       if (focus) {
         focus.getWorldPosition(tgt);
         sky.position.set(tgt.x, 0, tgt.z);

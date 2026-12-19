@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "check:swing": "node scripts/check-swing.mjs",
+    "check:motion": "node scripts/check-motion.mjs",
     "check:air": "node scripts/check-air.mjs",
     "check:climb": "node scripts/check-climb.mjs",
     "check:ledge": "node scripts/check-ledge.mjs",

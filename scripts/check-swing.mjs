@@ -5,6 +5,7 @@ globalThis.document = { addEventListener() {}, pointerLockElement: null };
 const THREE = await import('three');
 const { createSwing, SWING } = await import('../src/player/swing.js');
 const { buildHero, animate } = await import('../src/player/hero.js');
+const { getJumpProfile } = await import('../src/player/jumpData.js');
 const { GRAVITY } = await import('../src/player/physics.js');
 const { createColliderGrid } = await import('../src/world/colliderGrid.js');
 
@@ -42,6 +43,7 @@ function run({ fps = 60, v = [0, 0, -20], y = 40, top = 70, time = 2, keys = {},
     swing.update(ctx, 1 / fps);
     out.gain = vel.length() / out.speed;
     out.quality = swing.lastReleaseQuality;
+    out.flips = swing.flipCount;
   }
   return out;
 }
@@ -344,6 +346,45 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
     check(`${tag} swing: legs whip forward past it (rad)`, at.after.legs - at.bottom.legs, -1.8, -0.7);
     check(`${tag} swing: no popping (rad per frame)`, jump, 0, 0.16);
   }
+}
+
+// Climbing out of the bottom the hero coils into a wide crouch; letting go opens both arms into a soar,
+// held over the top and gone once the fall is on. A release flip opens into the same pose.
+for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
+  for (const hand of [0, 1]) {
+    const rig = buildHero(), root = new THREE.Group(), dt = 1 / 60;
+    root.add(rig.group);
+    const step = (n, state) => {
+      for (let i = 0; i < n; i++) {
+        animate(rig, dt, {
+          zipping: false, flip: 0, tilt: 0, hSpeed: 18, vx: 0, vz: 18, grounded: false, climbing: false, sprint: false,
+          time: i * dt, steer: 0, charId, swingHand: hand, ...(typeof state === 'function' ? state(i) : state),
+        });
+      }
+    };
+    const arms = () => Math.min(-rig.armL.pivot.rotation.z, rig.armR.pivot.rotation.z);
+    const knees = () => Math.min(-rig.legL.pivot.rotation.z, rig.legR.pivot.rotation.z);
+    const onWeb = { swinging: true, vy: 14, anchor: new THREE.Vector3(0, 30, 12), tension: 0.4, swingAge: 2, swingLatched: true, swingLatchAge: 2 };
+    step(60, onWeb);
+    const free = hand === 1 ? -rig.armL.pivot.rotation.z : rig.armR.pivot.rotation.z;
+    check(`${charId} hand ${hand} climb: knees apart (rad)`, knees(), 0.25, 1.2);
+    check(`${charId} hand ${hand} climb: free arm cocked out (rad)`, free, 0.7, 1.7);
+    const coast = (from) => (i) => ({ swinging: false, vy: from - GRAVITY * i * dt });
+    step(24, coast(8)); // still close to the top
+    check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, 1.6);
+    check(`${charId} hand ${hand} coast: knees apart (rad)`, knees(), 0.35, 1.2);
+    step(60, { swinging: false, vy: -20 });
+    check(`${charId} hand ${hand} coast: gone in the fall`, rig._soar, 0, 0.02);
+    step(60, onWeb);
+    const { swingTricks } = getJumpProfile(charId);
+    step(40, (i) => ({ swinging: false, vy: 14 - GRAVITY * i * dt, jump: { id: swingTricks[0], u: Math.min(1, i / 39), seq: 1 } }));
+    check(`${charId} hand ${hand} release flip opens into the soar`, rig._soar, 0.9, 1);
+  }
+}
+for (const [time, flips] of [[1.45, 0], [2, 1]]) {
+  const r = run({ v: [0, -12, -22], time, release: true });
+  console.log(`     release after ${time} s: quality ${r.quality.toFixed(2)}, ${r.speed.toFixed(1)} m/s, flips ${r.flips}`);
+  check('flip only on a perfect release', bool(r.flips > 0), bool(r.quality >= SWING.PERFECT && r.speed > SWING.FLIP_SPEED), bool(r.quality >= SWING.PERFECT && r.speed > SWING.FLIP_SPEED));
 }
 
 // Ragdoll: limbs answer to what the body is put through, then settle. One hero on a still 30 m line,

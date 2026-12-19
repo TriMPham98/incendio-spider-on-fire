@@ -228,7 +228,7 @@ export function createAttackVfx(scene) {
     // Air and chain jumps keep the shockwave ring. No sparks on any jump.
     if (kind === 'air') {
       triggerShockwave(origin, charId, charId === 'gwen' ? 2.6 : 2.9, 0.34, false);
-    } else if (kind === 'chain') {
+    } else if (kind === 'chain' || kind === 'boost') {
       triggerShockwave(origin, charId, 1.9, 0.24, false);
     } else {
       return;

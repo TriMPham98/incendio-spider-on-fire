@@ -548,4 +548,56 @@ for (const mode of ['releaseBoth', 'releaseWFirst', 'releaseShiftOrbit']) {
   check(`wall-sprint -> wall-walk (${mode}) did not drop height (m)`, pos.y - yRelease, -0.5, 12);
 }
 
+// Space on a wall: every hero boosts straight up it, clear of the facade, and holding W grabs
+// on again higher up. Steering away, or a sign close overhead, still kicks off the wall.
+{
+  const { JUMP_PROFILES, getJumpTrick, sampleJumpPose } = await import('../src/player/jumpData.js');
+  const facade = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0));
+  const leap = ({ char = 'incendio', hold = null, colliders = [facade], fps = 60, run = false }) => {
+    const player = clingAt(colliders);
+    player.setCharacter(char);
+    const pos = player.object.position, y0 = pos.y, dt = 1 / fps;
+    if (hold) key('keydown', hold);
+    if (run) { key('keydown', 'ShiftLeft'); for (let i = 0; i < 30; i++) player.update(dt); }
+    key('keydown', 'Space');
+    player.update(dt);
+    key('keyup', 'Space');
+    const out = { trick: player.jump.activeId, rise: 0, depth: Infinity, regrab: 0, z: 0, vy: player.velocity.y };
+    const p = new THREE.Vector3();
+    for (let i = 0; i < fps * 1.5; i++) {
+      player.update(dt);
+      out.rise = Math.max(out.rise, pos.y - y0);
+      out.z = Math.max(out.z, pos.z);
+      const ns = player.getNetworkState();
+      if (ns.cl || ns.mv === 8) { out.regrab = pos.y - y0; break; }
+      if (i > fps * 0.15 && player.jump.active) {
+        player.object.updateMatrixWorld(true);
+        player.object.children[0].traverse((o) => { if (!o.isMesh && !o.isPoints) out.depth = Math.min(out.depth, o.getWorldPosition(p).z); });
+      }
+    }
+    for (const k of [hold, 'ShiftLeft']) if (k) key('keyup', k);
+    return out;
+  };
+  for (const char of Object.keys(JUMP_PROFILES)) {
+    const r = leap({ char }), w = leap({ char, hold: 'KeyW' });
+    check(`wall boost (${char}): plays the hero's own trick`, r.trick === JUMP_PROFILES[char].springTrick ? 1 : 0, 1, 1);
+    check(`wall boost (${char}): rises up the wall (m)`, r.rise, 6, 11);
+    check(`wall boost (${char}): joints stay out of the wall (m off it)`, r.depth, 0, 2);
+    check(`wall boost (${char}): W grabs the wall again higher up (m)`, w.regrab, 5, 11);
+    let turn = 0;
+    for (let u = 0; u <= 1; u += 0.05) {
+      const pose = sampleJumpPose(getJumpTrick(r.trick), u, {});
+      turn = Math.max(turn, Math.abs(pose.hipsY), Math.abs(pose.flipPitch), Math.abs(pose.bodyRoll));
+    }
+    check(`wall boost (${char}): no spin or flip (rad)`, turn, 0, 0);
+  }
+  check('wall boost: 30 vs 144 fps rise (m)', Math.abs(leap({ fps: 30 }).rise - leap({ fps: 144 }).rise), 0, 0.6);
+  check('wall boost out of a wall-sprint', leap({ hold: 'KeyW', run: true }).trick === 'incendio_wall_boost' ? 1 : 0, 1, 1);
+  const away = leap({ hold: 'KeyS' });
+  check('Space steering away kicks off instead', JUMP_PROFILES.incendio.wallTricks.includes(away.trick) ? 1 : 0, 1, 1);
+  check('Space steering away clears the wall (m)', away.z, 5, 40);
+  const sign = new THREE.Box3(new THREE.Vector3(-5, 23, 0), new THREE.Vector3(5, 25, 2));
+  check('Space under a sign kicks off instead', JUMP_PROFILES.incendio.wallTricks.includes(leap({ colliders: [facade, sign] }).trick) ? 1 : 0, 1, 1);
+}
+
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

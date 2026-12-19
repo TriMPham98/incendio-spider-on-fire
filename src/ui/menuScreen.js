@@ -100,7 +100,7 @@ export function createMenuScreen({
     if (titleEl) titleEl.textContent = inGame ? 'Menu & Controls' : 'Controls';
     if (subtitleEl) {
       subtitleEl.textContent = inGame
-        ? 'Press Esc or Resume to return to Times Square'
+        ? 'Press Esc or Resume to return to Midtown'
         : 'Master movement, wall climbing, and ember-tether swinging';
     }
   }

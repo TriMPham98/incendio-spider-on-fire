@@ -391,7 +391,7 @@
       color: rgba(255, 168, 120, 0.85);
     }
 
-    /* Compact Times Square Tactical Mini-Map Radar */
+    /* Compact Midtown Tactical Mini-Map Radar */
     #minimap-wrap {
       position: fixed; top: 14px; left: 14px; z-index: 40;
       display: flex; flex-direction: column; align-items: center; gap: 5px;
@@ -961,7 +961,7 @@
   <div id="player-markers" aria-hidden="true"></div>
   <div id="minimap-wrap" aria-hidden="true">
     <canvas id="minimap-canvas"></canvas>
-    <span class="minimap-caption">Times Square</span>
+    <span class="minimap-caption">Midtown</span>
   </div>
   <div id="mp-hud" aria-live="polite">
     <div class="mp-hud-header">
@@ -986,7 +986,7 @@
         <div>
           <div class="menu-eyebrow">Incendio</div>
           <h2 id="menu-heading">Menu &amp; Controls</h2>
-          <p id="menu-subtitle">Press Esc or Resume to return to Times Square</p>
+          <p id="menu-subtitle">Press Esc or Resume to return to Midtown</p>
         </div>
         <button type="button" id="menu-close-btn" class="menu-close" aria-label="Close menu">&times;</button>
       </div>
@@ -1030,6 +1030,10 @@
             <li class="controls-row">
               <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
               <span class="controls-desc">On a high perch: dive off (hero unique)</span>
+            </li>
+            <li class="controls-row">
+              <span class="controls-keys"><kbd class="keycap">Space</kbd></span>
+              <span class="controls-desc">On a wall: boost up it, or hold S to kick off</span>
             </li>
             <li class="controls-row">
               <span class="controls-keys"><kbd class="keycap">Mouse</kbd></span>
@@ -1119,7 +1123,7 @@
       </div>
 
       <div class="menu-actions" data-game-only>
-        <button type="button" id="menu-respawn-btn" class="menu-action-btn">Respawn at Plaza</button>
+        <button type="button" id="menu-respawn-btn" class="menu-action-btn">Respawn on Rooftop</button>
         <button type="button" id="menu-resume-btn" class="menu-action-btn primary">Resume</button>
       </div>
       <div class="menu-actions" data-title-only hidden>

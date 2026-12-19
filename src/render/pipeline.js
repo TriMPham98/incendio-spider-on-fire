@@ -136,7 +136,7 @@ export function createPipeline(renderer, scene, camera) {
   composer.addPass(finalGrade);
 
   const q = new URLSearchParams(location.search).get('quality');
-  const fixed = { low: 3, med: 2, high: 0 }[q];
+  const fixed = { low: 3, med: 2, medium: 2, high: 0 }[q];
   let tier = fixed ?? 0;
   const adaptive = fixed === undefined;
   let w = size.x, h = size.y;
@@ -147,6 +147,7 @@ export function createPipeline(renderer, scene, camera) {
     renderer.setPixelRatio(pr);
     composer.setPixelRatio(pr);
     composer.setSize(w, h);
+    renderer.shadowMap.enabled = tier < 3;
     bloom.enabled = t.bloom;
     if (t.bloom) {
       bloom.setSize(Math.max(1, Math.round(w * pr * t.bloomScale * 2)), Math.max(1, Math.round(h * pr * t.bloomScale * 2)));
@@ -178,6 +179,7 @@ export function createPipeline(renderer, scene, camera) {
   const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last = performance.now();
   return {
+    get tier() { return tier; },
     render(dt, { speedBlur = 0 } = {}) {
       const now = performance.now();
       const real = (now - last) / 1000;

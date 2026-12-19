@@ -3,7 +3,7 @@ import { WORLD } from '../world/config.js';
 
 // ===========================================================================
 // Player visibility & tactical tracking HUD:
-//   1. Heading-up Times Square mini-map radar (pre-rendered static map layer -> <0.05ms/frame)
+//   1. Heading-up Midtown mini-map radar (pre-rendered static map layer -> <0.05ms/frame)
 //   2. Screen-space player beacons (visible through skyscrapers with occluded state)
 //      + off-screen directional edge arrows with callsign, distance, and elevation hint
 //   3. Live distance updates in the multiplayer roster
@@ -17,7 +17,7 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
   const radarCanvas = document.getElementById('minimap-canvas');
   const radarCtx = radarCanvas?.getContext('2d') ?? null;
 
-  // Pre-render the static Times Square map geometry once onto a cached offscreen canvas!
+  // Pre-render the static Midtown map geometry once onto a cached offscreen canvas!
   const MAP_RES = 320;
   const mapCanvas = document.createElement('canvas');
   mapCanvas.width = mapCanvas.height = MAP_RES;
@@ -36,20 +36,15 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
     mctx.fillStyle = '#151822';
     mctx.fillRect(0, 0, MAP_RES, MAP_RES);
 
-    // Central Times Square Bowtie pedestrian plaza highlight
-    const [bx0, bz0] = toMap(-11, -26);
+    const [bx, bz] = toMap(-40, -40);
     mctx.fillStyle = 'rgba(255, 224, 170, 0.14)';
-    mctx.fillRect(bx0, bz0, 22 * scaleM, 52 * scaleM);
-
-    // Cross streets (43rd & 46th St) subtle highlights
-    mctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
-    for (const cs of WORLD.crossStreets) {
-      const [sx, sz] = toMap(land.minX, cs.z0);
-      mctx.fillRect(sx, sz, (land.maxX - land.minX) * scaleM, (cs.z1 - cs.z0) * scaleM);
+    mctx.fillRect(bx, bz, 80 * scaleM, 80 * scaleM);
+    mctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+    for (const center of WORLD.streets) {
+      const [a, b] = toMap(center - 10, land.minZ);
+      mctx.fillRect(a, b, 20 * scaleM, 300 * scaleM);
+      mctx.fillRect(b, a, 300 * scaleM, 20 * scaleM);
     }
-    // Bowtie avenues
-    const [ax, az] = toMap(-26, land.minZ);
-    mctx.fillRect(ax, az, 52 * scaleM, (land.maxZ - land.minZ) * scaleM);
 
     // Building footprints
     for (const fp of WORLD.mapFootprints) {
@@ -59,9 +54,6 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
       if (fp.kind === 'landmark') {
         mctx.fillStyle = 'rgba(255, 196, 74, 0.55)';
         mctx.strokeStyle = 'rgba(255, 220, 120, 0.9)';
-      } else if (fp.kind === 'tkts') {
-        mctx.fillStyle = 'rgba(255, 42, 72, 0.65)';
-        mctx.strokeStyle = 'rgba(255, 110, 130, 0.9)';
       } else {
         mctx.fillStyle = 'rgba(98, 118, 152, 0.42)';
         mctx.strokeStyle = 'rgba(155, 182, 224, 0.35)';
@@ -70,6 +62,13 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
       mctx.fillRect(x0, z0, w, d);
       mctx.strokeRect(x0 + 0.5, z0 + 0.5, Math.max(0, w - 1), Math.max(0, d - 1));
     }
+
+    // Mark the sanctuary and its south entrance.
+    const [cx, cz] = toMap(0, -6);
+    mctx.fillStyle = '#fff4ce';
+    mctx.fillRect(cx - 2, cz - 11, 4, 22);
+    mctx.fillRect(cx - 8, cz - 5, 16, 4);
+    mctx.fillRect(cx - 4, toMap(0, 16)[1], 8, 3);
 
     // Playable perimeter boundary ring
     const [lx0, lz0] = toMap(land.minX, land.minZ);
@@ -167,7 +166,7 @@ export function createPlayerTracker({ camera, player, multiplayer }) {
     ctx.fillStyle = '#0d1018';
     ctx.fillRect(0, 0, RADAR_SIZE, RADAR_SIZE);
 
-    // Draw pre-rendered Times Square map translated & rotated heading-up!
+    // Draw pre-rendered Midtown map translated & rotated heading-up!
     // Forward direction in world is (-sin(camYaw), -cos(camYaw)); rotating by camYaw aligns forward to -Y (up on canvas).
     ctx.save();
     ctx.translate(half, half);

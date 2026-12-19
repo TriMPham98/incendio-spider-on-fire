@@ -311,8 +311,8 @@ const timer = new THREE.Timer();
 renderer.setAnimationLoop(() => {
   timer.update(); const dt = Math.min(timer.getDelta(), 0.05);
   const gameDt = hitStop.step(dt);
-  environment.update(dt);
-  city.update(dt);
+  environment.update(dt, pipeline.tier);
+  city.update(dt, player, pipeline.tier);
   pointMeme.update(dt);
   if (started) {
     updateLooks();
