@@ -328,13 +328,25 @@ const _airPose = {};
 
 // Coasting after letting go of a swing: arms thrown wide and high, knees splayed, feet drawn together
 // under the hips. Held while rising and over the top, then it melts into the fall.
+// hold (0..1): how far steering, the glance at the next web point and the drift of the air are kept from
+// pulling the shape apart; pitch, roll: rad the whole body tips forward and sideways while it
+// is held. A held pose is written for a web let go with the model's right hand (swingHand 0), and mirrored.
 const SOAR_POSES = {
-  peter: { lArm: -2.3, rArm: -2.3, lArmZ: -1.2, rArmZ: 1.2, lArmY: 0, rArmY: 0, lFore: -0.45, rFore: -0.45, lLeg: -1.45, rLeg: -1.35, lLegZ: -0.72, rLegZ: 0.72, lKnee: 1.85, rKnee: 1.75, lFoot: 0.45, rFoot: 0.45, lHand: 0.1, rHand: 0.1, lean: 0.34, twist: 0, headX: 0.12, kneeOut: 0.79 },
+  // the classic poster leap: chest pitched over with the head down between the shoulders, long open arms with the
+  // palms down, the whole body banked under the arm that held the web. One knee thrown wide, the other tucked
+  // in front, toes pointed
+  peter: { lArm: -0.55, rArm: -0.55, lArmZ: -1.95, rArmZ: 1.95, lArmY: -0.25, rArmY: 0.25, lFore: -0.3, rFore: -0.3, lLeg: -1.7, rLeg: -1.45, lLegZ: -0.46, rLegZ: 0.95, lKnee: 2.15, rKnee: 2.1, lFoot: 0.65, rFoot: 0.65, lHand: -0.1, rHand: -0.1, lean: 0.7, twist: 0, headX: 0.45, kneeOut: 0.38, hold: 1, pitch: 0.5, roll: -0.36 },
   miles: { lArm: -2.35, rArm: -2.35, lArmZ: -1.28, rArmZ: 1.28, lArmY: 0, rArmY: 0, lFore: -0.35, rFore: -0.35, lLeg: -1.5, rLeg: -1.15, lLegZ: -0.7, rLegZ: 0.7, lKnee: 1.8, rKnee: 1.55, lFoot: 0.4, rFoot: 0.4, lHand: 0.1, rHand: 0.1, lean: 0.26, twist: 0, headX: 0.08, kneeOut: 0.67 },
   gwen: { lArm: -2.25, rArm: -2.25, lArmZ: -1.32, rArmZ: 1.32, lArmY: 0, rArmY: 0, lFore: -0.22, rFore: -0.22, lLeg: -1.4, rLeg: -1.15, lLegZ: -0.58, rLegZ: 0.58, lKnee: 1.95, rKnee: 1.75, lFoot: 0.85, rFoot: 0.85, lHand: 0.1, rHand: 0.1, lean: 0.12, twist: 0, headX: 0.04, kneeOut: 0.70 },
   noir: { lArm: -2.05, rArm: -2.05, lArmZ: -1.0, rArmZ: 1.0, lArmY: 0, rArmY: 0, lFore: -0.85, rFore: -0.85, lLeg: -1.45, rLeg: -1.3, lLegZ: -0.55, rLegZ: 0.55, lKnee: 1.9, rKnee: 1.8, lFoot: 0.1, rFoot: 0.1, lHand: 0.1, rHand: 0.1, lean: 0.44, twist: 0, headX: 0.16, kneeOut: 0.57 },
   incendio: { lArm: -2.3, rArm: -2.3, lArmZ: -1.15, rArmZ: 1.15, lArmY: 0, rArmY: 0, lFore: -0.4, rFore: -0.4, lLeg: -1.4, rLeg: -1.3, lLegZ: -0.62, rLegZ: 0.62, lKnee: 1.75, rKnee: 1.7, lFoot: 0.4, rFoot: 0.4, lHand: 0.1, rHand: 0.1, lean: 0.3, twist: 0, headX: 0.1, kneeOut: 0.72 },
 };
+const mirrorPose = (p) => Object.fromEntries(Object.keys(p).map((key) => {
+  const from = key[0] === 'l' && key !== 'lean' ? 'r' + key.slice(1) : key[0] === 'r' && key !== 'roll' ? 'l' + key.slice(1) : key;
+  return [key, /^[lr].*[YZ]$|^twist$|^roll$/.test(key) ? -p[from] : p[from]];
+}));
+const SOAR_MIRRORED = Object.fromEntries(Object.entries(SOAR_POSES).filter(([, p]) => p.hold).map(([id, p]) => [id, mirrorPose(p)]));
+const soarPose = (id, hand) => (hand === 1 && SOAR_MIRRORED[id]) || SOAR_POSES[id] || SOAR_POSES.incendio;
 const SOAR_FADE = [3, 13]; // m/s of fall over which it goes
 
 const _pose = new Array(15).fill(0);
@@ -495,6 +507,7 @@ export function animate(rig, dt, s) {
   let headTrack = 1; // how much the head counters the trunk (0 while tucking)
   let w = 16, z = 0.85; // limb spring for this mode
   let falling = 0; // how much of a fall the loose limbs feel (ragdoll.js)
+  let held = 0, heldPitch = 0, heldRoll = 0; // a soar that keeps its shape (SOAR_POSES hold, pitch, roll)
   let aimR = false, aimL = false;
   let aimTarget = null;
   let zipArm = null;
@@ -543,6 +556,7 @@ export function animate(rig, dt, s) {
   // letting go of a latched swing opens into the soar; the release flip may come first, anything else ends it
   if (s.swinging) {
     rig._soaring = !s.zipping && (s.swingLatched ?? true) && move !== MOVE.HANG;
+    rig._soarHand = s.swingHand; // the arm that held the line stays high
     rig._releaseFlip = undefined;
   } else if (rig._soaring) {
     if (rig._releaseFlip === undefined) rig._releaseFlip = jumpKey; // a flip already going as the line is dropped
@@ -1130,11 +1144,12 @@ export function animate(rig, dt, s) {
     const u = clamp(s.jump.u ?? 0, 0, 1);
     sampleJumpPose(jumpSpec, u, _jumpPose);
     if (rig._soaring) { // the release flip opens straight out into the soar
-      const soar = SOAR_POSES[charId] || SOAR_POSES.incendio;
+      const soar = soarPose(charId, rig._soarHand);
       const k = rig._soar = smooth(0.6, 0.95, u) * (1 - smooth(SOAR_FADE[0], SOAR_FADE[1], fallSpd));
       for (const key of AIR_KEYS) _jumpPose[key] += (soar[key] - _jumpPose[key]) * k;
       _jumpPose.lLegY += (-soar.kneeOut - _jumpPose.lLegY) * k;
       _jumpPose.rLegY += (soar.kneeOut - _jumpPose.rLegY) * k;
+      held = k * (soar.hold ?? 0); heldPitch = soar.pitch ?? 0; heldRoll = soar.roll ?? 0;
     }
     lArm = _jumpPose.lArm; rArm = _jumpPose.rArm;
     lArmZ = _jumpPose.lArmZ; rArmZ = _jumpPose.rArmZ;
@@ -1174,8 +1189,9 @@ export function animate(rig, dt, s) {
     const spreadW = rig._spread;
     const airSpeed = Math.hypot(s.hSpeed, vy);
     const wind = smooth(10, 52, airSpeed);
-    const soar = SOAR_POSES[charId] || SOAR_POSES.incendio;
+    const soar = soarPose(charId, rig._soarHand);
     const soarW = rig._soar * (1 - diveW) * (1 - spreadW);
+    held = soarW * (soar.hold ?? 0); heldPitch = soar.pitch ?? 0; heldRoll = soar.roll ?? 0;
     falling = freeAir ? (1 - diveW) * (1 - 0.8 * soarW) : 0; // a dive or a soar is held tight; tricks and flips pose every limb
 
     // Blend base neutral progression (rise -> fall -> term), then blend toward dive or spread
@@ -1201,7 +1217,7 @@ export function animate(rig, dt, s) {
     lLegY = -soar.kneeOut * soarW; rLegY = soar.kneeOut * soarW;
     hipsY = (rLeg - lLeg) * 0.08 * (1 - diveW * 0.6 - spreadW * 0.5);
     const sv = s.swingVariant ?? 0;
-    const soarVar = sv === 1 ? 1 : sv === 2 ? -1 : 0;
+    const soarVar = (sv === 1 ? 1 : sv === 2 ? -1 : 0) * (1 - held);
     if (soarW > 0.01 && soarVar !== 0) {
       twist += 0.14 * soarVar * soarW;
       headY -= 0.12 * soarVar * soarW;
@@ -1242,7 +1258,7 @@ export function animate(rig, dt, s) {
       const cy2 = Math.sin(ph * 0.61 + 1.3); // incommensurate wave so motion never looks looped
       const cyLag1 = Math.sin(ph - 0.65);    // elbows/knees trail shoulders/hips
       const cyLag2 = Math.sin(ph - 1.25);    // wrists/ankles feather behind
-      const sw = neutralW * ap.swayAmp * (0.65 + 0.45 * fallMed) * (1 - 0.65 * soarW);
+      const sw = neutralW * ap.swayAmp * (0.65 + 0.45 * fallMed) * (1 - 0.65 * soarW) * (1 - 0.6 * held);
 
       // Living spine S-curve & subtle weightless float roll
       hipsY += (cy * 0.14 + cy2 * 0.08) * sw;
@@ -1354,13 +1370,14 @@ export function animate(rig, dt, s) {
       if (neutralW > 0.01) {
         // the trunk throws itself into the turn, chest first; the arms follow late
         const late = rig._airSteerLag;
+        const bend = neutralW * (1 - 0.85 * held); // a held soar banks in one piece
         bodyRoll -= ax * 0.26 * neutralW;
-        hipsY += ax * 0.16 * neutralW;
-        torsoZ -= ax * 0.24 * neutralW;
-        twist += ax * 0.34 * neutralW;
-        lArm += late * 0.18 * neutralW; rArm -= late * 0.18 * neutralW;
-        lean += az * 0.16 * neutralW;
-        lLeg -= az * 0.14 * neutralW; rLeg += az * 0.12 * neutralW;
+        hipsY += ax * 0.16 * bend;
+        torsoZ -= ax * 0.24 * bend;
+        twist += ax * 0.34 * bend;
+        lArm += late * 0.18 * bend; rArm -= late * 0.18 * bend;
+        lean += az * 0.16 * bend;
+        lLeg -= az * 0.14 * bend; rLeg += az * 0.12 * bend;
       }
     }
 
@@ -1547,9 +1564,10 @@ export function animate(rig, dt, s) {
   gaze.w = damp(gaze.w, gazeOn, dt, 6);
   if (gaze.w > 0.01 && move !== MOVE.PERCH) {
     // the chest gives a little, the neck does the rest
-    if (!atkSpec) twist += gaze.yaw * 0.2 * gaze.w;
-    headY += (gaze.yaw - (hips.rotation.y + torso.rotation.y) * 0.4 - headY) * gaze.w;
-    headX += (gaze.pitch - torso.rotation.x * 0.5 - headX) * gaze.w;
+    const gw = gaze.w * (1 - 0.85 * held);
+    if (!atkSpec) twist += gaze.yaw * 0.2 * gw;
+    headY += (gaze.yaw - (hips.rotation.y + torso.rotation.y) * 0.4 - headY) * gw;
+    headX += (gaze.pitch - torso.rotation.x * 0.5 - headX) * gw;
   }
 
   if (land > 0.01 && s.grounded && !atkSpec) {
@@ -1682,6 +1700,8 @@ export function animate(rig, dt, s) {
       rollT = clamp(bodyRoll + turnRoll, -0.55, 0.55) * uprightness;
     }
   }
+  rollT += heldRoll * held;
+  rig._held = held;
   rig._prevYaw = yaw;
   rig._wasSwing = Boolean(s.swinging && !s.zipping && !atkSpec && move !== MOVE.HANG);
   // carry rotational inertia out of a latched swing release into free air
@@ -1705,7 +1725,8 @@ export function animate(rig, dt, s) {
   rig._flip = totalFlip;
   // the whole body tips into a start and back against a stop, then rocks upright
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(mo.fwd / 45, -1, 1) * (mo.fwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
-  const pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
+  let pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
+  pitchT += (heldPitch - pitchT) * held;
   g.rotation.x = damp(g.rotation.x - rig._flipPrev, pitchT, dt, posed || zipPose ? 18 : 10) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
   g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : (s.climbing ? 11 : 9), s.climbing ? 0.88 : 0.8, !posed);
@@ -1959,7 +1980,7 @@ function updateContact(rig, dt, s, p) {
   else if (tumbling) shape = 'loose';
   else if ((onGround || wallRun) && p.moving) shape = 'loose';
   else if (!onGround && !s.climbing && !s.swinging) {
-    if ((rig._spread ?? 0) > 0.35) shape = 'splay';
+    if ((rig._spread ?? 0) > 0.35 || rig._held > 0.35) shape = 'splay';
     else if ((rig._dive ?? 0) > 0.35) shape = 'blade';
     else if ((s.vy ?? 0) < -22) shape = 'splay';
   }

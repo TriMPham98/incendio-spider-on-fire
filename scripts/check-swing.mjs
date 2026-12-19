@@ -371,7 +371,7 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
     check(`${charId} hand ${hand} climb: free arm cocked out (rad)`, free, 0.7, 1.7);
     const coast = (from) => (i) => ({ swinging: false, vy: from - GRAVITY * i * dt });
     step(24, coast(8)); // still close to the top
-    check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, 1.6);
+    check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, charId === 'peter' ? 2.3 : 1.6); // peter's elbows go above the shoulder
     check(`${charId} hand ${hand} coast: knees apart (rad)`, knees(), 0.35, 1.2);
     step(60, { swinging: false, vy: -20 });
     check(`${charId} hand ${hand} coast: gone in the fall`, rig._soar, 0, 0.02);
