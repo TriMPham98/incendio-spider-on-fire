@@ -33,7 +33,7 @@ function beam(a, b, r, _color, depth) {
   const mid = start.lerp(end, 0.5);
   geo(g.translate(mid.x, mid.y, mid.z));
 }
-buildCathedral(scene, { box, solid, geo, beam, collider, pool() {} }, () => 0.5);
+buildCathedral(scene, { box, inlay: box, solid, geo, beam, collider, pool() {} }, () => 0.5);
 
 const ray = new THREE.Raycaster(), from = new THREE.Vector3(), dir = new THREE.Vector3();
 // Distance the chest is behind the first drawn surface met on the way in along `into`.

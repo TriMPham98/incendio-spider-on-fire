@@ -90,6 +90,7 @@ export function createCity(scene) {
   for (const k of Object.keys(V)) wallBuckets[k] = [];
   const trimShadowGeos = [];
   const trimDetailGeos = [];
+  const inlayGeos = [[], []]; // thin finishes laid on a floor: a runner, and the trim laid on that
   const roofs = [];
   const metalGeos = [];
   const glowGeos = [];
@@ -381,6 +382,9 @@ export function createCity(scene) {
         : trimShadowGeos;
     addBox(bucket, x - w / 2, y, z - d / 2, w, h, d, color);
   };
+  // Millimetres above the floor, a few hundred metres off they lose to it in the depth buffer: these are drawn
+  // a little nearer than they are, one layer over another.
+  const inlay = (x, y, z, w, h, d, color, layer = 0) => addBox(inlayGeos[layer], x - w / 2, y, z - d / 2, w, h, d, color);
   const collider = (x, y, z, w, h, d) => collideBox(x - w / 2, y, z - d / 2, w, h, d);
   function solid(x, y, z, w, h, d, color) {
     box(x, y, z, w, h, d, color);
@@ -407,7 +411,7 @@ export function createCity(scene) {
   }
   const lights = lightPools(scene);
   const poles = [];
-  const kit = { poles, box, collider, solid, beam, geo, pool: lights.pool };
+  const kit = { poles, box, inlay, collider, solid, beam, geo, pool: lights.pool };
   const signs = [];
   const signPositions = [];
   const sidewalkSlabs = [];
@@ -806,6 +810,12 @@ export function createCity(scene) {
   }
   commitBucket(trimShadowGeos, trimMat, true, true);
   commitBucket(trimDetailGeos, trimMat, false, true);
+  inlayGeos.forEach((geos, layer) => {
+    const mat = trimMat.clone();
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = mat.polygonOffsetUnits = -2 * (layer + 1);
+    commitBucket(geos, mat, false, true);
+  });
   commitBucket(metalGeos, metalMat, false, true);
   enableReflection(commitBucket(glowGeos, glowMat, false, false));
 
