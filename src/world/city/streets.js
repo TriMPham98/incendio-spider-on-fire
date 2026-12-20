@@ -14,43 +14,84 @@ const shops = [
   ['METRO RECORDS', '#271741', '#ff6592', 0x673362],
   ['PARK FLORIST', '#143a35', '#f9f0d2', 0x207668],
 ];
-// Metres of the lettered face of a shop fascia and of a street blade.
+// Metres of the lettered face of a shop fascia.
 const FASCIA = { w: 11.65, h: 1.13 };
-const BLADE = { w: 2.7, h: 0.59 };
-const names = ['E 51 St', 'E 49 St', '5 Av', 'Madison Av'];
+// The cathedral fills the block from 5 Av to Madison Av and 50 St to 51 St.
+// Green blades in the city's style: as long as the name needs, with a small raised St or Av.
+const BLADE = { h: 0.6, depth: 0.05, corner: 0.06 };
+const blades = [
+  ['W 51', 'St', 2.05],
+  ['E 51', 'St', 1.95],
+  ['W 50', 'St', 2.05],
+  ['E 50', 'St', 1.95],
+  ['5', 'Av', 1.4],
+  ['Madison', 'Av', 2.75],
+].map(([name, suffix, w]) => ({ name, suffix, w }));
+const GREEN = '#00613f';
+// Fifth Avenue is where the numbered streets change from West to East.
+const streetBlade = (avenue, cross, dx) => cross * 2 + (avenue === 0 && dx < 0 ? 0 : 1);
+const avenueBlade = (avenue) => 4 + avenue;
+
+function bladeShape(w) {
+  const x = w / 2, y = BLADE.h / 2, r = BLADE.corner;
+  return new THREE.Shape()
+    .moveTo(r - x, -y)
+    .lineTo(x - r, -y).quadraticCurveTo(x, -y, x, r - y)
+    .lineTo(x, y - r).quadraticCurveTo(x, y, x - r, y)
+    .lineTo(r - x, y).quadraticCurveTo(-x, y, -x, y - r)
+    .lineTo(-x, r - y).quadraticCurveTo(-x, -y, r - x, -y);
+}
 
 function lettering(scene) {
+  const stride = 160;
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
-  canvas.height = 2048;
+  canvas.height = stride * (shops.length + blades.length);
   const ctx = canvas.getContext('2d');
-  const rows = [...shops, ...names.map((name) => [name, '#075539', '#effff6'])];
-  const stride = 160;
-  rows.forEach(([name, back, ink], i) => {
-    const street = i >= shops.length;
-    const face = street ? BLADE : FASCIA;
-    // Draw in the proportions of the finished sign, squeezed into the row, so letters are not stretched.
-    const W = ((stride - 6) * face.w) / face.h;
+  // Draw in the proportions of the finished sign, squeezed into the row, so letters are not stretched.
+  function row(i, w, h, back, draw) {
+    const W = ((stride - 6) * w) / h;
     ctx.save();
     ctx.translate(0, stride * i);
     ctx.scale(canvas.width / W, 1);
     ctx.fillStyle = back;
     ctx.fillRect(0, 0, W, stride);
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = street ? 6 : 3;
+    draw(W);
+    ctx.restore();
+  }
+  shops.forEach(([name, back, ink], i) => row(i, FASCIA.w, FASCIA.h, back, (W) => {
+    ctx.strokeStyle = ctx.fillStyle = ink;
+    ctx.lineWidth = 3;
     ctx.strokeRect(11, 10, W - 22, 140);
-    ctx.fillStyle = ink;
-    ctx.font = street ? 'bold 116px sans-serif' : i % 3 === 1 ? 'bold 98px Georgia' : '900 106px sans-serif';
+    ctx.font = i % 3 === 1 ? 'bold 98px Georgia' : '900 106px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.shadowColor = ink;
-    ctx.shadowBlur = street ? 0 : 12;
+    ctx.shadowBlur = 12;
     ctx.fillText(name, W / 2, 86, W - 70);
-    ctx.restore();
-  });
+  }));
+  blades.forEach(({ name, suffix, w }, i) => row(shops.length + i, w, BLADE.h, GREEN, (W) => {
+    ctx.strokeStyle = ctx.fillStyle = '#f4faf6';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(10, 11, W - 20, 138, 10);
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const big = 'bold 122px Arial, Helvetica, sans-serif', small = 'bold 74px Arial, Helvetica, sans-serif';
+    ctx.font = small;
+    const suffixW = ctx.measureText(suffix).width;
+    ctx.font = big;
+    const nameW = ctx.measureText(name).width, gap = 18;
+    const x = (W - nameW - gap - suffixW) / 2;
+    ctx.fillText(name, x, 124);
+    // The small letters hang from the cap line of the large ones.
+    ctx.font = small;
+    ctx.fillText(suffix, x + nameW + gap, 90);
+  }));
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  map.anisotropy = 8;
   // The lettering lies a centimetre or two off its backing: bias it forward so it never flickers from afar.
   const labelMat = new THREE.MeshBasicMaterial({
     map,
@@ -59,11 +100,21 @@ function lettering(scene) {
     polygonOffsetUnits: -4,
   });
   const pieces = [];
-  function place(index, x, y, z, w, h, angle) {
-    const g = new THREE.PlaneGeometry(w, h).rotateY(angle).translate(x, y, z);
+  function add(g, index, x, y, z, angle) {
     const uv = g.attributes.uv;
-    for (let i = 0; i < 4; i++) uv.setY(i, 1 - (index * stride + 3 + (1 - uv.getY(i)) * (stride - 6)) / canvas.height);
-    pieces.push(g);
+    for (let i = 0; i < uv.count; i++)
+      uv.setY(i, 1 - (index * stride + 3 + (1 - uv.getY(i)) * (stride - 6)) / canvas.height);
+    pieces.push(g.rotateY(angle).translate(x, y, z));
+  }
+  function shop(index, x, y, z, angle) {
+    add(new THREE.PlaneGeometry(FASCIA.w, FASCIA.h), index, x, y, z, angle);
+  }
+  function blade(index, x, y, z, angle) {
+    const { w } = blades[index];
+    const g = new THREE.ShapeGeometry(bladeShape(w), 4);
+    const { position, uv } = g.attributes;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, position.getX(i) / w + 0.5, position.getY(i) / BLADE.h + 0.5);
+    add(g, shops.length + index, x, y, z, angle);
   }
   function finish() {
     const mesh = enableReflection(new THREE.Mesh(mergeGeometries(pieces), labelMat));
@@ -71,25 +122,35 @@ function lettering(scene) {
     mesh.matrixAutoUpdate = false;
     scene.add(mesh);
   }
-  return { place, finish };
+  return { shop, blade, finish };
 }
 
 export function dressStreets(scene, { box, geo, pool, collider }) {
   const labels = lettering(scene);
   const iron = 0x212637;
+  // A thin double-sided plate; at angle 0 it runs along x and faces +z and -z.
+  function blade(index, x, y, z, angle) {
+    const plate = new THREE.ExtrudeGeometry(bladeShape(blades[index].w), {
+      depth: BLADE.depth, bevelEnabled: false, curveSegments: 4,
+    });
+    geo(plate.translate(0, 0, -BLADE.depth / 2).rotateY(angle).translate(x, y, z), GREEN);
+    const out = BLADE.depth / 2 + 0.012;
+    for (const a of [angle, angle + Math.PI])
+      labels.blade(index, x + Math.sin(a) * out, y, z + Math.cos(a) * out, a);
+  }
   for (const [i, street] of WORLD.streets.entries())
     for (const [j, cross] of WORLD.streets.entries()) {
       for (const dx of [-1, 1])
         for (const dz of [-1, 1]) {
           const x = street + dx * 11.5,
             z = cross + dz * 11.5;
-          box(x, 5.6, z, 0.13, 1.27, 0.13, iron);
-          box(x, 5.85, z, 2.7, 0.6, 0.14, 0x075539);
-          box(x, 6.49, z, 0.14, 0.6, 2.7, 0x075539);
-          for (const s of [-1, 1]) {
-            labels.place(shops.length + j, x, 6.15, z + s * 0.08, BLADE.w, BLADE.h, s === 1 ? 0 : Math.PI);
-            labels.place(shops.length + 2 + i, x + s * 0.08, 6.79, z, BLADE.w, BLADE.h, (s * Math.PI) / 2);
-          }
+          // Each blade runs along the street it names. The post stops below the lower one and
+          // brackets grip the plates by their edges, so nothing crosses the lettering.
+          box(x, 5.6, z, 0.13, 0.22, 0.13, iron);
+          box(x, 5.8, z, 0.34, 0.09, 0.12, iron);
+          blade(streetBlade(i, j, dx), x, 6.15, z, 0);
+          box(x, 6.42, z, 0.12, 0.13, 0.12, iron);
+          blade(avenueBlade(i), x, 6.82, z, Math.PI / 2);
         }
     }
 
@@ -101,7 +162,7 @@ export function dressStreets(scene, { box, geo, pool, collider }) {
       box(x + nz * u + nx * v, y, z - nx * u + nz * v, nx ? d : w, h, nx ? w : d, col, lit);
     }
     panel(0, 3.96, 0.18, 12, 1.24, 0.36, iron);
-    labels.place(index, x + nx * 0.38, 4.57, z + nz * 0.38, FASCIA.w, FASCIA.h, angle);
+    labels.shop(index, x + nx * 0.38, 4.57, z + nz * 0.38, angle);
     panel(0, 3.64, 0.84, 12, 0.23, 1.7, awning);
     panel(0, 3.37, 1.64, 12, 0.45, 0.13, awning);
     for (let k = -5.75; k < 6; k += 1) {
