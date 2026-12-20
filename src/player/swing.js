@@ -154,6 +154,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const downSurface = new THREE.Vector3();
   const downNormal = new THREE.Vector3(0, 1, 0);
   let downOK = false, downBox = null, downFloor = false;
+  const spireTarget = new THREE.Vector3();   // spire crown targeted by RMB/Q zip
+  const spireSurface = new THREE.Vector3();
+  const spireNormal = new THREE.Vector3(0, 1, 0);
+  let spireOK = false, spireBox = null, spireDown = false, spireZipCommitted = false;
   let zipDown = false, zipFloor = false;     // the current zip goes down / lands feet first on a floor
   const ropeDir = new THREE.Vector3(0, 1, 0); // anchor -> hand, unit
 
@@ -242,7 +246,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Returns the blocking box between two points, or null.
   // Only ignores tiny endpoint grazes (< 0.04 m from `to`, or < 0.16 m on `ignoreBox`)
   // so webs never slice through walls, corners, or thin parapets.
-  function blocked(from, to, ignoreBox = null) {
+  function blocked(from, to, ignoreBox = null, ignoreSameSpire = false) {
     _d.subVectors(to, from);
     const d = _d.length();
     if (d < 0.12) return null;
@@ -250,6 +254,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const h = grid.raycast(from, _d, d - 0.04);
     if (!h) return null;
     if (h.box === ignoreBox && h.distance > d - 0.16) return null;
+    if (ignoreBox?.spire && h.box.spire === ignoreBox.spire && (ignoreSameSpire || h.distance > d - 0.85)) return null;
     lastBlockY = h.point.y;
     lastBlockPt.copy(h.point);
     lastBlockN.copy(h.normal);
@@ -319,6 +324,19 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           }
         }
       }
+      if (hb?.spire?.tipBox) {
+        const sp = hb.spire;
+        _p.set(sp.x, sp.y + 0.16, sp.z);
+        previewSurface.set(sp.x, sp.y + 0.02, sp.z);
+        const dist = _p.distanceTo(hand);
+        if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE &&
+            !blocked(hand, _p, sp.tipBox) && !blocked(hand, previewSurface, sp.tipBox)) {
+          out.copy(_p);
+          previewBox = sp.tipBox;
+          previewNormal.set(0, 1, 0);
+          return true;
+        }
+      }
       if (hb) {
         previewSurface.copy(_surf).addScaledVector(_nTmp, 0.025);
         if (pointInsideAnyBox(previewSurface, 0.005)) {
@@ -380,6 +398,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     for (let j = 0; j < nc; j++) {
       let b = candB[j];
+      if (b.spire?.tipBox) {
+        const sp = b.spire;
+        _p.set(sp.x, sp.y + 0.16, sp.z);
+        previewSurface.set(sp.x, sp.y + 0.02, sp.z);
+        const dist = _p.distanceTo(hand);
+        if (dist <= P.AUTO_RANGE + 4 && dist >= P.MIN_ROPE &&
+            !blocked(hand, _p, sp.tipBox, true) && !blocked(hand, previewSurface, sp.tipBox, true)) {
+          out.copy(_p);
+          previewBox = sp.tipBox;
+          previewNormal.set(0, 1, 0);
+          return true;
+        }
+        continue;
+      }
       let cx = candX[j], cz = candZ[j];
       // Resolve interior roof picks or overhanging parapets onto the actual front-facing outer lip
       for (let snap = 0; snap < 2; snap++) {
@@ -453,7 +485,51 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       && !blocked(hand, downSurface, downBox);
   }
 
-  function attach(ctx, p, box, zip, down = false) {
+  // Spire zip: aiming at or near any spire/pinnacle crown lets RMB/Q zip straight to a perch on it
+  // from above, level (spire-to-spire), or below.
+  function pickSpireZip(ctx) {
+    const spires = grid.spires;
+    if (!spires || !spires.length) return false;
+    const pos = ctx.pos;
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    camera.getWorldDirection(_f);
+    const directHit = grid.raycast(camera.position, _f, P.MAX_RAY + 14);
+    const directSpire = directHit?.box?.spire ?? null;
+    const wallDist = directHit && !directSpire ? directHit.distance : Infinity;
+    let best = null, bestAngle = 0.14; // ~8 deg aim cone around crosshair
+    for (let i = 0; i < spires.length; i++) {
+      const sp = spires[i];
+      if (!sp.tipBox) continue;
+      _p.set(sp.x, sp.y + 0.16, sp.z);
+      const hd = hand.distanceTo(_p);
+      if (hd < 3.0 || hd > P.MAX_RAY) continue;
+      const dy = _p.y - hand.y;
+      if (dy > 0 && Math.sqrt(GRAVITY * (dy + hd)) > 48) continue; // ensure reachable in one zip arc
+      _s.subVectors(_p, camera.position);
+      const t = _s.dot(_f);
+      if (t <= 2.0) continue;
+      const isDirect = sp === directSpire;
+      if (!isDirect && wallDist + 1.5 < t) continue;
+      const perpSq = Math.max(0, _s.lengthSq() - t * t);
+      const perp = Math.sqrt(perpSq);
+      const ang = isDirect ? 0 : perp / t;
+      if (!isDirect && (perp > 5.5 || ang >= bestAngle)) continue;
+      _surf.set(sp.x, sp.y + 0.02, sp.z);
+      if (blocked(camera.position, _p, sp.tipBox, true) || blocked(hand, _p, sp.tipBox, true) || blocked(hand, _surf, sp.tipBox, true)) continue;
+      best = sp;
+      bestAngle = ang;
+      if (isDirect) break;
+    }
+    if (!best) return false;
+    spireTarget.set(best.x, best.y + 0.16, best.z);
+    spireSurface.set(best.x, best.y + 0.02, best.z);
+    spireNormal.set(0, 1, 0);
+    spireBox = best.tipBox;
+    spireDown = pos.y - best.y >= P.ZIP_DOWN_DROP;
+    return true;
+  }
+
+  function attach(ctx, p, box, zip, down = false, surface = null, normal = null) {
     let f;
     if (typeof ctx.facing === 'number') {
       f = ctx.facing;
@@ -476,8 +552,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     anchor.copy(p); finalAnchor.copy(p);
     anchorBox = box;
-    anchorSurface.copy(down ? downSurface : previewSurface);
-    anchorNormal.copy(down ? downNormal : previewNormal);
+    anchorSurface.copy(surface ?? (down ? downSurface : previewSurface));
+    anchorNormal.copy(normal ?? (down ? downNormal : previewNormal));
     if (anchorSurface.distanceToSquared(finalAnchor) > 4.0) anchorSurface.copy(finalAnchor);
     shotVel.copy(ctx.vel);
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
@@ -489,9 +565,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const maxFire = zip ? P.MAX_FIRE_TIME : P.SWING_MAX_FIRE_TIME;
     fireTime = THREE.MathUtils.clamp(initDist / webSpd, minFire, maxFire);
     attached = true; zipping = zip; wrapped = false; wrapCount = 0; leftGround = !ctx.grounded;
+    spireZipCommitted = Boolean(zip && box?.spire);
     latched = false; latchAge = 0;
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
-    zipDown = down; zipFloor = down && downFloor;
+    zipDown = down; zipFloor = down && (box?.spire ? true : downFloor);
     age = 0; extend = 0; tension = 0; wallT = 0; stuckT = 0;
     attachCount++;
     shotSeed = attachCount * 1.73 + 0.31;
@@ -531,6 +608,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       activeSplatId = -1;
     }
     attached = false; zipping = false; wrapped = false; wrapCount = 0; leftGround = false;
+    spireZipCommitted = false;
     latched = false; latchAge = 0;
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
     hanging = false; pointLaunchWindow = false;
@@ -643,10 +721,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Runs both while the web is in flight (!latched) and while latched so fast swings never clip through walls.
   function checkRope() {
     if (zipWebReleased) return true;
+    const sameSpire = Boolean(zipping && anchorBox?.spire);
     for (let iter = 0; iter <= MAX_WRAPS; iter++) {
       const toBox = wrapCount === 0 ? anchorBox : null;
-      let hb = blocked(hand, anchor, toBox);
-      if (!hb && wrapCount === 0) hb = blocked(hand, anchorSurface, anchorBox);
+      let hb = blocked(hand, anchor, toBox, sameSpire);
+      if (!hb && wrapCount === 0) hb = blocked(hand, anchorSurface, anchorBox, sameSpire);
       if (!hb) break;
       if (wrapCount >= MAX_WRAPS || zipDown) return false;
       if (!findWrapCorner(hand, anchor, hb, toBox, _vc, wrapCount === 0, 0.25)) return false;
@@ -662,8 +741,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     while (wrapCount > 0) {
       const prevPivot = wrapCount > 1 ? wraps[wrapCount - 2] : finalAnchor;
       const prevBox = wrapCount === 1 ? anchorBox : null;
-      if (blocked(hand, prevPivot, prevBox)) break;
-      if (wrapCount === 1 && blocked(hand, anchorSurface, anchorBox)) break;
+      if (blocked(hand, prevPivot, prevBox, sameSpire)) break;
+      if (wrapCount === 1 && blocked(hand, anchorSurface, anchorBox, sameSpire)) break;
       wrapCount--;
       if (latched) L += wrapSegLen[wrapCount];
       anchor.copy(prevPivot);
@@ -715,20 +794,22 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     // Upward / forward slingshot: aim slightly above roof parapets so the true parabola crests cleanly to vault.
-    const liftY = anchorBox && finalAnchor.y > anchorBox.max.y - 3.5 ? 1.1 : 0;
+    const isSpire = Boolean(anchorBox?.spire);
+    const liftY = isSpire ? 0.55 : (anchorBox && finalAnchor.y > anchorBox.max.y - 3.5 ? 1.1 : 0);
     const effDy = dy + liftY;
     const effDist = Math.hypot(dh, effDy);
     const tOpt = Math.sqrt((2 * effDist) / GRAVITY);
     const tBrisk = effDist / P.ZIP_MAX_SPEED;
     const climbFrac = Math.max(0, Math.min(1, effDy / Math.max(1, effDist)));
-    const T = Math.max(0.24, Math.min(2.15, tBrisk + (tOpt - tBrisk) * (0.45 + 0.55 * climbFrac)));
+    const T = Math.max(0.24, Math.min(isSpire ? 2.6 : 2.15, tBrisk + (tOpt - tBrisk) * (0.45 + 0.55 * climbFrac)));
     let vx = dx / T, vz = dz / T, vy = (effDy + 0.5 * GRAVITY * T * T) / T;
     const spd0 = Math.hypot(vx, vy, vz);
     const dragComp = 1 + 0.48 * DRAG.SWING * spd0 * T;
     vx *= dragComp; vy *= dragComp; vz *= dragComp;
     const spd = Math.hypot(vx, vy, vz);
-    if (spd > P.ZIP_LAUNCH_CAP) {
-      const sc = P.ZIP_LAUNCH_CAP / spd;
+    const cap = isSpire ? 52 : P.ZIP_LAUNCH_CAP;
+    if (spd > cap) {
+      const sc = cap / spd;
       vx *= sc; vy *= sc; vz *= sc;
     }
     out.set(vx, vy, vz);
@@ -920,6 +1001,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     stuckT = (latched && latchAge > 0.35 && vel.lengthSq() < 4) ? stuckT + dt : 0;
     const stuck = stuckT > 0.35; // genuinely snagged on a ledge, not momentarily zero at a jump reversal apex
     const onWall = contact && close && !zipFloor;
+    if (anchorBox?.spire && (landed || (latched && (d < 4.8 || (d < 6.5 && vel.dot(_d) <= 0))) || (contact && d < 8.5))) {
+      vault(ctx);
+      return true;
+    }
     if (!landed && !stuck && !onWall && !(latched && close && (d < 0.6 || vel.dot(_d) < 0))) return false;
     needRepress = true; // a zip button still held must not yank straight off again
     if (onWall) ctx.meetWall(true);
@@ -946,7 +1031,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       hopWait = Math.max(0, hopWait - dt);
       attemptCd -= dt;
       previewTimer -= dt;
-      downOK = pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
+      spireOK = pickSpireZip(ctx);
+      downOK = !spireOK && pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
       if (!fire && !zip) { needRepress = false; missArmed = false; }
       if (firePressed || zipPressed) missArmed = true;
@@ -962,7 +1048,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
             }
           }
         } else if (hopWait <= 0 && attemptCd <= 0) {
-          if (zip && downOK) {
+          if (zip && spireOK) {
+            if (!resources || resources.trySpendZip(handSide())) {
+              attach(ctx, spireTarget, spireBox, true, spireDown, spireSurface, spireNormal);
+            } else {
+              attemptCd = 0.18;
+              missArmed = false;
+            }
+          } else if (zip && downOK) {
             if (!resources || resources.trySpendZip(handSide())) {
               attach(ctx, downTarget, downBox, true, true);
             } else {
@@ -988,12 +1081,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (!attached) return false;
     }
 
-    if (spacePressed || (!fire && !zip)) {
+    if (spacePressed || (spireZipCommitted ? firePressed : (!fire && !zip))) {
       let isLaunch = false;
       if (spacePressed) {
         needRepress = true; // no re-grab until fire is pressed again
-        // Pressing Space right as an upward roof-edge zip arrives triggers a timed Point Launch!
-        if (zipping && !zipDown && latched && anchorBox && finalAnchor.y > anchorBox.max.y - 3.5) {
+        // Pressing Space right as an upward roof-edge or spire zip arrives triggers a timed Point Launch!
+        if (zipping && latched && anchorBox && (anchorBox.spire || (!zipDown && finalAnchor.y > anchorBox.max.y - 3.5))) {
           hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
           if (hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST && ctx.tryPointLaunch?.(finalAnchor, ctx.vel.length())) {
             release(ctx, false);
@@ -1006,8 +1099,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       return false;
     }
     if (zip && !zipping) {
-      if (!resources || resources.trySpendZip(handSide())) zipping = true;
-    } else if (!zip) {
+      if (!resources || resources.trySpendZip(handSide())) {
+        zipping = true;
+        if (anchorBox?.spire) spireZipCommitted = true;
+      }
+    } else if (!zip && !spireZipCommitted) {
       zipping = false;
     }
     lastTension = tension;
@@ -1033,7 +1129,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       hand.set(ctx.pos.x, ctx.pos.y + (zipFloor ? 0 : P.BODY_HEIGHT), ctx.pos.z);
       zipFlightTime = solveZipLaunch(hand, finalAnchor, zipDown, _launchVel);
       // Final crisp wrist-snap completion into the exact ballistic launch vector, then zero rope forces afterward
-      ctx.vel.lerp(_launchVel, 0.45);
+      ctx.vel.lerp(_launchVel, spireZipCommitted ? 0.95 : 0.45);
       zipWebReleased = true;
       zipDetachPending = true;
       detachVel.copy(ctx.vel);
@@ -1042,12 +1138,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     if (zipping && zipDown && arriveDown(ctx, contact, dt)) return false;
 
-    // Check roof-edge arrival / vault BEFORE generic wall contact so ballistic rooftop arcs vault cleanly
+    // Check roof-edge / spire arrival & vault BEFORE generic wall contact so ballistic arcs land cleanly
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
-    const dFinal = hand.distanceTo(finalAnchor);
-    const arriveDist = zipWebReleased ? P.ZIP_ARRIVE + 0.9 : P.ZIP_ARRIVE;
-    if (zipping && !zipDown && latched && dFinal < arriveDist) {
-      if (anchorBox && finalAnchor.y > anchorBox.max.y - 3.5) vault(ctx); else release(ctx, false);
+    const dFinal = Math.min(hand.distanceTo(finalAnchor), ctx.pos.distanceTo(finalAnchor));
+    const arriveDist = spireZipCommitted ? 4.8 : (zipWebReleased ? P.ZIP_ARRIVE + 0.9 : P.ZIP_ARRIVE);
+    const spireClosest = spireZipCommitted && latched && dFinal < 6.5 && _d.subVectors(finalAnchor, hand).dot(ctx.vel) <= 0;
+    const spireBrush = spireZipCommitted && contact && dFinal < 8.5;
+    if (zipping && !zipDown && latched && (dFinal < arriveDist || spireClosest || spireBrush)) {
+      if (anchorBox && (anchorBox.spire || finalAnchor.y > anchorBox.max.y - 3.5)) vault(ctx); else release(ctx, false);
       return false;
     }
 
@@ -1106,8 +1204,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // release cue: the rope brightens while letting go now would be a good release
     const qNow = zipping || ctx.vel.length() < 15 ? 0 : releaseQuality(ctx.vel);
     releaseHint += (qNow - releaseHint) * Math.min(1, dt * 14);
-    pointLaunchWindow = zipping && !zipDown && latched && Boolean(anchorBox)
-      && finalAnchor.y > anchorBox.max.y - 3.5
+    pointLaunchWindow = zipping && latched && Boolean(anchorBox)
+      && (anchorBox.spire || (!zipDown && finalAnchor.y > anchorBox.max.y - 3.5))
       && hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST;
 
     // end conditions
@@ -1161,7 +1259,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       reticle.scale.setScalar(Math.max(0.55, dist * 0.038) * pulse);
       reticle.material.color.setHex(0xffe885);
       reticle.lookAt(camera.position);
-    } else if (!attached && previewOK) {
+    } else if (!attached && previewOK && !(spireOK && preview.distanceToSquared(spireTarget) < 1.5)) {
       reticle.visible = true;
       reticle.position.copy(preview);
       const dist = camera.position.distanceTo(preview);
@@ -1176,10 +1274,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       reticle.material.color.setHex(0xeaf2ff);
       reticle.material.opacity = 0.52;
     }
-    downMark.visible = !attached && downOK;
+    downMark.visible = !attached && (spireOK || downOK);
     if (downMark.visible) {
-      downMark.position.copy(downTarget);
-      downMark.scale.setScalar(Math.max(0.45, camera.position.distanceTo(downTarget) * 0.032));
+      const markPos = spireOK ? spireTarget : downTarget;
+      downMark.position.copy(markPos);
+      downMark.scale.setScalar(Math.max(0.45, camera.position.distanceTo(markPos) * 0.032));
       downMark.lookAt(camera.position);
     }
 
@@ -1425,7 +1524,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       prevSpace = !!keys.Space;
       if (!prevFire) fireSpent = false;
       if (!prevFire && !prevZip) needRepress = false;
-      previewOK = downOK = false;
+      previewOK = downOK = spireOK = false;
       previewTimer = 0;
     },
     setPalette,

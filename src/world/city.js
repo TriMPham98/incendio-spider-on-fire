@@ -152,7 +152,9 @@ export function createCity(scene) {
 
   // collider from a box given like addBox (x0, y0, z0, w, h, d)
   function collideBox(x0, y0, z0, w, h, d) {
-    colliders.push(new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, y0 + h, z0 + d)));
+    const b = new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x0 + w, y0 + h, z0 + d));
+    colliders.push(b);
+    return b;
   }
 
   function wallGeo(bayW, vRep, x0, y0, z0, w, h, d, color, jitter, groundAO) {
@@ -285,6 +287,25 @@ export function createCity(scene) {
       );
       // Red FAA aviation obstruction light at spire tip
       addGeo(glowGeos, new THREE.SphereGeometry(0.32, 8, 6).translate(cx, yy + opts.spire + 0.2, cz), 0xff2233);
+      // Tapered shaft colliders up to the beacon crown so heroes can climb, zip, and perch on the spire
+      const steps = Math.max(4, Math.round(opts.spire / 2));
+      const stepH = opts.spire / steps;
+      const perchY = yy + opts.spire + 0.46;
+      const spireInfo = { x: cx, y: perchY, z: cz, radius: 0.30, tipBox: null };
+      const spireFrom = colliders.length;
+      for (let i = 0; i < steps; i++) {
+        const t = (i + 0.5) / steps;
+        const sw = Math.max(0.40, 2 * (0.45 + (0.16 - 0.45) * t));
+        const sy = yy + i * stepH;
+        const sh = i === steps - 1 ? perchY - sy : stepH;
+        const b = collideBox(cx - sw / 2, sy, cz - sw / 2, sw, sh, sw);
+        b.spire = spireInfo;
+        if (i === steps - 1) {
+          b.spireTip = true;
+          spireInfo.tipBox = b;
+        }
+      }
+      tagSurface(spireFrom, { surface: 'metal' });
     }
   }
 

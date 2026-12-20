@@ -53,10 +53,22 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   WORLD.mapFootprints.push({ x0: -15, x1: 15, z0: -29, z1: 16, h: 64, kind: 'landmark' });
 
   // Stack boxes inside a cone so a body meets the stone, not the air around it.
-  function pinnacle(x, y, z, radius, h) {
+  function pinnacle(x, y, z, radius, h, perchable = false) {
+    const orbR = Math.min(0.19, radius * 0.4);
+    const perchY = y + h + orbR * 0.72;
+    const spireInfo = perchable ? { x, y: perchY, z, radius: orbR, tipBox: null } : null;
     for (let i = 0; i < 3; i++) {
       const w = 1.4 * radius * (1 - (i + 0.5) / 3);
-      collider(x, y + (i * h) / 3, z, w, h / 3, w);
+      const sy = y + (i * h) / 3;
+      const sh = perchable && i === 2 ? perchY - sy : h / 3;
+      const b = collider(x, sy, z, w, sh, w);
+      if (spireInfo && b && typeof b === 'object') {
+        b.spire = spireInfo;
+        if (i === 2) {
+          b.spireTip = true;
+          spireInfo.tipBox = b;
+        }
+      }
     }
     spike(x, y, z, radius, h);
   }
@@ -120,7 +132,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     for (const dx of [-3.5, 3.5])
       for (const z of [8, 16]) {
         solid(x + dx, 1.38, z, 1, 38, 1, ivory);
-        pinnacle(x + dx, 39, z, 0.84, 5);
+        pinnacle(x + dx, 39, z, 0.84, 5, true);
       }
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
@@ -140,9 +152,19 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, trim);
     }
     // Follow the spire in short steps, no wider than the tower so a climber can pass the eaves.
+    const towerSpire = { x, y: 63.14, z: 12, radius: 0.19, tipBox: null };
     for (let i = 0; i < 20; i++) {
       const w = 2 * Math.min(3.8, (25 - i * 1.25) * 0.17);
-      collider(x, 38 + i * 1.25, 12, w, 1.25, w);
+      const sy = 38 + i * 1.25;
+      const sh = i === 19 ? towerSpire.y - sy : 1.25;
+      const b = collider(x, sy, 12, w, sh, w);
+      if (b && typeof b === 'object') {
+        b.spire = towerSpire;
+        if (i === 19) {
+          b.spireTip = true;
+          towerSpire.tipBox = b;
+        }
+      }
     }
     for (const y of [39, 48]) {
       const r = (63 - y) * 0.17;
@@ -165,10 +187,10 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
         }
       const bz = z - 3;
       masonry(18 * s, 0.18, bz, 1.3, 10, 1.4, pearl);
-      pinnacle(18 * s, 10, bz, 0.96, 4);
+      pinnacle(18 * s, 10, bz, 0.96, 4, true);
       raker([18 * s, 9, bz], [14.5 * s, 18, bz], 0.54, ivory, 8);
       solid(15 * s, 1.38, bz, 1.1, 23, 1.1, ivory);
-      pinnacle(15 * s, 24, bz, 0.8, 4);
+      pinnacle(15 * s, 24, bz, 0.8, 4, true);
       masonry(9 * s, 1.38, bz, 1, 14, 1, ivory);
       for (const y of [1.4, 14.5]) box(9 * s, y, bz, 1.5, 0.65, 1.5, trim);
       const rib = new THREE.QuadraticBezierCurve3(

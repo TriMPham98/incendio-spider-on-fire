@@ -26,17 +26,17 @@ const PROMPTS = {
 const PRAISE = { look: 'Good', swing: 'You are swinging', release: 'Clean release', zip: 'Zipped' };
 
 const CSS = `
-#tutorial { position: fixed; left: 50%; bottom: 17vh; z-index: 43; transform: translate(-50%, 8px); width: max-content; max-width: min(440px, 92vw); box-sizing: border-box; padding: 12px 20px 11px; border-radius: 12px; border: 1px solid rgba(255,255,255,.16); background: rgba(10,10,15,.8); box-shadow: 0 6px 24px rgba(0,0,0,.45); color: #fff; text-align: center; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; pointer-events: none; opacity: 0; transition: opacity .22s ease, transform .22s ease, border-color .15s ease; }
+#tutorial { position: fixed; left: 50%; bottom: 17vh; z-index: 43; transform: translate(-50%, 8px); width: max-content; max-width: min(460px, 92vw); box-sizing: border-box; padding: 11px 24px 12px; border-left: 6px solid var(--accent); background: rgba(8,10,22,.9); color: var(--text); font-family: var(--ui-font); pointer-events: none; opacity: 0; transition: opacity .22s ease, transform .22s ease, border-color .15s ease; }
 #tutorial.visible { opacity: 1; transform: translate(-50%, 0); }
 #tutorial.now { border-color: #ffb830; }
 #tutorial.done { border-color: #3be87a; }
-#tutorial .tu-line { font-size: 16px; font-weight: 650; line-height: 1.5; }
-#tutorial .tu-sub { margin-top: 2px; font-size: 12.5px; line-height: 1.4; color: rgba(255,255,255,.72); }
+#tutorial .tu-line { font-size: 24px; font-weight: 700; line-height: 1.3; }
+#tutorial .tu-sub { margin-top: 2px; font-size: 17px; font-weight: 600; line-height: 1.3; color: var(--text-dim); }
 #tutorial .tu-sub:empty { display: none; }
-#tutorial kbd { display: inline-block; padding: 1px 7px; margin: 0 2px; border-radius: 5px; border: 1px solid rgba(255,255,255,.3); border-bottom: 2px solid #ff7a24; background: rgba(255,255,255,.1); font: 700 .82em/1.5 inherit; font-family: inherit; }
-#tutorial .tu-dots { display: flex; justify-content: center; gap: 6px; margin-top: 8px; }
-#tutorial .tu-dots i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.24); }
-#tutorial .tu-dots i.on { background: #ff7a24; }
+#tutorial kbd { margin: 0 2px; vertical-align: 2px; }
+#tutorial .tu-dots { display: flex; gap: 5px; margin-top: 9px; }
+#tutorial .tu-dots i { width: 22px; height: 5px; transform: skewX(-12deg); background: rgba(206,216,255,.24); }
+#tutorial .tu-dots i.on { background: var(--accent); }
 @media (max-width: 1000px), (max-height: 520px) { #tutorial { bottom: auto; top: 14px; max-width: calc(100vw - 440px); min-width: 210px; } }
 @media (max-width: 660px) { #tutorial { top: 210px; max-width: 92vw; } }
 @media (prefers-reduced-motion: reduce) { #tutorial { transition: none; } }

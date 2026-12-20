@@ -1,8 +1,10 @@
 // In-game & title-screen menu controller for Incendio.
-// Two panes: an always-visible rail (Resume, sections, Respawn, Quit) and one
-// section at a time (Suit, Settings, Controls). Title mode exposes Settings and
+// Two panes: an always-visible rail (Resume, sections, Fullscreen, Respawn, Quit) and
+// one section at a time (Suit, Settings, Controls). Title mode exposes Settings and
 // Controls only. Also owns the "Click to continue" prompt shown whenever the
 // game is visible but the pointer is not captured.
+
+import { createFullscreen } from './fullscreen.js';
 
 const SENS_KEY = 'incendio.sensitivity';
 const MUTE_KEY = 'incendio.muted';
@@ -93,10 +95,12 @@ export function createMenuScreen({
   const pane = menuEl.querySelector('#menu-pane');
   const titleEl = menuEl.querySelector('#menu-heading');
   const subtitleEl = menuEl.querySelector('#menu-subtitle');
-  const statusEl = menuEl.querySelector('#menu-status');
   const sensInput = menuEl.querySelector('#menu-sens-input');
-  const sensValue = menuEl.querySelector('#menu-sens-value');
-  const muteBtn = menuEl.querySelector('#menu-mute-btn');
+  const soundInput = menuEl.querySelector('#menu-sound-input');
+  const fullscreenBtn = menuEl.querySelector('#menu-fullscreen-btn');
+  const fullscreenInput = menuEl.querySelector('#menu-fullscreen-input');
+  const fullscreenHint = menuEl.querySelector('#menu-fullscreen-hint');
+  const rangeInputs = [...menuEl.querySelectorAll('input[type="range"]')];
   const volumeInputs = [...menuEl.querySelectorAll('[data-volume]')];
   const gameOnlyEls = menuEl.querySelectorAll('[data-game-only]');
   const titleOnlyEls = menuEl.querySelectorAll('[data-title-only]');
@@ -126,14 +130,19 @@ export function createMenuScreen({
   let sensitivity = loadSensitivity();
   let muted = loadMuted();
 
+  // Track fill and percentage beside a slider
+  function paintRange(input) {
+    const { min, max, value } = input;
+    input.style.setProperty('--fill', `${((value - min) / (max - min)) * 100}%`);
+    input.nextElementSibling.textContent = `${Math.round(input === sensInput ? value * 100 : value)}%`;
+  }
+
   function syncSettingsUI() {
-    if (sensInput) sensInput.value = sensitivity.toFixed(2);
-    if (sensValue) sensValue.textContent = `${Math.round(sensitivity * 100)}%`;
-    if (muteBtn) {
-      muteBtn.setAttribute('aria-pressed', String(muted));
-      muteBtn.classList.toggle('is-muted', muted);
-      muteBtn.textContent = muted ? 'Muted' : 'On';
+    if (sensInput) {
+      sensInput.value = sensitivity.toFixed(2);
+      paintRange(sensInput);
     }
+    if (soundInput) soundInput.checked = !muted;
   }
 
   syncSettingsUI();
@@ -141,7 +150,7 @@ export function createMenuScreen({
   onMuteChange?.(muted);
 
   function applyVolume(input) {
-    if (input.nextElementSibling) input.nextElementSibling.textContent = `${input.value}%`;
+    paintRange(input);
     onVolumeChange?.(input.dataset.volume, Number(input.value) / 100);
   }
   for (const input of volumeInputs) {
@@ -153,6 +162,22 @@ export function createMenuScreen({
     saveVolume(e.target.dataset.volume, Number(e.target.value));
     applyVolume(e.target);
   }
+
+  function onRangeInput(e) {
+    if (e.target.type === 'range') paintRange(e.target);
+  }
+
+  // ---- fullscreen ------------------------------------------------------
+  function syncFullscreen(on) {
+    if (fullscreenBtn) fullscreenBtn.querySelector('.menu-rail-state').textContent = on ? 'On' : 'Off';
+    if (fullscreenInput) fullscreenInput.checked = on;
+  }
+  const fullscreen = createFullscreen({ onChange: syncFullscreen });
+  for (const el of menuEl.querySelectorAll('[data-fullscreen-only]')) el.hidden = !fullscreen.supported;
+  if (fullscreenHint) {
+    fullscreenHint.textContent = fullscreen.canCaptureEsc ? 'Hold Esc to leave' : 'Esc also leaves fullscreen';
+  }
+  syncFullscreen(fullscreen.isOn);
 
   // ---- continue prompt -------------------------------------------------
   function hideContinue() {
@@ -182,9 +207,11 @@ export function createMenuScreen({
 
   // ---- status / mode / sections ---------------------------------------
   function syncStatus() {
-    if (!statusEl) return;
-    statusEl.textContent = live ? 'Game is still live' : 'Paused';
-    statusEl.classList.toggle('is-live', live);
+    const inGame = currentMode === 'game';
+    if (titleEl) titleEl.textContent = !inGame ? 'Incendio' : live ? 'Menu' : 'Paused';
+    if (subtitleEl) {
+      subtitleEl.textContent = !inGame ? '' : live ? 'Others are playing, so the city keeps moving' : 'Midtown waits for you';
+    }
   }
 
   function setLive(isLive) {
@@ -204,18 +231,14 @@ export function createMenuScreen({
     for (const el of gameOnlyEls) el.hidden = !inGame;
     for (const el of titleOnlyEls) el.hidden = inGame;
     sectionBtns.find((b) => b.dataset.section === 'suit')?.toggleAttribute('hidden', !inGame);
-    if (titleEl) titleEl.textContent = inGame ? 'Menu' : 'Settings & Controls';
-    if (subtitleEl) {
-      subtitleEl.textContent = inGame
-        ? 'Press Esc or Resume to return to Midtown'
-        : 'Master movement, wall climbing, and ember-tether swinging';
-    }
+    menuEl.classList.toggle('title-mode', !inGame);
+    syncStatus();
     resetQuitConfirm();
   }
 
   function showSection(name) {
     const allowed = (n) => sections.has(n) && (currentMode === 'game' || n !== 'suit');
-    if (!allowed(name)) name = currentMode === 'game' ? 'settings' : 'controls';
+    if (!allowed(name)) name = currentMode === 'game' ? 'suit' : 'settings';
     currentSection = name;
     for (const [n, el] of sections.entries()) {
       if (el) el.hidden = n !== name;
@@ -237,7 +260,8 @@ export function createMenuScreen({
     if (!wasOpen) returnFocusEl = document.activeElement;
     hideContinue();
     applyMode(mode);
-    showSection(section ?? (mode === 'game' ? 'settings' : 'controls'));
+    showSection(section ?? (mode === 'game' ? 'suit' : 'settings'));
+    rangeInputs.forEach(paintRange); // saved preferences are applied after this menu is built
 
     if (document.pointerLockElement && document.pointerLockElement === canvas) {
       try { document.exitPointerLock?.(); } catch {}
@@ -248,7 +272,7 @@ export function createMenuScreen({
     // Force reflow so opacity/scale transition always plays smoothly
     void menuEl.offsetWidth;
     menuEl.classList.add('open');
-    if (menuBtn) menuBtn.classList.add('is-active');
+    document.body.classList.add('menu-open');
     if (!wasOpen) onOpenChange?.(true);
 
     const focusTarget = mode === 'game' ? (resumeBtn || closeBtn) : (backTitleBtn || closeBtn);
@@ -262,7 +286,7 @@ export function createMenuScreen({
     resetQuitConfirm();
     menuEl.classList.remove('open');
     menuEl.setAttribute('aria-hidden', 'true');
-    if (menuBtn) menuBtn.classList.remove('is-active');
+    document.body.classList.remove('menu-open');
     onOpenChange?.(false);
 
     if (!wasGame && returnFocusEl?.isConnected && returnFocusEl !== document.body) {
@@ -303,13 +327,6 @@ export function createMenuScreen({
   }
 
   // ---- event handlers --------------------------------------------------
-  function onMenuClick(e) {
-    // Clicking the backdrop outside the card closes the menu
-    if (e.target === menuEl) {
-      close({ lockPointer: currentMode === 'game' });
-    }
-  }
-
   function onCloseClick() {
     close({ lockPointer: currentMode === 'game' });
   }
@@ -365,22 +382,24 @@ export function createMenuScreen({
     onSensitivityChange?.(sensitivity);
   }
 
-  function onMuteClick() {
-    muted = !muted;
+  function onSoundInput() {
+    muted = !soundInput.checked;
     saveMuted(muted);
-    syncSettingsUI();
     onMuteChange?.(muted);
   }
 
   function onKeyDown(e) {
     if (e.key !== 'Escape' && e.code !== 'Escape') return;
+    if (e.repeat) return; // Esc held to leave fullscreen
+    const captured = fullscreen.escCaptured;
     if (isOpen) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      close({ lockPointer: false });
+      // After an Esc the browser itself handled, it refuses to re-lock the mouse for a moment.
+      close({ lockPointer: captured });
       return;
     }
-    if (isGameStarted?.() && document.pointerLockElement !== canvas) {
+    if (isGameStarted?.() && (captured || document.pointerLockElement !== canvas)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       open('game');
@@ -438,7 +457,7 @@ export function createMenuScreen({
     wasPointerLocked = lockedNow;
   }
 
-  menuEl.addEventListener('click', onMenuClick);
+  menuEl.addEventListener('input', onRangeInput);
   menuEl.addEventListener('keydown', onMenuKeyDown);
   rail?.addEventListener('click', onSectionClick);
   closeBtn?.addEventListener('click', onCloseClick);
@@ -452,7 +471,9 @@ export function createMenuScreen({
   titleControlsBtn?.addEventListener('click', onTitleControlsClick);
   continueEl.addEventListener('click', onContinueClick);
   sensInput?.addEventListener('input', onSensInput);
-  muteBtn?.addEventListener('click', onMuteClick);
+  soundInput?.addEventListener('input', onSoundInput);
+  fullscreenBtn?.addEventListener('click', fullscreen.toggle);
+  fullscreenInput?.addEventListener('input', fullscreen.toggle);
   for (const input of volumeInputs) input.addEventListener('input', onVolumeInput);
   window.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('focusin', onFocusIn);
@@ -461,7 +482,8 @@ export function createMenuScreen({
 
   function destroy() {
     clearTimeout(continueTimer);
-    menuEl.removeEventListener('click', onMenuClick);
+    menuEl.removeEventListener('input', onRangeInput);
+    fullscreen.destroy();
     menuEl.removeEventListener('keydown', onMenuKeyDown);
     rail?.removeEventListener('click', onSectionClick);
     closeBtn?.removeEventListener('click', onCloseClick);
@@ -475,7 +497,9 @@ export function createMenuScreen({
     titleControlsBtn?.removeEventListener('click', onTitleControlsClick);
     continueEl.removeEventListener('click', onContinueClick);
     sensInput?.removeEventListener('input', onSensInput);
-    muteBtn?.removeEventListener('click', onMuteClick);
+    soundInput?.removeEventListener('input', onSoundInput);
+    fullscreenBtn?.removeEventListener('click', fullscreen.toggle);
+    fullscreenInput?.removeEventListener('input', fullscreen.toggle);
     for (const input of volumeInputs) input.removeEventListener('input', onVolumeInput);
     window.removeEventListener('keydown', onKeyDown, true);
     document.removeEventListener('focusin', onFocusIn);

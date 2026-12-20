@@ -115,6 +115,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   const pos = root.position;
   const vel = new THREE.Vector3();
   let grounded = false;
+  let groundBox = null;
   let climbing = false;
   let climbRoll = 0; // wall-plane heading driven by camera orbit (0 = upright, +-PI/2 = sideways, +-PI = head-down)
   const wallN = new THREE.Vector3();
@@ -155,6 +156,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let perchLatch = false; // movement keys still held from running onto the ledge do not step off it
   let stillT = 0, ledgeT = 0;
   let perchCorner = null; // { x, z } to stand on when the perch is a corner; perchDir is then diagonal
+  let perchSpire = null; // spire tip descriptor when perched on a spire/pinnacle
+  let noSpirePerchT = 0; // brief cooldown after stepping/leaping off a spire tip
   const perchDir = new THREE.Vector3(); // out over the drop
   let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
   let facing = Math.PI;
@@ -396,7 +399,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     dodgeActive = false;
     recoverT = 0;
     sliding = false;
+    if (perchSpire) noSpirePerchT = Math.max(noSpirePerchT, 0.35);
     perching = false;
+    perchSpire = null;
     stillT = 0;
   }
 
@@ -591,12 +596,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     pos.y = b.max.y;
     if (vel.y < 0) { if (-vel.y > impact) impact = -vel.y; vel.y = 0; }
     grounded = true;
+    groundBox = b;
   }
 
   function moveY(dy) {
     const prevY = pos.y;
     pos.y += dy;
     grounded = false;
+    groundBox = null;
     for (let i = 0; i < near.length; i++) {
       const b = near[i];
       if (!footOver(b)) continue;
@@ -770,6 +777,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // Mantle the lip of the wall just touched, carrying speed over it. False if there is no room.
   function mantleLip(inward, dur) {
     if (!wallBox) return false;
+    if (wallBox.spire) {
+      return pos.y >= wallBox.spire.y - LIP - 0.5 && perchOnSpire(wallBox.spire, { dirX: -wallN.x, dirZ: -wallN.z });
+    }
     const top = wallBox.max.y;
     const keepX = vel.x - wallN.x * (vel.x * wallN.x + vel.z * wallN.z);
     const keepZ = vel.z - wallN.z * (vel.x * wallN.x + vel.z * wallN.z);
@@ -800,6 +810,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // Zip arrival: sling over the edge of box b at `edge`, keeping part of the zip speed.
   function vaultOnto(b, edge) {
     const speed = vel.length();
+    if (b?.spire) {
+      let dx = vel.x, dz = vel.z;
+      if (Math.hypot(dx, dz) < 1.5) { dx = b.spire.x - pos.x; dz = b.spire.z - pos.z; }
+      return perchOnSpire(b.spire, { fromZip: true, speed, dirX: dx, dirZ: dz });
+    }
     const cx = (b.min.x + b.max.x) * 0.5 - edge.x, cz = (b.min.z + b.max.z) * 0.5 - edge.z;
     let dx = vel.x, dz = vel.z;
     let l = Math.hypot(dx, dz);
@@ -930,9 +945,44 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     }
   }
 
+  // Arc cleanly onto the crown of a spire or pinnacle and perch there.
+  function perchOnSpire(sp, { fromZip = false, speed = 0, dirX = 0, dirZ = 0 } = {}) {
+    if (!sp || blockedAt(sp.x, sp.y, sp.z)) return false;
+    let dx = dirX, dz = dirZ;
+    let dl = Math.hypot(dx, dz);
+    if (dl < 0.1) { dx = sp.x - pos.x; dz = sp.z - pos.z; dl = Math.hypot(dx, dz); }
+    if (dl < 0.1) { dx = Math.sin(facing); dz = Math.cos(facing); dl = Math.hypot(dx, dz) || 1; }
+    dx /= dl; dz /= dl;
+    const dist = Math.hypot(sp.x - pos.x, sp.y - pos.y, sp.z - pos.z);
+    const apexY = pos.y > sp.y + 0.5
+      ? Math.max(pos.y, sp.y) + 0.2
+      : sp.y + Math.min(1.4, Math.max(0.42, (sp.y - pos.y) * 0.35 + 0.45));
+    const dur = fromZip
+      ? THREE.MathUtils.clamp(dist / Math.max(speed, 12), 0.12, 0.28)
+      : THREE.MathUtils.clamp(dist / 6.5, 0.16, 0.30);
+    startMantle((pos.x + sp.x) * 0.5, apexY, (pos.z + sp.z) * 0.5, sp.x, sp.y, sp.z, 0, 0, dur, fromZip ? 0 : 1);
+    if (fromZip) {
+      mantleFromZip = true;
+      mantleZipSpeed = Math.max(speed, 26);
+    }
+    noSpirePerchT = 0;
+    perching = true;
+    perchSpire = sp;
+    perchCorner = null;
+    perchLatch = true;
+    perchGap = 0;
+    perchDir.set(dx, 0, dz);
+    if (!fromZip) audio.vault?.();
+    return true;
+  }
+
   // Pushing into a parapet from the roof side: spring onto it instead of climbing over and off.
   function perchOnLip() {
     const b = wallBox, height = b.max.y - pos.y;
+    if (b.spire) {
+      if (!b.spireTip || height > PERCH_LIP) return false;
+      return perchOnSpire(b.spire, { dirX: -wallN.x, dirZ: -wallN.z });
+    }
     if (height > PERCH_LIP) return false;
     const dx = -wallN.x, dz = -wallN.z;
     const edge = dx > 0.5 ? b.max.x - pos.x : dx < -0.5 ? pos.x - b.min.x : dz > 0.5 ? b.max.z - pos.z : pos.z - b.min.z;
@@ -956,7 +1006,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // Ease onto the edge and stay there. False once the hero should move off.
   function updatePerch(dt, hasInput) {
     if (!hasInput) perchLatch = false;
-    if ((hasInput && !perchLatch) || pointWanted) { perching = false; stillT = 0; return false; }
+    if ((hasInput && !perchLatch) || pointWanted) {
+      if (perchSpire) noSpirePerchT = 0.45;
+      perching = false;
+      perchSpire = null;
+      stillT = 0;
+      return false;
+    }
+    if (perchSpire) {
+      const tx = perchSpire.x - pos.x, tz = perchSpire.z - pos.z;
+      perchGap = Math.hypot(tx, tz);
+      if (perchGap > 1.2) { perching = false; perchSpire = null; stillT = 0; return false; }
+      const k = perchGap < 0.015 ? 0 : Math.min(perchGap * 8, 3.5) / perchGap;
+      vel.x = tx * k;
+      vel.z = tz * k;
+      sliding = false;
+      return true;
+    }
     if (perchCorner) {
       const tx = perchCorner.x - pos.x, tz = perchCorner.z - pos.z;
       perchGap = Math.hypot(tx, tz);
@@ -980,12 +1046,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   // Space on a perch: dive off it. False when the drop is too short or the hero wants to go back.
   function leapOffLedge(hasInput) {
     _ledge.copy(hasInput ? _move : perchDir);
-    const out = _ledge.dot(perchDir);
-    if (out < 0.3) return false;
+    if (!perchSpire) {
+      const out = _ledge.dot(perchDir);
+      if (out < 0.3) return false;
+    }
     const dx = _ledge.x, dz = _ledge.z;
-    for (const d of [2, 6, 11, 16]) if (!openBelow(pos.x + dx * d, pos.z + dz * d, LEAP_DROP)) return false;
+    const checks = perchSpire ? [6, 11, 16] : [2, 6, 11, 16];
+    for (const d of checks) if (!openBelow(pos.x + dx * d, pos.z + dz * d, LEAP_DROP)) return false;
     jumpCtrl.doLedgeLeap(vel, dx, dz);
+    if (perchSpire) noSpirePerchT = 0.45;
     perching = false;
+    perchSpire = null;
     grounded = false;
     return true;
   }
@@ -1049,6 +1120,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       if (wasZip) pointLaunchGrace = 0.18;
       vel.copy(mantleExit);
       grounded = true;
+      if (perchSpire?.tipBox) groundBox = perchSpire.tipBox;
       noClimbTimer = 0.3;
     } else if (dt > 0) {
       vel.set((pos.x - sx) / dt, (pos.y - sy) / dt, (pos.z - sz) / dt);
@@ -1451,11 +1523,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     }
     if (grounded) { wallRun = false; wallRunVert = false; return; } // ran down onto the street
     if (contact) {
-      if (vel.y > 0 && wallBox.max.y - pos.y <= LIP && mantleLip(Math.max(4, vel.y * 0.6), 0.2)) return;
+      if (vel.y > 0 && (wallBox.max.y - pos.y <= LIP || (wallBox.spire && pos.y >= wallBox.spire.y - LIP - 0.5))
+          && mantleLip(Math.max(4, vel.y * 0.6), 0.2)) return;
       wallN.copy(climbN);
       return;
     }
     if (stepOut > 0 || wallRunClear > 0) { wallN.copy(climbN); return; }
+    if (vertRun && wallBox?.spire && vel.y > 0 && pos.y >= wallBox.spire.y - LIP - 0.5) {
+      if (perchOnSpire(wallBox.spire, { dirX: -climbN.x, dirZ: -climbN.z })) return;
+    }
     // past a shallow recess, cornice, or top edge: reach back in for the facade behind it before letting go
     const reachDist = vertRun ? RADIUS + Math.max(RUN_STEP, REACH) : RADIUS + RUN_STEP;
     let gap = Infinity;
@@ -1495,7 +1571,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     vel.x = dx * burst;
     vel.z = dz * burst;
     recoverT = 0;
+    if (perchSpire) noSpirePerchT = 0.45;
     perching = false;
+    perchSpire = null;
     sliding = false;
     stillT = 0;
     tumbleT = 0;
@@ -1517,6 +1595,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   function onLanding(hasInput = false) {
     const h = Math.hypot(vel.x, vel.z);
     const prof = skin.wanted || 'incendio';
+    // Landing directly on a spire tip sticks the perch cleanly instead of rolling or hovering off-center.
+    if (groundBox?.spireTip && noSpirePerchT <= 0 && !blockedAt(groundBox.spire.x, groundBox.spire.y, groundBox.spire.z)) {
+      const sp = groundBox.spire;
+      perching = true;
+      perchSpire = sp;
+      perchCorner = null;
+      perchLatch = hasInput;
+      perchGap = Math.hypot(sp.x - pos.x, sp.z - pos.z);
+      perchDir.set(Math.sin(facing), 0, Math.cos(facing));
+      vel.x *= 0.25; vel.z *= 0.25;
+      audio.land(prof, Math.min(impact, 12), impact > 7 ? 'normal' : 'soft');
+      return;
+    }
     // Timed Dodge press right before touchdown saves even a steep vertical drop into a momentum roll!
     if (dodgeBuffer > 0 && dodgeCd <= 0 && impact > 4) {
       startDodgeRoll(hasInput, true);
@@ -1668,6 +1759,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     springT = Math.max(0, springT - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
+    noSpirePerchT = Math.max(0, noSpirePerchT - dt);
     wrapCooldown = Math.max(0, wrapCooldown - dt);
     pointLaunchGrace = Math.max(0, pointLaunchGrace - dt);
     dodgeCd = Math.max(0, dodgeCd - dt);
@@ -1766,7 +1858,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       } else {
         const wasPerching = perching;
         const leapt = jump && grounded && perching && leapOffLedge(hasInput);
-        if (jump) { perching = false; stillT = 0; }
+        if (jump) {
+          if (perchSpire) noSpirePerchT = 0.45;
+          perching = false;
+          perchSpire = null;
+          stillT = 0;
+        }
         const jr = jumpCtrl.updateFree(dt, {
           pos, vel, grounded, tuck: ctx.tuck, facing,
           rightAhead: rig.legR.pivot.rotation.x < rig.legL.pivot.rotation.x,
@@ -1799,6 +1896,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
         const speed = sprint ? SPRINT : WALK;
         if (grounded) {
+          if (!perching && groundBox?.spireTip && noSpirePerchT <= 0 && !jr.charging && !pointWanted && recoverT <= 0 && tumbleT < 0) {
+            const sp = groundBox.spire;
+            if (!blockedAt(sp.x, sp.y, sp.z)) {
+              perching = true;
+              perchSpire = sp;
+              perchCorner = null;
+              perchLatch = false;
+              perchGap = Math.hypot(sp.x - pos.x, sp.z - pos.z);
+              perchDir.set(Math.sin(facing), 0, Math.cos(facing));
+            }
+          }
           if (!perching || !updatePerch(dt, hasInput)) {
             updateGroundVelocity(dt, hasInput, sprint);
             if (hasInput || jr.charging || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
@@ -1807,6 +1915,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         } else {
           sliding = false;
           perching = false;
+          perchSpire = null;
           stillT = 0;
           _dir.copy(_move);
           if (springT > SPRING_RETURN) _dir.addScaledVector(springN, -Math.min(0, _dir.dot(springN))); // no steering back yet
@@ -2448,6 +2557,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     vel.lerp(_dir, 1 - Math.exp(-CLIMB_GRIP * dt));
     if (_dir.lengthSq() === 0 && vel.lengthSq() < 0.01) vel.set(0, 0, 0);
     const wantX = _dir.x, wantY = _dir.y, wantZ = _dir.z;
+    if (wallBox?.spire && Math.abs(rx) < 0.1 && fz > 0.1) {
+      const sp = wallBox.spire;
+      const boxW = Math.abs(climbN.z) > 0.5 ? wallBox.max.x - wallBox.min.x : wallBox.max.z - wallBox.min.z;
+      if (boxW < 1.6) {
+        if (Math.abs(climbN.z) > 0.5) vel.x += THREE.MathUtils.clamp((sp.x - pos.x) * 4, -2.5, 2.5) * Math.min(1, dt * 8);
+        else vel.z += THREE.MathUtils.clamp((sp.z - pos.z) * 4, -2.5, 2.5) * Math.min(1, dt * 8);
+      }
+    }
     const preHoriz = Math.hypot(vel.x, vel.z);
     const contact = moveBody((vel.x - wallN.x * 0.5) * dt, vel.y * dt, (vel.z - wallN.z * 0.5) * dt);
 
@@ -2501,6 +2618,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     }
 
     if (!contact) {
+      if (wantY > 0.1 && wallBox?.spire && pos.y >= wallBox.spire.y - LIP - 0.35) {
+        if (perchOnSpire(wallBox.spire, { dirX: -climbN.x, dirZ: -climbN.z })) return;
+      }
       // just passed the edge of a protrusion: reach back in for the wall behind it
       // (probe at the feet and just above the head, so hanging under a sign we
       // stepped around keeps hold of its face)
@@ -2510,6 +2630,28 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         _dir.set(pos.x, pos.y + (k === 0 ? 0.3 : HEIGHT + 0.05), pos.z);
         const hit = grid.raycast(_dir, _move, RADIUS + REACH);
         if (hit && hit.normal.dot(climbN) > 0.9 && hit.distance < gap) gap = hit.distance;
+      }
+      if (gap === Infinity && wallBox?.spire && pos.y < wallBox.spire.y) {
+        const sp = wallBox.spire;
+        const px = Math.abs(climbN.z) > 0.5 ? sp.x : pos.x;
+        const pz = Math.abs(climbN.x) > 0.5 ? sp.z : pos.z;
+        const latOff = Math.hypot(px - pos.x, pz - pos.z);
+        if (latOff < RADIUS + 0.45) {
+          for (let k = 0; k < 2; k++) {
+            _dir.set(px, pos.y + (k === 0 ? 0.3 : HEIGHT * 0.65), pz);
+            const hit = grid.raycast(_dir, _move, RADIUS + REACH);
+            if (hit && hit.normal.dot(climbN) > 0.9 && hit.distance < gap) gap = hit.distance;
+          }
+          if (gap < Infinity) {
+            const latStep = Math.min(latOff, CLEAR_SPEED * dt);
+            const dxLat = latOff > 1e-4 ? ((px - pos.x) / latOff) * latStep : 0;
+            const dzLat = latOff > 1e-4 ? ((pz - pos.z) / latOff) * latStep : 0;
+            const step = THREE.MathUtils.clamp(gap - RADIUS - EPS, -CLEAR_SPEED * dt, CLEAR_SPEED * dt);
+            moveBody(_move.x * step + dxLat, 0, _move.z * step + dzLat);
+            wallN.copy(climbN);
+            return;
+          }
+        }
       }
       if (gap < Infinity) {
         const step = THREE.MathUtils.clamp(gap - RADIUS - EPS, -CLEAR_SPEED * dt, CLEAR_SPEED * dt);
@@ -2523,6 +2665,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       return;
     }
     if (wantY > 0.1 && wallBox && pos.y >= wallBox.max.y - LIP) { // pull up onto the roof
+      if (wallBox.spire) {
+        if (pos.y >= wallBox.spire.y - LIP - 0.35) perchOnSpire(wallBox.spire, { dirX: -climbN.x, dirZ: -climbN.z });
+        return;
+      }
       let over = mantleLip(0, 0.28);
       if (!over) { vel.x = vel.z = 0; over = mantleLip(0, 0.28); } // sideways drift would miss the roof
       return;

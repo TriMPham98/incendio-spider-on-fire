@@ -7,494 +7,27 @@
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="512x512" href="./favicon.png">
   <link rel="apple-touch-icon" href="./favicon.png">
+  <link rel="preload" href="/fonts/barlow-condensed-latin-800-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/src/ui/ui.css">
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
     canvas { display: block; }
 
-    /* Compact in-game Menu / Controls trigger pill (replaces old bottom text line) */
-    #menu-btn {
-      position: fixed; left: 14px; bottom: 14px; z-index: 45;
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 7px 11px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(10, 9, 12, 0.84);
-      color: rgba(255, 255, 255, 0.86);
-      font: 600 11px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      letter-spacing: 0.12em; text-transform: uppercase;
-      cursor: pointer;
-      opacity: 0; pointer-events: none;
-      transition: opacity 0.45s ease 0.2s, border-color 0.2s ease, background 0.2s ease, transform 0.16s ease;
-    }
-    #menu-btn.visible { opacity: 0.88; pointer-events: auto; }
-    #menu-btn:hover, #menu-btn:focus-visible, #menu-btn.is-active {
-      opacity: 1; outline: none;
-      border-color: rgba(255, 122, 36, 0.7);
-      background: rgba(24, 12, 14, 0.86);
-      transform: translateY(-1px);
-    }
-    #menu-btn .menu-btn-icon {
-      display: inline-flex; flex-direction: column; gap: 2.5px;
-    }
-    #menu-btn .menu-btn-icon span {
-      display: block; width: 11px; height: 1.5px; border-radius: 1px;
-      background: currentColor;
-    }
-    #menu-btn .menu-btn-key {
-      padding: 2px 5px; border-radius: 4px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(255, 255, 255, 0.08);
-      font-size: 10px; letter-spacing: 0.08em;
-      color: rgba(255, 214, 175, 0.92);
-    }
-
-    /* Full-screen Menu overlay: always-visible rail + one section pane */
-    #game-menu {
-      position: fixed; inset: 0; z-index: 120;
-      display: flex; align-items: center; justify-content: center;
-      padding: clamp(10px, 3vh, 28px);
-      box-sizing: border-box;
-      background: radial-gradient(ellipse 80% 70% at 50% 45%, rgba(18, 6, 9, 0.72) 0%, rgba(4, 3, 6, 0.86) 100%);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      opacity: 0;
-      transition: opacity 0.22s ease;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      color: #fff;
-      user-select: none; -webkit-user-select: none;
-    }
-    #game-menu.open { opacity: 1; }
-    #game-menu[hidden] { display: none; }
-    #game-menu [hidden] { display: none !important; }
-
-    .menu-panel {
-      position: relative;
-      width: min(96vw, 920px);
-      height: min(100%, 640px);
-      display: flex; flex-direction: column;
-      overflow: hidden;
-      border-radius: 14px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: linear-gradient(180deg, rgba(16, 11, 14, 0.94) 0%, rgba(9, 8, 12, 0.96) 100%);
-      box-shadow:
-        0 24px 64px rgba(0, 0, 0, 0.72),
-        0 0 40px rgba(212, 59, 79, 0.14),
-        inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      padding: clamp(14px, 2.2vw, 22px);
-      box-sizing: border-box;
-      transform: translateY(10px) scale(0.98);
-      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    #game-menu.open .menu-panel { transform: translateY(0) scale(1); }
-    .menu-panel::before {
-      content: "";
-      position: absolute; top: 0; left: 10%; right: 10%; height: 2px;
-      background: linear-gradient(90deg, transparent, #d43b4f 28%, #ff7a24 50%, #d43b4f 72%, transparent);
-      opacity: 0.9;
-    }
-
-    .menu-header {
-      flex: none;
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    }
-    .menu-eyebrow {
-      display: flex; align-items: center; gap: 10px;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase;
-      color: #ff863b;
-      margin-bottom: 4px;
-    }
-    .menu-status {
-      padding: 2px 8px 2px 7px;
-      border-radius: 99px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
-      background: rgba(255, 255, 255, 0.05);
-      color: rgba(255, 255, 255, 0.72);
-      font-size: 9.5px; letter-spacing: 0.14em;
-    }
-    .menu-status::before {
-      content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px;
-      border-radius: 50%; background: rgba(255, 255, 255, 0.5); vertical-align: 0.5px;
-    }
-    .menu-status.is-live {
-      border-color: rgba(59, 232, 122, 0.5); color: #c8ffd9; background: rgba(59, 232, 122, 0.1);
-    }
-    .menu-status.is-live::before { background: #3be87a; box-shadow: 0 0 8px rgba(59, 232, 122, 0.8); }
-    #menu-heading {
-      margin: 0;
-      font-size: clamp(17px, 2.2vw, 21px);
-      font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
-      color: #fff;
-    }
-    #menu-subtitle {
-      margin: 3px 0 0;
-      font-size: 12px; color: rgba(255, 255, 255, 0.56);
-    }
-    .menu-close {
-      flex: none;
-      width: 34px; height: 34px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(255, 255, 255, 0.04);
-      color: rgba(255, 255, 255, 0.78);
-      font: 400 20px/1 system-ui, sans-serif;
-      cursor: pointer;
-      display: inline-flex; align-items: center; justify-content: center;
-      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
-    }
-    .menu-close:hover, .menu-close:focus-visible {
-      outline: none;
-      border-color: rgba(255, 122, 36, 0.75);
-      background: rgba(212, 59, 79, 0.2);
-      color: #fff;
-    }
-    #game-menu button:focus-visible, #game-menu select:focus-visible, #game-menu input:focus-visible {
-      outline: 2px solid #ff9a52; outline-offset: 2px;
-    }
-
-    .menu-body {
-      flex: 1 1 auto; min-height: 0;
-      display: flex; gap: 18px;
-      margin-top: 14px;
-    }
-    .menu-rail {
-      flex: none; width: 184px;
-      display: flex; flex-direction: column; gap: 8px;
-      overflow-y: auto; scrollbar-width: thin;
-      padding: 4px;
-    }
-    .menu-rail-gap { flex: 1 1 auto; min-height: 6px; }
-    .menu-rail-btn {
-      flex: none;
-      padding: 11px 14px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(255, 255, 255, 0.04);
-      color: rgba(255, 255, 255, 0.86);
-      font: 600 12px/1.1 system-ui, sans-serif;
-      letter-spacing: 0.16em; text-transform: uppercase; text-align: left;
-      cursor: pointer;
-      transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
-    }
-    .menu-rail-btn:hover { border-color: rgba(255, 130, 60, 0.75); background: rgba(255, 255, 255, 0.1); }
-    .menu-rail-btn[aria-current="true"] {
-      border-color: rgba(255, 122, 36, 0.7);
-      background: rgba(255, 110, 30, 0.14);
-      color: #fff;
-      box-shadow: inset 3px 0 0 #ff7a24;
-    }
-    .menu-rail-btn.primary {
-      text-align: center;
-      border-color: rgba(235, 72, 84, 0.82);
-      background: linear-gradient(180deg, rgba(212, 59, 79, 0.36) 0%, rgba(255, 96, 24, 0.24) 100%);
-      box-shadow: 0 0 20px rgba(212, 59, 79, 0.28);
-      color: #fff;
-    }
-    .menu-rail-btn.primary:hover {
-      border-color: #ff7a24;
-      background: linear-gradient(180deg, rgba(226, 66, 86, 0.5) 0%, rgba(255, 108, 30, 0.36) 100%);
-    }
-    .menu-rail-btn.danger { color: #ffb4bc; }
-    .menu-rail-btn.danger:hover { border-color: rgba(255, 71, 87, 0.8); background: rgba(255, 71, 87, 0.14); }
-    .menu-quit-confirm {
-      flex: none;
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-      padding: 8px;
-      border-radius: 8px;
-      border: 1px solid rgba(255, 71, 87, 0.5);
-      background: rgba(255, 71, 87, 0.08);
-    }
-    .menu-quit-text { grid-column: 1 / -1; font-size: 11.5px; line-height: 1.35; color: rgba(255, 220, 224, 0.9); }
-    .menu-quit-confirm .menu-rail-btn { text-align: center; padding: 8px 6px; }
-
-    .menu-pane {
-      flex: 1 1 auto; min-width: 0;
-      overflow-y: auto; overscroll-behavior: contain;
-      padding-right: 10px;
-      scrollbar-width: thin;
-      scrollbar-color: rgba(255, 122, 36, 0.7) rgba(255, 255, 255, 0.07);
-    }
-    .menu-pane::-webkit-scrollbar { width: 8px; }
-    .menu-pane::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.06); border-radius: 4px; }
-    .menu-pane::-webkit-scrollbar-thumb { background: rgba(255, 122, 36, 0.7); border-radius: 4px; }
-    .menu-section-title {
-      margin: 0 0 10px;
-      font-size: 13px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase;
-      color: rgba(255, 226, 200, 0.95);
-    }
-    .menu-section-hint { margin: -4px 0 12px; font-size: 12px; color: rgba(255, 255, 255, 0.56); }
-
-    .controls-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-    @media (max-width: 860px) {
-      .controls-grid { grid-template-columns: 1fr; }
-    }
-    .controls-card {
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      background: rgba(255, 255, 255, 0.03);
-    }
-    .controls-card-title {
-      margin: 0 0 10px;
-      font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
-      color: rgba(255, 206, 168, 0.88);
-    }
-    .controls-list {
-      list-style: none; margin: 0; padding: 0;
-      display: flex; flex-direction: column; gap: 8px;
-    }
-    .controls-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      font-size: 12.5px; line-height: 1.35;
-      color: rgba(255, 255, 255, 0.86);
-    }
-    .controls-keys {
-      display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
-      flex: none;
-    }
-    .controls-desc {
-      text-align: right;
-      color: rgba(255, 255, 255, 0.74);
-    }
-    .controls-row-tip .controls-desc { text-align: left; flex: 1; color: rgba(255, 232, 214, 0.88); }
-    .controls-row-tip { justify-content: flex-start; align-items: flex-start; gap: 10px; }
-    .controls-row-tip .controls-keys { padding-top: 5px; min-width: 22px; justify-content: center; }
-    .controls-dot {
-      width: 6px; height: 6px; border-radius: 50%; flex: none;
-      background: #ff7a24;
-      box-shadow: 0 0 8px rgba(255, 122, 36, 0.9);
-    }
-    .controls-sep {
-      font-size: 10px; color: rgba(255, 255, 255, 0.38); padding: 0 1px;
-    }
-    .keycap {
-      display: inline-flex; align-items: center; justify-content: center;
-      min-width: 22px; height: 22px;
-      padding: 0 6px;
-      border-radius: 5px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      border-bottom-width: 2px;
-      border-bottom-color: rgba(255, 130, 56, 0.42);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 100%);
-      color: #fff;
-      font: 600 11px/1 system-ui, -apple-system, sans-serif;
-      letter-spacing: 0.04em;
-      white-space: nowrap;
-      box-sizing: border-box;
-    }
-
-    .menu-setting-list { display: flex; flex-direction: column; gap: 8px; }
-    .menu-row {
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.09);
-      background: rgba(255, 255, 255, 0.03);
-      font-size: 12px; color: rgba(255, 255, 255, 0.8);
-    }
-    .menu-row-ctl { display: inline-flex; align-items: center; gap: 10px; }
-    .menu-setting-label {
-      font-size: 11px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
-      color: rgba(255, 255, 255, 0.64);
-    }
-    #menu-sens-input, #motion {
-      width: 160px;
-      accent-color: #ff6a1a;
-      cursor: pointer;
-    }
-    #fabric, #tutorial-toggle { width: 18px; height: 18px; accent-color: #ff6a1a; cursor: pointer; }
-    #menu-sens-value {
-      min-width: 38px;
-      font-variant-numeric: tabular-nums;
-      font-size: 12px; color: rgba(255, 226, 200, 0.9);
-    }
-    .menu-toggle-btn {
-      padding: 5px 12px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(59, 232, 122, 0.14);
-      color: #c8ffd9;
-      font: 600 11px/1.2 system-ui, sans-serif;
-      letter-spacing: 0.1em; text-transform: uppercase;
-      cursor: pointer;
-      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
-    }
-    select.menu-toggle-btn { background: rgba(255, 255, 255, 0.08); color: #fff; }
-    select.menu-toggle-btn option { background: #140d10; color: #fff; }
-    .menu-toggle-btn.is-muted {
-      background: rgba(255, 71, 87, 0.16);
-      border-color: rgba(255, 71, 87, 0.45);
-      color: #ffb4bc;
-    }
-    .menu-toggle-btn:hover, .menu-toggle-btn:focus-visible {
-      border-color: rgba(255, 122, 36, 0.8);
-    }
-
-    #menu-char-select {
-      display: flex; flex-wrap: wrap; gap: 8px;
-    }
-    #menu-char-select .char-card {
-      min-width: 110px;
-      padding: 8px 14px 7px;
-    }
-    #menu-char-select .char-name { font-size: 11.5px; letter-spacing: 0.16em; }
-    #menu-char-select .char-status { font-size: 9.5px; }
-    #menu-char-note {
-      margin-top: 10px;
-      font-size: 11px; color: rgba(255, 210, 190, 0.8);
-      letter-spacing: 0.06em;
-    }
-
-    /* "Click to continue" prompt shown when the game is visible but the pointer is not captured */
-    .menu-continue {
-      position: fixed; left: 50%; bottom: 12vh; z-index: 110;
-      transform: translateX(-50%);
-      padding: 11px 22px;
-      border-radius: 99px;
-      border: 1px solid rgba(255, 122, 36, 0.7);
-      background: rgba(14, 8, 10, 0.82);
-      color: #fff;
-      font: 600 12px/1 system-ui, -apple-system, sans-serif;
-      letter-spacing: 0.2em; text-transform: uppercase;
-      box-shadow: 0 0 22px rgba(212, 59, 79, 0.35);
-      cursor: pointer;
-      opacity: 0; pointer-events: none;
-      transition: opacity 0.2s ease;
-    }
-    .menu-continue.visible { opacity: 1; pointer-events: auto; }
-    .menu-continue:hover, .menu-continue:focus-visible { border-color: #ff9a52; background: rgba(40, 14, 18, 0.9); outline: none; }
-    .menu-continue:focus-visible { outline: 2px solid #ff9a52; outline-offset: 2px; }
-
-    /* Narrow windows: rail becomes a top strip; pane still scrolls on its own */
-    @media (max-width: 640px) {
-      .menu-body { flex-direction: column; gap: 10px; }
-      .menu-rail { width: auto; flex-direction: row; flex-wrap: wrap; overflow-y: visible; }
-      .menu-rail-gap { display: none; }
-      .menu-rail-btn { padding: 9px 11px; letter-spacing: 0.1em; }
-      .menu-rail-btn.primary { flex: 1 1 auto; }
-      .menu-quit-confirm { grid-template-columns: auto auto auto; align-items: center; }
-      .menu-quit-text { grid-column: auto; }
-      .menu-row { flex-wrap: wrap; }
-    }
-    /* Short windows: tighter chrome so rail and Resume stay comfortably on screen */
-    @media (max-height: 520px) {
-      .menu-panel { padding: 10px 14px; }
-      .menu-header { padding-bottom: 8px; }
-      #menu-subtitle { display: none; }
-      .menu-body { margin-top: 8px; }
-      .menu-rail { gap: 5px; width: 168px; }
-      .menu-rail-btn { padding: 8px 12px; }
-    }
-    @media (max-height: 520px) and (max-width: 640px) {
-      .menu-rail { width: auto; }
-    }
-
     .title-actions {
       display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
-      gap: 10px;
+      gap: 16px;
     }
     .title-controls-btn {
-      padding: 11px 22px;
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      background: rgba(12, 8, 10, 0.62);
-      color: rgba(255, 255, 255, 0.84);
-      font-family: inherit;
-      font-size: 12px; font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase;
+      padding: 10px 20px 12px;
+      border: 0; background: rgba(20, 22, 40, 0.88);
+      transform: skewX(-12deg);
+      color: var(--text);
+      font: 700 20px/1 var(--ui-font);
       cursor: pointer;
-      transition: border-color 0.22s ease, background 0.22s ease, color 0.22s ease, transform 0.18s ease;
+      transition: background 0.14s ease, color 0.14s ease;
     }
-    .title-controls-btn:hover, .title-controls-btn:focus-visible {
-      outline: none;
-      border-color: rgba(255, 122, 36, 0.85);
-      background: rgba(28, 12, 16, 0.78);
-      color: #fff;
-      transform: translateY(-1px);
-    }
-
-    #mp-hud {
-      position: fixed; top: 14px; right: 14px; z-index: 40;
-      min-width: 176px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(10, 9, 12, 0.84);
-      color: #fff;
-      font: 12px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      opacity: 0; pointer-events: none;
-      transition: opacity 0.45s ease 0.2s;
-    }
-    #mp-hud.visible { opacity: 1; }
-    .mp-hud-header {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase;
-      color: rgba(255, 255, 255, 0.72);
-    }
-    .mp-hud-status {
-      display: inline-flex; align-items: center; gap: 6px;
-    }
-    .mp-status-dot {
-      width: 7px; height: 7px; border-radius: 50%;
-      background: #ffb020;
-      box-shadow: 0 0 8px rgba(255, 176, 32, 0.75);
-    }
-    .mp-status-dot.connected { background: #3be87a; box-shadow: 0 0 8px rgba(59, 232, 122, 0.75); }
-    .mp-status-dot.full, .mp-status-dot.offline { background: #ff4757; box-shadow: 0 0 8px rgba(255, 71, 87, 0.7); }
-    .mp-hud-ping {
-      font-variant-numeric: tabular-nums;
-      color: rgba(255, 255, 255, 0.52);
-    }
-    .mp-roster {
-      list-style: none; margin: 8px 0 0; padding: 8px 0 0;
-      border-top: 1px solid rgba(255, 255, 255, 0.1);
-      display: flex; flex-direction: column; gap: 5px;
-    }
-    .mp-roster:empty { display: none; }
-    .mp-roster-item {
-      display: flex; align-items: center; gap: 7px;
-      font-size: 12px; color: rgba(255, 255, 255, 0.9);
-    }
-    .mp-roster-swatch {
-      width: 8px; height: 8px; border-radius: 50%; flex: none;
-    }
-    .mp-roster-tag {
-      margin-left: auto;
-      font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
-      color: rgba(255, 255, 255, 0.45);
-    }
-    .mp-hud-note {
-      margin-top: 6px;
-      font-size: 11px;
-      color: rgba(255, 168, 120, 0.85);
-    }
-
-    /* Compact Midtown Tactical Mini-Map Radar */
-    #minimap-wrap {
-      position: fixed; top: 14px; left: 14px; z-index: 40;
-      display: flex; flex-direction: column; align-items: center; gap: 5px;
-      padding: 8px;
-      border-radius: 16px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(10, 11, 16, 0.86);
-      opacity: 0; pointer-events: none;
-      transition: opacity 0.45s ease 0.2s;
-    }
-    #minimap-wrap.visible { opacity: 1; }
-    #minimap-canvas {
-      display: block;
-      border-radius: 50%;
-      box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.14);
-    }
-    .minimap-caption {
-      font: 700 10px/1 system-ui, -apple-system, sans-serif;
-      letter-spacing: 0.16em;
-      text-transform: uppercase;
-      color: rgba(255, 226, 175, 0.78);
-    }
+    .title-controls-btn:hover { background: #fff; color: var(--ink); }
+    .title-controls-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 
     /* Screen-space Player Waypoints & Off-Screen Edge Arrows */
     #player-markers {
@@ -509,17 +42,15 @@
       position: absolute; top: 0; left: 0;
       display: flex; flex-direction: column; align-items: center; gap: 3px;
       will-change: transform;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--ui-font);
     }
     .p-marker-pill {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 4px 9px;
-      border-radius: 999px;
-      background: rgba(9, 10, 15, 0.8);
-      border: 1.5px solid var(--p-col, #ff6a1a);
-      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.55), 0 0 10px color-mix(in srgb, var(--p-col, #ff6a1a) 45%, transparent);
+      background: var(--ink-soft);
+      border-bottom: 2px solid var(--p-col, #ff6a1a);
       color: #fff;
-      font-size: 11px; font-weight: 700; letter-spacing: 0.03em;
+      font-size: 16px; line-height: 1; font-weight: 700;
       white-space: nowrap;
     }
     .p-marker.occluded .p-marker-pill {
@@ -562,75 +93,36 @@
       cursor: default;
     }
     #mp-name-input {
-      width: 150px;
-      padding: 6px 11px;
-      border-radius: 4px;
-      border: 1px solid rgba(255, 255, 255, 0.24);
-      background: rgba(12, 8, 10, 0.65);
+      width: 170px;
+      box-sizing: border-box; height: 34px;
+      padding: 4px 11px;
+      border: 0; border-bottom: 2px solid rgba(206, 216, 255, 0.4);
+      border-radius: 0;
+      background: rgba(20, 22, 40, 0.88);
       color: #fff;
-      font: 500 12px/1.2 system-ui, -apple-system, sans-serif;
-      letter-spacing: 0.06em;
+      font: 600 17px/1.2 var(--ui-font);
       text-align: center;
       outline: none;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
-    #mp-name-input::placeholder { color: rgba(255, 255, 255, 0.4); }
+    #mp-name-input::placeholder { color: var(--text-dim); }
     #mp-name-input:focus {
-      border-color: rgba(255, 122, 36, 0.85);
-      box-shadow: 0 0 14px rgba(255, 102, 30, 0.3);
+      border-color: #fff;
+      outline: 2px solid #fff;
     }
     #char-select {
-      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px;
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
       cursor: default;
     }
-    .char-card {
-      --char-accent: #ff6a1a;
-      display: flex; flex-direction: column; align-items: center; gap: 3px;
-      min-width: 112px;
-      padding: 8px 16px 7px;
-      border-radius: 4px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      border-bottom: 2px solid color-mix(in srgb, var(--char-accent) 55%, transparent);
-      background: rgba(12, 8, 10, 0.62);
-      color: #fff;
-      font: inherit;
-      cursor: pointer;
-      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.18s ease, opacity 0.2s ease;
-    }
-    .char-card:hover:not(:disabled),
-    .char-card:focus-visible {
-      outline: none;
-      border-color: var(--char-accent);
-      transform: translateY(-1px);
-    }
-    .char-card.selected {
-      border-color: var(--char-accent);
-      background: color-mix(in srgb, var(--char-accent) 18%, rgba(12, 8, 10, 0.7));
-      box-shadow: 0 0 18px color-mix(in srgb, var(--char-accent) 45%, transparent);
-    }
-    .char-card:disabled { cursor: not-allowed; opacity: 0.45; }
-    .char-name {
-      font-size: 13px; font-weight: 600; letter-spacing: 0.22em; text-transform: uppercase;
-    }
-    .char-status {
-      min-height: 1.25em; line-height: 1.25;
-      font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
-      color: rgba(255, 255, 255, 0.6);
-    }
-    .char-card.selected .char-status { color: var(--char-accent); }
     #char-note {
       color: rgba(255, 210, 190, 0.8);
-      font-size: 11px; letter-spacing: 0.1em;
+      font-size: 16px;
     }
     #char-note[hidden] { display: none; }
     #title-mp-status {
-      display: inline-flex; align-items: center; gap: 7px;
-      padding: 6px 11px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      background: rgba(12, 8, 10, 0.56);
-      color: rgba(255, 255, 255, 0.78);
-      font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+      display: inline-flex; align-items: center; gap: 8px;
+      color: var(--text);
+      font: 600 17px/1 var(--ui-font);
     }
 
     #title-screen {
@@ -817,90 +309,39 @@
     #title-prompt {
       position: relative;
       display: flex; flex-direction: column; align-items: center; gap: 11px;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--ui-font);
       transform: translate3d(calc(var(--px) * 0.4), calc(var(--py) * 0.4), 20px);
       animation: prompt-enter 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.92s both;
     }
     .title-enter {
-      position: relative;
-      display: inline-block;
-      overflow: hidden;
-      padding: 11px 44px 11px calc(44px + 0.38em);
-      color: #fff;
-      font-family: inherit;
-      font-size: 14px; font-weight: 600; letter-spacing: 0.38em; text-transform: uppercase;
+      position: relative; isolation: isolate;
+      padding: 7px 52px 10px;
+      border: 0; background: none;
+      color: var(--ink);
+      font: italic 800 32px/1 var(--ui-font);
+      text-transform: uppercase;
       cursor: pointer;
-      border: 1px solid rgba(255, 255, 255, 0.34);
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(200, 40, 52, 0.06) 100%);
-      box-shadow: 0 0 18px rgba(200, 40, 52, 0.14), inset 0 0 16px rgba(255, 90, 20, 0.06);
-      transition:
-        border-color 0.28s ease,
-        background 0.28s ease,
-        box-shadow 0.28s ease,
-        transform 0.22s ease,
-        letter-spacing 0.28s ease;
     }
-    /* Animated ember gleam sweeping across the Enter button */
     .title-enter::before {
-      content: "";
-      position: absolute; top: 0; bottom: 0; left: -120%; width: 70%;
-      background: linear-gradient(
-        105deg,
-        transparent 0%,
-        rgba(255, 165, 90, 0.22) 45%,
-        rgba(255, 235, 200, 0.42) 50%,
-        rgba(212, 59, 79, 0.2) 55%,
-        transparent 100%
-      );
-      animation: button-glint 4.4s cubic-bezier(0.4, 0, 0.2, 1) 1.8s infinite;
-      pointer-events: none;
+      content: ""; position: absolute; inset: 0; z-index: -1;
+      background: var(--accent);
+      transform: skewX(-12deg);
+      transition: background 0.14s ease, transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
     }
-    /* Subtle bottom ember edge line */
+    /* Loading progress, along the bottom edge while the world warms up */
     .title-enter::after {
-      content: "";
-      position: absolute; left: 14%; right: 14%; bottom: 0; height: 2px;
-      background: linear-gradient(90deg, transparent, #d43b4f 30%, #ff7a24 50%, #d43b4f 70%, transparent);
-      opacity: 0.72;
-      transition: left 0.28s ease, right 0.28s ease, opacity 0.28s ease;
+      content: ""; position: absolute; left: 0; bottom: 0; z-index: -1;
+      width: 0; height: 4px; background: #fff;
+      transform: skewX(-12deg); transform-origin: bottom left;
     }
-    .title-enter:hover,
-    .title-enter:focus-visible {
-      outline: none;
-      border-color: rgba(235, 72, 84, 0.9);
-      background: linear-gradient(180deg, rgba(212, 59, 79, 0.24) 0%, rgba(255, 90, 16, 0.14) 100%);
-      box-shadow:
-        0 0 32px rgba(212, 59, 79, 0.55),
-        0 0 12px rgba(255, 110, 30, 0.35),
-        inset 0 0 22px rgba(255, 115, 45, 0.22);
-      transform: translateY(-2px);
-      letter-spacing: 0.42em;
-    }
-    .title-enter:hover::after,
-    .title-enter:focus-visible::after {
-      left: 0; right: 0; opacity: 1;
-    }
-    .title-enter:active {
-      transform: translateY(0) scale(0.98);
-    }
+    .title-enter:hover::before { background: #fff; transform: skewX(-12deg) scale(1.05); }
+    .title-enter:focus-visible { outline: none; }
+    .title-enter:focus-visible::before { outline: 3px solid #fff; outline-offset: 3px; }
 
-    .title-hint {
-      color: rgba(255, 255, 255, 0.52);
-      font-size: 11px; letter-spacing: 0.24em; text-transform: uppercase;
-      animation: hint-pulse 2.6s ease-in-out infinite;
-    }
-    .title-enter.is-warming {
-      border-color: rgba(255, 160, 100, 0.45);
-    }
+    .title-hint { color: var(--text-dim); font-size: 17px; }
     .title-enter.is-warming::after {
-      left: 0;
-      right: auto;
       width: calc(var(--load-progress, 0) * 100%);
-      opacity: 0.95;
       transition: width 0.22s ease;
-    }
-    #title-screen.waiting-ready .title-enter {
-      border-color: rgba(255, 122, 36, 0.85);
-      box-shadow: 0 0 26px rgba(255, 102, 30, 0.4);
     }
 
     @keyframes glow-fade-in {
@@ -981,15 +422,6 @@
       92% { opacity: 1; }
       100% { transform: translateX(135%); opacity: 0; }
     }
-    @keyframes button-glint {
-      0%, 64% { left: -120%; }
-      100% { left: 165%; }
-    }
-    @keyframes hint-pulse {
-      0%, 100% { opacity: 0.42; }
-      50% { opacity: 0.85; }
-    }
-
     /* Short landscape windows: logo and prompt sit side by side so nothing clips. */
     @media (max-height: 700px) and (min-aspect-ratio: 11/10) {
       #title-screen { padding: clamp(10px, 2.5vh, 24px) 20px; gap: 0; }
@@ -997,18 +429,16 @@
       #title-art-stack { width: calc((100vh - clamp(20px, 5vh, 48px)) * 1262 / 2022); max-height: calc(100vh - clamp(20px, 5vh, 48px)); }
       #title-prompt { width: min(400px, 46vw); gap: 9px; }
       #char-select { gap: 8px; }
-      .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); padding: 6px 10px 5px; }
-      .char-name { font-size: 12px; letter-spacing: 0.18em; }
-      .title-actions { gap: 8px; }
-      .title-enter { padding: 10px 34px 10px calc(34px + 0.38em); }
-      .title-controls-btn { padding: 10px 14px; letter-spacing: 0.16em; font-size: 11px; }
-      .title-hint { font-size: 10px; letter-spacing: 0.18em; }
+      #char-select .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); min-height: 50px; padding: 4px 10px; }
+      .title-actions { gap: 14px; }
+      .title-enter { padding: 6px 38px 9px; font-size: 28px; }
+      .title-controls-btn { padding: 9px 14px 11px; font-size: 18px; }
     }
     /* Narrow portrait: shrink the art a bit more so the prompt fits underneath. */
     @media (max-aspect-ratio: 11/10) {
       #title-art-stack { width: min(70vw, 410px, calc(46vh * 1262 / 2022)); }
       #title-stage, #title-screen { gap: 14px; }
-      .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); max-width: 190px; }
+      #char-select .char-card { min-width: 0; flex: 1 1 calc(50% - 8px); max-width: 190px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1021,12 +451,7 @@
       .title-art-img,
       .title-coal-sheen,
       #title-prompt,
-      .title-enter::before,
-      .title-hint,
-      #game-menu,
-      .menu-continue,
-      .menu-rail-btn,
-      .menu-panel {
+      #game-menu {
         animation: none !important;
         transition-duration: 0.2s !important;
       }
@@ -1091,97 +516,102 @@
     <div class="mp-hud-note" id="mp-hud-note" hidden></div>
   </div>
   <button type="button" id="menu-btn" aria-haspopup="dialog" aria-controls="game-menu" aria-label="Open menu and controls">
-    <span class="menu-btn-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+    <kbd class="keycap">Esc</kbd>
     <span>Menu</span>
-    <span class="menu-btn-key">ESC</span>
   </button>
 
   <div id="game-menu" role="dialog" aria-modal="true" aria-labelledby="menu-heading" aria-hidden="true" hidden>
     <div class="menu-panel">
-      <div class="menu-header">
-        <div>
-          <div class="menu-eyebrow">Incendio<span id="menu-status" class="menu-status" data-game-only>Paused</span></div>
-          <h2 id="menu-heading">Menu</h2>
-          <p id="menu-subtitle">Press Esc or Resume to return to Midtown</p>
+      <div class="menu-rail">
+        <div class="menu-header">
+          <h2 id="menu-heading">Paused</h2>
+          <p id="menu-subtitle"></p>
         </div>
-        <button type="button" id="menu-close-btn" class="menu-close" aria-label="Close menu">&times;</button>
-      </div>
-
-      <div class="menu-body">
-        <nav class="menu-rail" id="menu-rail" aria-label="Menu">
-          <button type="button" id="menu-resume-btn" class="menu-rail-btn primary" data-game-only>Resume</button>
+        <nav class="menu-nav" id="menu-rail" aria-label="Menu">
+          <button type="button" id="menu-resume-btn" class="menu-rail-btn" data-game-only>Resume</button>
           <button type="button" class="menu-rail-btn" data-section="suit" aria-controls="menu-sec-suit" data-game-only>Suit</button>
           <button type="button" class="menu-rail-btn" data-section="settings" aria-controls="menu-sec-settings">Settings</button>
           <button type="button" class="menu-rail-btn" data-section="controls" aria-controls="menu-sec-controls">Controls</button>
-          <button type="button" id="menu-back-btn" class="menu-rail-btn primary" data-title-only hidden>Back</button>
+          <button type="button" id="menu-fullscreen-btn" class="menu-rail-btn" data-fullscreen-only>Fullscreen <span class="menu-rail-state">Off</span></button>
           <span class="menu-rail-gap" aria-hidden="true"></span>
-          <button type="button" id="menu-respawn-btn" class="menu-rail-btn" data-game-only>Respawn</button>
-          <button type="button" id="menu-quit-btn" class="menu-rail-btn danger" data-game-only>Quit to Title</button>
+          <button type="button" id="menu-back-btn" class="menu-rail-btn minor" data-title-only hidden>Back</button>
+          <button type="button" id="menu-respawn-btn" class="menu-rail-btn minor" data-game-only>Respawn</button>
+          <button type="button" id="menu-quit-btn" class="menu-rail-btn minor danger" data-game-only>Quit to title</button>
           <div id="menu-quit-confirm" class="menu-quit-confirm" role="group" aria-label="Confirm quit to title" hidden>
             <span class="menu-quit-text">Quit to title? Your session resets.</span>
-            <button type="button" id="menu-quit-yes" class="menu-rail-btn danger">Quit</button>
-            <button type="button" id="menu-quit-no" class="menu-rail-btn">Cancel</button>
+            <button type="button" id="menu-quit-yes" class="menu-rail-btn minor danger">Quit</button>
+            <button type="button" id="menu-quit-no" class="menu-rail-btn minor">Cancel</button>
           </div>
         </nav>
+      </div>
 
-        <div class="menu-pane" id="menu-pane">
+      <button type="button" id="menu-close-btn" class="menu-close"><kbd class="keycap" aria-hidden="true">Esc</kbd>Close</button>
+
+      <div class="menu-pane" id="menu-pane">
           <section id="menu-sec-suit" class="menu-section" aria-label="Suit" hidden>
-            <h3 class="menu-section-title">Suit</h3>
-            <p class="menu-section-hint">Choose your hero. Number keys 1-4 switch suits in game.</p>
             <div id="menu-char-select" role="radiogroup" aria-label="Switch character"></div>
             <div id="menu-char-note" aria-live="polite" hidden></div>
           </section>
 
           <section id="menu-sec-settings" class="menu-section" aria-label="Settings" hidden>
-            <h3 class="menu-section-title">Settings</h3>
-            <div class="menu-setting-list">
-              <label class="menu-row" for="menu-sens-input">
-                <span class="menu-setting-label">Mouse Sensitivity</span>
-                <span class="menu-row-ctl"><input id="menu-sens-input" type="range" min="0.4" max="2.2" step="0.05" value="1.00" /><span id="menu-sens-value">100%</span></span>
-              </label>
-              <div class="menu-row">
-                <span class="menu-setting-label" id="menu-sound-label">Sound</span>
-                <span class="menu-row-ctl"><button type="button" id="menu-mute-btn" class="menu-toggle-btn" aria-pressed="false" aria-labelledby="menu-sound-label menu-mute-btn">On</button></span>
+            <div class="menu-group" role="group" aria-labelledby="menu-set-display">
+                <h3 class="menu-group-title" id="menu-set-display">Display</h3>
+                <label class="menu-row" for="menu-fullscreen-input" data-fullscreen-only>
+                  <span>Fullscreen <small id="menu-fullscreen-hint"></small></span>
+                  <span class="menu-row-ctl"><input id="menu-fullscreen-input" type="checkbox" role="switch" /></span>
+                </label>
+                <label class="menu-row" for="quality">
+                  <span>Graphics</span>
+                  <span class="menu-row-ctl"><select id="quality">
+                    <option value="auto">Adaptive</option><option value="low">Low</option>
+                    <option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option>
+                  </select></span>
+                </label>
+                <label class="menu-row" for="motion">
+                  <span>Camera motion</span>
+                  <span class="menu-row-ctl"><input id="motion" type="range" min="0" max="100" value="100" /><span class="menu-range-value">100%</span></span>
+                </label>
+                <label class="menu-row" for="fabric">
+                  <span>Suit detail</span>
+                  <span class="menu-row-ctl"><input id="fabric" type="checkbox" role="switch" checked /></span>
+                </label>
               </div>
-              <label class="menu-row" for="menu-vol-master">
-                <span class="menu-setting-label">Master volume</span>
-                <span class="menu-row-ctl"><input id="menu-vol-master" data-volume="master" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
-              </label>
-              <label class="menu-row" for="menu-vol-effects">
-                <span class="menu-setting-label">Effects</span>
-                <span class="menu-row-ctl"><input id="menu-vol-effects" data-volume="effects" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
-              </label>
-              <label class="menu-row" for="menu-vol-ambience">
-                <span class="menu-setting-label">Ambience</span>
-                <span class="menu-row-ctl"><input id="menu-vol-ambience" data-volume="ambience" type="range" min="0" max="100" step="5" value="100" style="accent-color:#ff6a1a" /><span class="menu-vol-value">100%</span></span>
-              </label>
-              <label class="menu-row" for="quality">
-                <span class="menu-setting-label">Graphics</span>
-                <span class="menu-row-ctl"><select class="menu-toggle-btn" id="quality">
-                  <option value="auto">Adaptive</option><option value="low">Low</option>
-                  <option value="medium">Medium</option><option value="high">High</option><option value="ultra">Ultra</option>
-                </select></span>
-              </label>
-              <label class="menu-row" for="motion">
-                <span class="menu-setting-label">Camera motion</span>
-                <span class="menu-row-ctl"><input id="motion" type="range" min="0" max="100" value="100" style="accent-color:#ff6a1a"></span>
-              </label>
-              <label class="menu-row" for="fabric">
-                <span class="menu-setting-label">Suit detail</span>
-                <span class="menu-row-ctl"><input id="fabric" type="checkbox" checked></span>
-              </label>
-              <label class="menu-row" for="tutorial-toggle">
-                <span class="menu-setting-label">Swing tutorial</span>
-                <span class="menu-row-ctl"><input id="tutorial-toggle" type="checkbox" checked></span>
-              </label>
-            </div>
+            <div class="menu-group" role="group" aria-labelledby="menu-set-audio">
+                <h3 class="menu-group-title" id="menu-set-audio">Audio</h3>
+                <label class="menu-row" for="menu-sound-input">
+                  <span>Sound</span>
+                  <span class="menu-row-ctl"><input id="menu-sound-input" type="checkbox" role="switch" checked /></span>
+                </label>
+                <label class="menu-row" for="menu-vol-master">
+                  <span>Master volume</span>
+                  <span class="menu-row-ctl"><input id="menu-vol-master" data-volume="master" type="range" min="0" max="100" step="5" value="100" /><span class="menu-range-value">100%</span></span>
+                </label>
+                <label class="menu-row" for="menu-vol-effects">
+                  <span>Effects</span>
+                  <span class="menu-row-ctl"><input id="menu-vol-effects" data-volume="effects" type="range" min="0" max="100" step="5" value="100" /><span class="menu-range-value">100%</span></span>
+                </label>
+                <label class="menu-row" for="menu-vol-ambience">
+                  <span>Ambience</span>
+                  <span class="menu-row-ctl"><input id="menu-vol-ambience" data-volume="ambience" type="range" min="0" max="100" step="5" value="100" /><span class="menu-range-value">100%</span></span>
+                </label>
+              </div>
+            <div class="menu-group" role="group" aria-labelledby="menu-set-play">
+                <h3 class="menu-group-title" id="menu-set-play">Gameplay</h3>
+                <label class="menu-row" for="menu-sens-input">
+                  <span>Mouse sensitivity</span>
+                  <span class="menu-row-ctl"><input id="menu-sens-input" type="range" min="0.4" max="2.2" step="0.05" value="1.00" /><span class="menu-range-value">100%</span></span>
+                </label>
+                <label class="menu-row" for="tutorial-toggle">
+                  <span>Swing tutorial</span>
+                  <span class="menu-row-ctl"><input id="tutorial-toggle" type="checkbox" role="switch" checked /></span>
+                </label>
+              </div>
           </section>
 
           <section id="menu-sec-controls" class="menu-section" aria-label="Controls" hidden>
-            <h3 class="menu-section-title">Controls</h3>
             <div class="controls-grid">
           <section class="controls-card" aria-labelledby="menu-ctl-basics">
-            <h4 class="controls-card-title" id="menu-ctl-basics">Basics</h4>
+            <h3 class="controls-card-title" id="menu-ctl-basics">Basics</h3>
             <ul class="controls-list">
               <li class="controls-row">
                 <span class="controls-keys"><kbd class="keycap">W</kbd><kbd class="keycap">A</kbd><kbd class="keycap">S</kbd><kbd class="keycap">D</kbd></span>
@@ -1214,7 +644,7 @@
             </ul>
           </section>
           <section class="controls-card" aria-labelledby="menu-ctl-swing">
-            <h4 class="controls-card-title" id="menu-ctl-swing">Ember Tether &amp; Swing</h4>
+            <h3 class="controls-card-title" id="menu-ctl-swing">Ember Tether &amp; Swing</h3>
             <ul class="controls-list">
               <li class="controls-row">
                 <span class="controls-keys"><kbd class="keycap">LMB</kbd><span class="controls-sep">/</span><kbd class="keycap">E</kbd></span>
@@ -1245,7 +675,7 @@
             </ul>
           </section>
           <section class="controls-card" aria-labelledby="menu-ctl-combat">
-            <h4 class="controls-card-title" id="menu-ctl-combat">Combat</h4>
+            <h3 class="controls-card-title" id="menu-ctl-combat">Combat</h3>
             <ul class="controls-list">
               <li class="controls-row">
                 <span class="controls-keys"><kbd class="keycap">F</kbd></span>
@@ -1266,7 +696,7 @@
             </ul>
           </section>
           <section class="controls-card" aria-labelledby="menu-ctl-advanced">
-            <h4 class="controls-card-title" id="menu-ctl-advanced">Advanced</h4>
+            <h3 class="controls-card-title" id="menu-ctl-advanced">Advanced</h3>
             <ul class="controls-list">
               <li class="controls-row">
                 <span class="controls-keys"><kbd class="keycap">Hold Shift</kbd></span>
@@ -1305,7 +735,6 @@
           </section>
             </div>
           </section>
-        </div>
       </div>
     </div>
   </div>

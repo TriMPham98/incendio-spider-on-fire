@@ -146,6 +146,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
   // Cloth pools on the stone and falls down behind it. Its front edge stops at the lip: a chain is
   // too coarse to fold round the corner and would cut through it.
   function offLedge({ p, base }, top, ledge) {
+    if (ledge.spire && Math.hypot(p.x - ledge.spireX, p.z - ledge.spireZ) > ledge.spireR + 0.08) return;
     if (ledge.corner && Math.abs(p.x * ledge.dir.z - p.z * ledge.dir.x - ledge.tipSide) > ledge.front - p.dot(ledge.dir) + 0.14) return; // out past a side face
     if (p.y < top + 0.25) p.addScaledVector(ledge.dir, Math.min(0, ledge.front - 0.02 - p.dot(ledge.dir)));
     if (ledge.corner) {

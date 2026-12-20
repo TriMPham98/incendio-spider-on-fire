@@ -13,14 +13,18 @@ globalThis.document = { addEventListener, pointerLockElement: dom, createElement
 const THREE = await import('three');
 const { buildCathedral } = await import(process.env.CATHEDRAL ?? '../src/world/city/cathedral.js');
 const { createPlayer } = await import('../src/player/player.js');
+const { MOVE } = await import('../src/player/hero.js');
 
 const colliders = [new THREE.Box3(new THREE.Vector3(-99, -1, -99), new THREE.Vector3(99, 0.18, 99))];
 const scene = new THREE.Scene(), solids = new THREE.Group();
 const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const geo = (g) => { const m = new THREE.Mesh(g, material); m.updateMatrixWorld(); solids.add(m); };
 const box = (x, y, z, w, h, d) => geo(new THREE.BoxGeometry(w, h, d).translate(x, y + h / 2, z));
-const collider = (x, y, z, w, h, d) =>
-  colliders.push(new THREE.Box3(new THREE.Vector3(x - w / 2, y, z - d / 2), new THREE.Vector3(x + w / 2, y + h, z + d / 2)));
+const collider = (x, y, z, w, h, d) => {
+  const b = new THREE.Box3(new THREE.Vector3(x - w / 2, y, z - d / 2), new THREE.Vector3(x + w / 2, y + h, z + d / 2));
+  colliders.push(b);
+  return b;
+};
 const solid = (...a) => { box(...a); collider(...a); };
 function beam(a, b, r, _color, depth) {
   const start = new THREE.Vector3(...a), end = new THREE.Vector3(...b), d = end.clone().sub(start), l = d.length();
@@ -92,5 +96,54 @@ for (const x of [1, 4, 7, 10, 13, -5.5]) {
   let peak = 0;
   for (let i = 0; i < 180; i++) { player.update(1 / 60); peak = Math.max(peak, player.object.position.y); }
   report('walk up roof', peak > 31.5, `reached y ${peak.toFixed(1)}`);
+}
+// Climb to the very top of the cathedral bell-tower spire and perch on its finial.
+{
+  const player = spawn([11.6, 56, 15.0], [0, 0, -4]);
+  const pos = player.object.position;
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 360; i++) player.update(1 / 60);
+  const perched = player.getNetworkState().mv === MOVE.PERCH;
+  const dist = Math.hypot(pos.x - 11.6, pos.z - 12);
+  report('climb cathedral spire to perch', perched && dist < 0.08 && Math.abs(pos.y - 63.14) < 0.05,
+    `perched ${perched}, pos ${pos.toArray().map((n) => n.toFixed(2))}`);
+  key('keyup', 'KeyW');
+}
+// Drop slightly off-center onto the cathedral spire tip: must center and perch, never hover beside it.
+{
+  const player = spawn([11.15, 65, 12.1], [0, 0, 0]);
+  const pos = player.object.position;
+  for (let i = 0; i < 180; i++) player.update(1 / 60);
+  const perched = player.getNetworkState().mv === MOVE.PERCH;
+  const dist = Math.hypot(pos.x - 11.6, pos.z - 12);
+  report('land off-center on cathedral spire', perched && dist < 0.05 && Math.abs(pos.y - 63.14) < 0.05,
+    `perched ${perched}, offset ${dist.toFixed(3)} m, y ${pos.y.toFixed(2)}`);
+}
+// Zip straight across from the east cathedral spire to the twin west cathedral spire (level height).
+{
+  const cam = new THREE.PerspectiveCamera();
+  for (const t in listeners) listeners[t].length = 0;
+  const player = createPlayer(scene, cam, dom, { colliders });
+  player.object.position.set(11.6, 63.14, 12);
+  // Look west (-X) toward the twin spire at (-11.6, 63.14, 12): mousemove changes yaw (+X moves yaw negative)
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: 0, movementY: 0 });
+  // Turn camera yaw to +PI/2 so forward (-sin(yaw), 0, -cos(yaw)) = (-1, 0, 0)
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: -(Math.PI / 2) / 0.0025, movementY: -0.32 / 0.0025 });
+  for (let i = 0; i < 20; i++) player.update(1 / 60);
+  key('keydown', 'KeyQ');
+  for (let i = 0; i < 5; i++) player.update(1 / 60);
+  key('keyup', 'KeyQ');
+  for (let i = 0; i < 180; i++) player.update(1 / 60);
+  const pos = player.object.position;
+  const perched = player.getNetworkState().mv === MOVE.PERCH;
+  const dist = Math.hypot(pos.x + 11.6, pos.z - 12);
+  report('zip spire-to-spire across cathedral', perched && dist < 0.1 && Math.abs(pos.y - 63.14) < 0.05,
+    `perched ${perched}, pos ${pos.toArray().map((n) => n.toFixed(2))}`);
+  // Dive off the 63 m cathedral spire in any direction (even south/backwards)
+  key('keydown', 'KeyS'); key('keydown', 'Space');
+  for (let i = 0; i < 6; i++) player.update(1 / 60);
+  key('keyup', 'Space'); key('keyup', 'KeyS');
+  report('dive off cathedral spire', player.getNetworkState().jp === 'incendio_leap',
+    `jp ${player.getNetworkState().jp}`);
 }
 process.exit(failed ? 1 : 0);

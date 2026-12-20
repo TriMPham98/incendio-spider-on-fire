@@ -2,11 +2,12 @@ import { CHARACTERS } from '../player/characterList.js';
 
 // Title-screen character picker. One card per character; a card held by another
 // player is disabled (first come, first served). render() takes the multiplayer status.
-export function createCharacterSelect({ container, note, onPick }) {
+// With `describe(id)` the cards also show their number key and that line of text.
+export function createCharacterSelect({ container, note, onPick, describe }) {
   if (!container) return { render() {} };
 
   const cards = new Map();
-  for (const c of CHARACTERS) {
+  for (const [i, c] of CHARACTERS.entries()) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'char-card';
@@ -18,6 +19,16 @@ export function createCharacterSelect({ container, note, onPick }) {
     const status = document.createElement('span');
     status.className = 'char-status';
     btn.append(name, status);
+    if (describe) {
+      const key = document.createElement('span');
+      key.className = 'char-key';
+      key.textContent = i + 1;
+      const moves = document.createElement('span');
+      moves.className = 'char-moves';
+      moves.textContent = describe(c.id);
+      name.before(key);
+      name.after(moves);
+    }
     btn.tabIndex = -1;
     btn.addEventListener('click', () => {
       if (!btn.disabled) onPick?.(c.id);

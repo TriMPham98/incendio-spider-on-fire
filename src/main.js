@@ -18,6 +18,7 @@ import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
 import { createOnboarding } from './ui/onboarding.js';
+import { getAttack, getKit } from './player/attackData.js';
 import { createHitStop, hitStopFor } from './player/hitStop.js';
 import { setMuted as setAudioMuted, setPaused as setAudioPaused, setVolume, previewMix, setDuck } from './audio/bus.js';
 import { bindUiSounds, uiSound } from './audio/ui.js';
@@ -80,6 +81,10 @@ const characterSelect = createCharacterSelect({
 const menuCharacterSelect = createCharacterSelect({
   container: document.getElementById('menu-char-select'),
   note: document.getElementById('menu-char-note'),
+  describe: (id) => {
+    const kit = getKit(id);
+    return [kit.special, kit.pull].map((move) => getAttack(move).label).join(', ');
+  },
   onPick: (id) => {
     uiSound.character(id);
     multiplayer?.pickCharacter(id);
@@ -293,6 +298,8 @@ function bindPreference(id, initial, apply) {
 function renderMultiplayerStatus(info) {
   characterSelect.render(info);
   menuCharacterSelect.render(info);
+  const mine = info.characters?.find((c) => c.mine)?.id;
+  document.documentElement.style.setProperty('--accent', CHARACTERS.find((c) => c.id === mine)?.accent ?? '#ff6a1a');
   const dotClass = `mp-status-dot ${info.status}`;
   if (titleMpDot) titleMpDot.className = dotClass;
   if (mpHudDot) mpHudDot.className = dotClass;

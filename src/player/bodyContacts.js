@@ -265,6 +265,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     if (lip.corner) { // the edges run back from the tip on both sides
       side += lip.tipSide - rootPos.dot(lipRight);
       edge -= Math.abs(side - (lip.tipSide - rootPos.dot(lipRight)));
+    } else if (lip.spire) {
+      side += lip.tipSide - rootPos.dot(lipRight);
     }
     return out.copy(rootPos).addScaledVector(lipDir, edge + over).addScaledVector(lipRight, side).addScaledVector(up, high);
   }
@@ -279,7 +281,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     const homeYaw = (perch ? Math.atan2(lipDir.x, lipDir.z) : Math.atan2(fwd.x, fwd.z)) + side * (perch ? perch[2] : i === 0 ? toeR : toeL);
     if (perch) {
       // the ball of the foot goes on the lip; the ankle stands behind it, by less the higher the heel
-      onLip(side * (perch[0] + 0.095) * S, (perch[1] - 0.075) * S, 0, leg.home);
+      const spread = lip.spire ? Math.min(perch[0] + 0.095, Math.max(0.105, lip.spireR * 0.62)) : perch[0] + 0.095;
+      const over = lip.spire ? perch[1] * 0.5 - 0.075 : perch[1] - 0.075;
+      onLip(side * spread * S, over * S, 0, leg.home);
       const back = ballAhead(leg, c.perch.heel[i]) * S;
       leg.home.x -= Math.sin(homeYaw) * back; leg.home.z -= Math.cos(homeYaw) * back;
     }

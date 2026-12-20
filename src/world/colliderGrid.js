@@ -11,12 +11,18 @@ export function createColliderGrid(boxes, cellSize = 32) {
   const inv = 1 / cellSize;
   const cells = new Map();
   const globals = []; // absurdly large boxes: always tested
+  const spires = [];
+  const seenSpires = new Set();
   const stamp = new Uint32Array(boxes.length);
   let stampId = 0;
   const key = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768);
 
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i];
+    if (b.spire && !seenSpires.has(b.spire)) {
+      seenSpires.add(b.spire);
+      spires.push(b.spire);
+    }
     const x0 = Math.floor(b.min.x * inv), x1 = Math.floor(b.max.x * inv);
     const z0 = Math.floor(b.min.z * inv), z1 = Math.floor(b.max.z * inv);
     if (!isFinite(x0 + x1 + z0 + z1) || (x1 - x0 + 1) * (z1 - z0 + 1) > 4096) { globals.push(i); continue; }
@@ -155,5 +161,5 @@ export function createColliderGrid(boxes, cellSize = 32) {
     return result;
   }
 
-  return { queryAABB, nearby, raycast, boxes };
+  return { queryAABB, nearby, raycast, boxes, spires };
 }

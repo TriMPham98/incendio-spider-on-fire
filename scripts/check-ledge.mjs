@@ -23,7 +23,9 @@ function roof(top, { parapet = 0 } = {}) {
 
 function start(colliders, p) {
   for (const t in listeners) listeners[t].length = 0;
-  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), { addEventListener }, { colliders });
+  const dom = { addEventListener };
+  globalThis.document.pointerLockElement = dom;
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders });
   player.object.position.set(...p);
   const run = (time, each) => { for (let i = 0; i < time * 60; i++) { player.update(1 / 60); each?.(player); } };
   return { player, pos: player.object.position, vel: player.velocity, run, state: () => player.getNetworkState() };
@@ -147,8 +149,104 @@ const perched = (g) => g.state().mv === MOVE.PERCH;
     const rig = g.player.object.children[0];
     check(`hang ${name}: head below the feet`, Math.cos(rig.rotation.x), [-1, -0.95]);
     key('keydown', 'KeyW'); g.run(1);
-    check(`hang ${name}: W swings on, upright again`, g.state().mv !== MOVE.HANG && Math.cos(rig.rotation.x) > 0.5, true);
+    check(`hang ${name}: W swings on, upright again`, g.state().mv !== MOVE.HANG && Math.cos(g.player.object.children[0].rotation.x) > 0.5, true);
     key('keyup', 'KeyW'); key('keyup', 'KeyE');
   }
+}
+{ // skyscraper rooftop spire: solid shaft, climb to tip, perch, readLedge, dive off, step off, zip up & down
+  function roofWithSpire(roofY, spireH = 12) {
+    const list = [box(-15, 0, -15, 15, roofY, 15)];
+    const steps = Math.max(4, Math.round(spireH / 2));
+    const stepH = spireH / steps;
+    const perchY = roofY + spireH + 0.46;
+    const spireInfo = { x: 0, y: perchY, z: 0, radius: 0.30, tipBox: null };
+    for (let i = 0; i < steps; i++) {
+      const t = (i + 0.5) / steps;
+      const sw = Math.max(0.40, 2 * (0.45 + (0.16 - 0.45) * t));
+      const sy = roofY + i * stepH;
+      const sh = i === steps - 1 ? perchY - sy : stepH;
+      const b = box(-sw / 2, sy, -sw / 2, sw / 2, sy + sh, sw / 2);
+      b.spire = spireInfo;
+      if (i === steps - 1) { b.spireTip = true; spireInfo.tipBox = b; }
+      list.push(b);
+    }
+    return { list, perchY };
+  }
+  const { list, perchY } = roofWithSpire(60, 12);
+
+  // 1) Walking into the spire shaft stops outside it (no clipping), then climbs straight up to a perch
+  const g = start(list, [0.22, 60, 3]);
+  key('keydown', 'KeyW');
+  g.run(0.5);
+  check('spire shaft blocks clipping (m from axis)', Math.hypot(g.pos.x, g.pos.z), [0.55, 2.5]);
+  g.run(5.5);
+  check('climb skyscraper spire to perch', perched(g), true);
+  check('skyscraper spire perch centered (m)', Math.hypot(g.pos.x, g.pos.z), [0, 0.05]);
+  check('skyscraper spire perch height (m)', g.pos.y, [perchY - 0.05, perchY + 0.05]);
+  key('keyup', 'KeyW');
+
+  // 2) readLedge recognizes the spire tip
+  const sl = readLedge(createColliderGrid(list), g.pos, g.player.facing, { dir: new THREE.Vector3() });
+  check('readLedge flags spire', sl.spire, true);
+  check('readLedge spire radius', sl.spireR, [0.29, 0.31]);
+
+  // 3) Space on a skyscraper spire over a wide roof springs cleanly; over a tall narrow pinnacle it swan-dives
+  key('keydown', 'Space'); g.run(0.1); key('keyup', 'Space');
+  check('Space on spire above wide roof springs', g.state().jp, 'incendio_spring');
+  const tallNeedle = roofWithSpire(60, 12);
+  tallNeedle.list[0] = box(-4, 0, -4, 4, 60, 4); // narrow tower: 72m drop all around
+  const gDive = start(tallNeedle.list, [0, tallNeedle.perchY, 0]);
+  gDive.run(0.5);
+  key('keydown', 'KeyS'); key('keydown', 'Space'); gDive.run(0.1); key('keyup', 'Space'); key('keyup', 'KeyS');
+  check('Space on spire over drop dives off', gDive.state().jp, 'incendio_leap');
+
+  // 4) Stepping off a spire perch with W leaves cleanly without re-snapping
+  const s2 = start(list, [0, perchY, 0]);
+  s2.run(0.5);
+  check('standing on spire tip auto-perches', perched(s2), true);
+  key('keydown', 'KeyW'); s2.run(0.6); key('keyup', 'KeyW');
+  check('WASD leaves spire perch cleanly', !perched(s2) && !s2.player.grounded, true);
+
+  // 5) Zip UP to spire from roof edge below
+  const zUp = start(list, [0, 60, 14]);
+  zUp.run(0.2);
+  // Look up toward spire tip (0, 72.46, 0) from (0, 61.55, 14): negative pitch looks up
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: 0, movementY: (-0.65 - 0.32) / 0.0025 });
+  zUp.run(0.2);
+  key('keydown', 'KeyQ'); zUp.run(2.5); key('keyup', 'KeyQ'); zUp.run(0.5);
+  check('zip up to skyscraper spire perches', perched(zUp), true);
+  check('zip up to skyscraper spire centered (m)', Math.hypot(zUp.pos.x, zUp.pos.z), [0, 0.08]);
+
+  // 6) Zip DOWN to spire from taller tower edge (tap Q briefly, auto-perches!)
+  const tall = [...list, box(-15, 0, 22, 15, 95, 40)];
+  const zDn = start(tall, [0, 95, 22.3]);
+  zDn.run(0.2);
+  // Look down toward spire tip (0, 72.46, 0) from (0, 96.55, 22.3): positive pitch looks down
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: 0, movementY: (0.82 - 0.32) / 0.0025 });
+  zDn.run(0.2);
+  key('keydown', 'KeyQ'); zDn.run(0.08); key('keyup', 'KeyQ'); zDn.run(2.5);
+  check('tap-zip down to skyscraper spire auto-perches', perched(zDn), true);
+  check('tap-zip down to skyscraper spire centered (m)', Math.hypot(zDn.pos.x, zDn.pos.z), [0, 0.08]);
+
+  // 7) Tap-zip UP to spire while swinging sideways at 28 m/s from 45 m away: auto-perches!
+  const zFast = start(list, [-6, 65, 45]);
+  for (let i = 0; i < 60; i++) { zFast.pos.set(-6, 65, 45); zFast.vel.set(0, 0, 0); zFast.player.update(1 / 60); }
+  zFast.vel.set(28, 2, -6);
+  const dxF = 0 - zFast.pos.x, dzF = 0 - zFast.pos.z, dyF = perchY - (zFast.pos.y + 1.55);
+  const wantYaw = Math.atan2(-dxF, -dzF), wantPitch = -Math.atan2(dyF, Math.hypot(dxF, dzF));
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: -wantYaw / 0.0025, movementY: (wantPitch - 0.32) / 0.0025 });
+  zFast.player.update(1 / 60);
+  key('keydown', 'KeyQ'); zFast.run(0.08); key('keyup', 'KeyQ'); zFast.run(3.0);
+  check('tap-zip mid-swing to spire auto-perches', perched(zFast), true);
+  check('tap-zip mid-swing to spire centered (m)', Math.hypot(zFast.pos.x, zFast.pos.z), [0, 0.08]);
+
+  // 8) Tap-zip UP from right beside the spire base (Screenshot 1 distance!)
+  const zClose = start(list, [0, 60, 2.0]);
+  zClose.run(0.1);
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: 0, movementY: (-1.1 - 0.32) / 0.0025 });
+  zClose.run(0.1);
+  key('keydown', 'KeyQ'); zClose.run(0.08); key('keyup', 'KeyQ'); zClose.run(2.0);
+  check('tap-zip from spire base auto-perches', perched(zClose), true);
+  check('tap-zip from spire base centered (m)', Math.hypot(zClose.pos.x, zClose.pos.z), [0, 0.08]);
 }
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

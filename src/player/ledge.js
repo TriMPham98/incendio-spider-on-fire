@@ -14,7 +14,31 @@ export function readLedge(grid, root, yaw, out) {
   out.x = root.x; out.z = root.z; out.yaw = yaw;
   out.back = -Infinity;
   out.corner = false;
+  out.spire = false;
   const under = (x, z) => grid?.raycast(_from.set(root.x + x, root.y + 0.3, root.z + z), _down, 0.4)?.box;
+  let sp = under(0, 0)?.spire ?? null;
+  if (!sp && grid?.spires?.length) {
+    let bestD = 0.45;
+    for (let i = 0; i < grid.spires.length; i++) {
+      const cand = grid.spires[i];
+      if (Math.abs(cand.y - root.y) > 0.35) continue;
+      const d = Math.hypot(cand.x - root.x, cand.z - root.z);
+      if (d < bestD) { bestD = d; sp = cand; }
+    }
+  }
+  if (sp) {
+    const len = Math.hypot(sx, sz) || 1;
+    dir.set(sx / len, 0, sz / len);
+    out.spire = true;
+    out.spireX = sp.x;
+    out.spireZ = sp.z;
+    out.spireR = sp.radius;
+    const cAlong = sp.x * dir.x + sp.z * dir.z;
+    out.front = cAlong + Math.min(0.14, sp.radius * 0.65);
+    out.back = cAlong - sp.radius;
+    out.tipSide = sp.x * dir.z - sp.z * dir.x;
+    return out;
+  }
   // the edge toward +-1 along one axis, as a distance from the root, or null when there is none close by
   const edge = (axis, sign) => {
     const at = (d) => (axis === 'x' ? under(sign * d, 0) : under(0, sign * d));
