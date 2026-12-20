@@ -3130,10 +3130,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       this.setPhotoLens(lens);
       if (inspecting) updateCamera(dt, 0);
     },
-    triggerSuitBurst(charId) {
-      _dustPos.set(pos.x, pos.y + 1.1, pos.z);
-      attackVfx.burst(_dustPos, charId || skin.wanted || 'incendio', 26, 7.8, 2.6);
-    },
     get spireCinema() { return spireCinema; },
     get diveIntensity() { return diveCam; },
     setSensitivity,

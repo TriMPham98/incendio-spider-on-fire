@@ -164,7 +164,7 @@ function syncPhotoMode() {
 }
 
 let shownSkin = null;
-/** A new suit tears in through the glitch, with a burst of its own sparks. */
+/** A new suit tears in through the glitch. */
 function syncSuitSwitch() {
   const skin = playerRef.skinId;
   if (!skin || skin === shownSkin) return;
@@ -173,7 +173,6 @@ function syncSuitSwitch() {
   if (first || !started) return;
   pipelineRef.triggerGlitch?.();
   uiSound.glitch();
-  playerRef.triggerSuitBurst(skin);
 }
 
 function syncPause() {

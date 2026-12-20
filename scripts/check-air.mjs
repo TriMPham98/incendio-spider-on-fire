@@ -74,7 +74,7 @@ check('spread pitches belly-down arch (rad)', spreadRun.group.rotation.x, 0.7, 1
 check('spread syncs sr over network', spreadRun.net.sr ?? 0, 0.85, 1.0);
 
 const neutralRun = fly({ y: 180, v: [0, -20, -10], keys: [], time: 1.0 });
-check('neutral fall stays upright-angled (rad)', neutralRun.group.rotation.x, 0.25, 0.85);
+check('neutral fall tips chest-down (rad)', neutralRun.group.rotation.x, 0.55, 1.0);
 
 const prepRun = fly({ y: 14, v: [0, -24, -6], keys: [], time: 0.35 });
 check('near-ground fall levels pitch for landing (rad)', prepRun.group.rotation.x, 0.05, 0.55);
@@ -124,8 +124,8 @@ for (let i = 0; i < 240; i++) {
     maxTwist = Math.max(maxTwist, fRig.torso.rotation.y);
   }
 }
-check('regular fall leg air-tread range (rad)', maxLeg - minLeg, 0.35, 1.0);
-check('regular fall spine counter-twist range (rad)', maxTwist - minTwist, 0.25, 0.85);
+check('regular fall legs drift without pedalling (rad)', maxLeg - minLeg, 0.1, 0.4);
+check('regular fall spine counter-twist range (rad)', maxTwist - minTwist, 0.12, 0.6);
 
 // Fall physics: limbs answer to the wind and to the trunk turning under them (ragdoll.js)
 const LIMBS = (r) => [
@@ -150,9 +150,10 @@ function tumble(state, { charId = 'miles', fps = 60, time = 4 } = {}) {
 const mean = (frames, k) => frames.reduce((a, f) => a + f[k], 0) / frames.length;
 const jumpiest = (frames) => Math.max(...frames.slice(1).map((f, i) => Math.max(...f.slice(0, 12).map((x, k) => Math.abs(x - frames[i][k])))));
 for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
-  const slow = tumble(() => ({ vy: -10 }), { charId, time: 12 }).slice(120), fast = tumble(() => ({ vy: -55 }), { charId, time: 12 }).slice(120);
-  check(`${charId} fast fall blows the arms up (rad)`, (mean(slow, 0) + mean(slow, 1) - mean(fast, 0) - mean(fast, 1)) / 2, 0.25, 1.2);
-  check(`${charId} fast fall never throws an arm behind the head (rad)`, Math.min(...fast.map((f) => Math.min(f[0], f[1]))), -3, -1);
+  const fast = tumble(() => ({ vy: -55 }), { charId, time: 12 }).slice(120);
+  check(`${charId} fall: arms stay thrown wide (rad between them)`, Math.min(...fast.map((f) => f[3] - f[2])), 2.4, 4);
+  check(`${charId} fall: the wind moves the arms (rad)`, Math.max(...fast.map((f) => f[0])) - Math.min(...fast.map((f) => f[0])), 0.2, 1.2);
+  check(`${charId} fall: no running legs (rad between thighs)`, Math.max(...fast.map((f) => Math.abs(f[4] - f[5]))), 0, 0.7);
   check(`${charId} fall: knees and elbows never bend backwards`, fast.every((f) => f[8] <= 0 && f[9] <= 0 && f[10] >= 0 && f[11] >= 0) ? 1 : 0, 1, 1);
   check(`${charId} fall: no popping (rad per frame)`, jumpiest(fast), 0, 0.14);
 }
@@ -170,12 +171,12 @@ function response(charId, fps = 60) {
       tumble(turnAt(on), { charId, fps, time: 3 }).forEach((f, i) => f.forEach((x, k) => { (sum[i] ??= f.map(() => 0))[k] += (on ? x : -x) / 64; }));
     }
   }
-  const arm = sum.map((f) => f[3]); // the model's left arm, sideways; + is the way the body turns
+  const arm = sum.map((f) => f[1]); // the model's left arm, held out wide: - is left behind by the turn, + past it
   const lag = Math.min(...arm), at = arm.indexOf(lag);
   return { size: lag, over: Math.max(...arm.slice(at)) };
 }
 const mt = response('miles'), nt = response('noir');
-check('turn in the air: arms are left behind by the trunk (rad)', mt.size, -0.8, -0.2);
+check('turn in the air: arms are left behind by the trunk (rad)', mt.size, -0.8, -0.12);
 check('turn in the air: then swing past and settle (rad)', mt.over, 0.03, 0.5);
 check('turn in the air: noir holds himself firmer than miles (share)', Math.abs(nt.size / mt.size), 0.05, 0.8);
 check('turn in the air: 30 vs 144 fps (rad)', Math.abs(response('miles', 30).size - response('miles', 144).size), 0, 0.1);

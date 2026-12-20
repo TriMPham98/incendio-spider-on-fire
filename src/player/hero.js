@@ -364,10 +364,13 @@ const UNFOLD = { legs: [2, 17], body: [3, 22], arms: [6, 23], head: [10, 27] };
 const MIRRORED = new Map([SOAR, TRAIL, ...Object.values(SOAR_POSES), ...Object.values(TRAIL_POSES)].map((p) => [p, mirrorPose(p)]));
 const handed = (p, hand) => (hand === 1 ? MIRRORED.get(p) : p);
 const _flight = {};
-/** The pose of a hero who let go of a web with `hand` and now falls at `fallSpd`, part way from SOAR to TRAIL. */
-function swingFlight(id, hand, fallSpd) {
+/**
+ * The pose of a hero who let go of a web with `hand` and now falls at `fallSpd`, part way from SOAR to TRAIL.
+ * settled: 0..1, skips the soar, for a fall that did not start from a web.
+ */
+function swingFlight(id, hand, fallSpd, settled = 0) {
   const soar = handed(SOAR_POSES[id] ?? SOAR, hand), trail = handed(TRAIL_POSES[id] ?? TRAIL, hand);
-  const part = (p) => smooth(p[0], p[1], fallSpd);
+  const part = (p) => Math.max(settled, smooth(p[0], p[1], fallSpd));
   const legs = part(UNFOLD.legs), body = part(UNFOLD.body), arms = part(UNFOLD.arms), head = part(UNFOLD.head);
   for (const key in soar) {
     const u = /Leg|Knee|Foot|kneeOut/.test(key) ? legs : /Arm|Fore|Hand/.test(key) ? arms : key === 'headX' ? head : body;
@@ -594,6 +597,11 @@ export function animate(rig, dt, s) {
   } else if ((s.grounded && move !== MOVE.MANTLE) || s.climbing || wallRun) rig._soaring = false;
   const wantSoar = freeAir && rig._soaring ? 1 : 0; // all the way down: swingFlight() works out which pose
   rig._soar = s.swinging || s.grounded ? 0 : damp(rig._soar ?? 0, wantSoar, dt, wantSoar > (rig._soar ?? 0) ? 14 : 6);
+  // Any other real fall (off a roof, the end of a jump) tips over into the same chest-down drop, leaning to
+  // the other side each time. Small hops never get fast enough for it.
+  const wantDrop = freeAir && !rig._soaring ? smooth(5, 15, fallSpd) : 0;
+  if (wantDrop > 0 && !rig._drop) rig._soarHand = rig._soarHand === 1 ? 0 : 1;
+  rig._drop = s.swinging || s.grounded ? 0 : damp(rig._drop ?? 0, wantDrop, dt, 6);
   rig._airSteerX = damp(rig._airSteerX ?? 0, freeAir ? clamp(s.airSteerX ?? 0, -1, 1) : 0, dt, 9);
   rig._airSteerLag = damp(rig._airSteerLag ?? 0, rig._airSteerX, dt, 4.5); // the limbs hear about a turn after the trunk
   rig._airSteerZ = damp(rig._airSteerZ ?? 0, freeAir ? clamp(s.airSteerZ ?? 0, -1, 1) : 0, dt, 9);
@@ -1305,10 +1313,12 @@ export function animate(rig, dt, s) {
     const spreadW = rig._spread;
     const airSpeed = Math.hypot(s.hSpeed, vy);
     const wind = smooth(10, 52, airSpeed);
-    const soar = swingFlight(charId, rig._soarHand, fallSpd);
-    const soarW = rig._soar * (1 - diveW) * (1 - spreadW);
+    const flightW = Math.max(rig._soar, rig._drop);
+    const soar = swingFlight(charId, rig._soarHand, fallSpd, rig._drop / Math.max(rig._soar + rig._drop, 1e-4));
+    const soarW = flightW * (1 - diveW) * (1 - spreadW);
+    const tight = rig._drop > rig._soar ? 0.5 : 1; // how firmly the shape is kept against the air
     held = soarW * soar.hold; gazeHeld = soarW * soar.gaze; tipped = soarW; heldPitch = soar.pitch; heldRoll = soar.roll;
-    falling = freeAir ? (1 - diveW) * (1 - 0.8 * soarW) : 0; // a dive or the flight after a swing is held tight; tricks and flips pose every limb
+    falling = freeAir ? (1 - diveW) * (1 - 0.8 * tight * soarW) : 0; // a dive or the flight after a swing is held tight, a plain drop stays loose; tricks and flips pose every limb
 
     // Blend base neutral progression (rise -> fall -> term), then blend toward dive or spread
     for (let i = 0; i < AIR_KEYS.length; i++) {
@@ -1374,7 +1384,8 @@ export function animate(rig, dt, s) {
       const cy2 = Math.sin(ph * 0.61 + 1.3); // incommensurate wave so motion never looks looped
       const cyLag1 = Math.sin(ph - 0.65);    // elbows/knees trail shoulders/hips
       const cyLag2 = Math.sin(ph - 1.25);    // wrists/ankles feather behind
-      const sw = neutralW * ap.swayAmp * (0.65 + 0.45 * fallMed) * (1 - 0.65 * soarW) * (1 - 0.6 * held);
+      const sw = neutralW * ap.swayAmp * (0.65 + 0.45 * fallMed) * (1 - 0.65 * soarW * tight) * (1 - 0.6 * held * tight);
+      const tread = sw * (1 - 0.75 * soarW * (1 - tight)); // legs pedalling in a drop look like running on air
 
       // Living spine S-curve & subtle weightless float roll
       hipsY += (cy * 0.14 + cy2 * 0.08) * sw;
@@ -1386,12 +1397,12 @@ export function animate(rig, dt, s) {
       bob += Math.cos(ph * 0.8) * 0.03 * sw;
 
       // Lazy athletic air-treading legs with trailing knees and ankles
-      lLeg += (cy * 0.24 + cy2 * 0.10) * sw;
-      rLeg -= (cy * 0.22 - cy2 * 0.08) * sw;
-      lKnee -= (cyLag1 * 0.26 + cy2 * 0.10) * sw;
-      rKnee += (cyLag1 * 0.24 - cy2 * 0.08) * sw;
-      lFoot -= cyLag2 * 0.24 * sw;
-      rFoot += cyLag2 * 0.22 * sw;
+      lLeg += (cy * 0.24 + cy2 * 0.10) * tread;
+      rLeg -= (cy * 0.22 - cy2 * 0.08) * tread;
+      lKnee -= (cyLag1 * 0.26 + cy2 * 0.10) * tread;
+      rKnee += (cyLag1 * 0.24 - cy2 * 0.08) * tread;
+      lFoot -= cyLag2 * 0.24 * tread;
+      rFoot += cyLag2 * 0.22 * tread;
 
       // Counter-balancing arms with shoulder -> elbow -> wrist overlapping wave
       lArm -= (cy * 0.24 - cy2 * 0.12) * sw;
@@ -2102,6 +2113,7 @@ export function animate(rig, dt, s) {
     rollAt: g.rotation.z + hips.rotation.z + torso.rotation.z * 0.5,
   });
   const limp = doll.loose > 0 || doll.falling > 0, give = doll.give;
+  const legGive = 1 - 0.5 * (rig._drop ?? 0); // gusts must not scissor the legs in a drop
   const speedOf = (key) => rig._sp[key]?.[1] ?? 0;
   const limb = (upper, up, low, side, sideT, upT, lowT, isArm, held, uw, uz, lw, lz, i) => {
     const free = limp && !held;
@@ -2109,7 +2121,7 @@ export function animate(rig, dt, s) {
     const base = isArm ? torso.rotation.x : 0;
     const was = speedOf(up);
     const now = (rig._sp[up]?.[0] ?? upT) + base, out = rig._sp[side]?.[0] ?? sideT;
-    const a = spring(rig, up, upT, dt, uw * k, uz, isArm && !zipArm, free ? (isArm ? doll.arm : doll.leg)(now, out, i) : 0);
+    const a = spring(rig, up, upT, dt, uw * k, uz, isArm && !zipArm, free ? (isArm ? doll.arm(now, out, i) : doll.leg(now, out, i) * legGive) : 0);
     upper.rotation.x = a;
     upper.rotation.z = spring(rig, side, sideT, dt, uw * k, uz, false, free ? doll.side(now, out, i, isArm) : 0);
     const upperAcc = free && dt > 0 ? clamp((speedOf(up) - was) / dt, -120, 120) : 0;
