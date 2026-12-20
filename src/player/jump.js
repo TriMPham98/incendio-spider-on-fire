@@ -877,7 +877,8 @@ export function createJump({
       if (trickSpec) return false;
       const profile = getJumpProfile(currentCharId());
       const pool = profile.manualTricks ?? profile.chainTricks;
-      const pick = index < 0 ? (airTrickIdx++ % pool.length) : (index % pool.length);
+      // No direction held: work through the pool, starting with the forward trick.
+      const pick = (index < 0 ? 2 + airTrickIdx++ : index) % pool.length;
       startTrick(pool[pick], true);
       return true;
     },

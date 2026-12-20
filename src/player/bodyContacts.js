@@ -56,6 +56,31 @@ const _A = new THREE.Vector3(), _B = new THREE.Vector3(), _C = new THREE.Vector3
 const _dir = new THREE.Vector3(), _old = new THREE.Vector3(), _pole = new THREE.Vector3(), _nb = new THREE.Vector3();
 const _wgIn = new THREE.Vector3(), _wgTan = new THREE.Vector3(), _wgMid = new THREE.Vector3();
 
+// A position-only solve leaves axial roll unconstrained. Rotate both segments
+// about their lengths toward the same hinge, keeping the contact in place.
+const hinge = new THREE.Vector3(), axis = new THREE.Vector3(), cross = new THREE.Vector3();
+const lowerQ = new THREE.Quaternion();
+function rollToHinge(bone, localAxis, along, worldQ, weight) {
+  axis.copy(localAxis).applyQuaternion(worldQ).projectOnPlane(along).normalize();
+  const angle = Math.atan2(cross.crossVectors(axis, hinge).dot(along), axis.dot(hinge));
+  setWorldQuat(bone, worldQ.premultiply(_dq.setFromAxisAngle(along, angle * weight)));
+}
+
+function alignHinge(limb, sign, weight) {
+  if (weight <= 0) return;
+  pos(limb.lower, _B);
+  _old.subVectors(_B, pos(limb.upper, _A)).normalize();
+  _dir.subVectors(pos(limb.end, _C), _B).normalize();
+  hinge.crossVectors(_old, _dir);
+  // The bend plane is ill-defined at full extension.
+  weight *= smooth(0.12, 0.55, hinge.length());
+  if (weight <= 0) return;
+  hinge.normalize().multiplyScalar(sign);
+  quat(limb.lower, lowerQ);
+  rollToHinge(limb.upper, limb.upperAxis, _old, quat(limb.upper, _wq), weight);
+  rollToHinge(limb.lower, limb.lowerAxis, _dir, lowerQ, weight);
+}
+
 /** Two-bone IK in world space. Keeps the current bend plane; `hint` settles it for a straight limb.
  *  Optional `wallGuard = { point, into, outDir, pad, minInto }` keeps the middle joint (knee/elbow)
  *  at least `pad` metres outside the wall plane by rotating the bend pole outward along the IK circle. */
@@ -63,7 +88,11 @@ function solveLimb(limb, target, hint, wallGuard = null, poleWeight = 0) {
   const A = pos(limb.upper, _A), B = pos(limb.lower, _B), C = pos(limb.end, _C);
   const la = A.distanceTo(B), lb = B.distanceTo(C);
   _dir.copy(target).sub(A);
-  const d = clamp(_dir.length(), Math.abs(la - lb) + 1e-3, (la + lb) * 0.998);
+  // Leave space between the two segments on compressed wall holds.
+  // At 150° of flexion the wrist/ankle must still clear the shoulder/hip.
+  const minReach = wallGuard ? Math.sqrt(la * la + lb * lb + 2 * la * lb * Math.cos(5 * Math.PI / 6))
+    : Math.abs(la - lb) + 1e-3;
+  const d = clamp(_dir.length(), minReach, (la + lb) * 0.998);
   _dir.normalize();
   _old.copy(C).sub(A).normalize();
   _pole.copy(B).sub(A);
@@ -85,7 +114,10 @@ function solveLimb(limb, target, hint, wallGuard = null, poleWeight = 0) {
     const inLen = _wgIn.length();
     if (inLen > 1e-4) {
       _wgIn.divideScalar(inLen);
-      const aMax = clamp((-wallGuard.pad - mDepth) / (y * inLen), wallGuard.minInto ?? -0.1, 1);
+      // A limb pointing straight at the wall can't clear it by turning its elbow, so let go of
+      // the limit there instead of flipping the elbow about on a tiny direction.
+      const steer = clamp((inLen - 0.12) / 0.25, 0, 1);
+      const aMax = 1 + (clamp((-wallGuard.pad - mDepth) / (y * inLen), wallGuard.minInto ?? -0.1, 1) - 1) * steer;
       if (_pole.dot(_wgIn) > aMax) {
         _wgTan.crossVectors(_dir, _wgIn).normalize();
         if (_wgTan.dot(wallGuard.outDir) < 0) _wgTan.negate();
@@ -411,6 +443,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       if (c.perch) hint.copy(lipDir).addScaledVector(up, 1.5)
         .addScaledVector(lipRight, (leg === legs[0] ? -1 : 1) * c.perch.open * 1.1);
       solveLimb(leg, leg.target, hint, null, c.perch ? c.stand : 0);
+      if (c.perch) alignHinge(leg, 1, c.stand);
       setWorldQuat(leg.end, leg.q);
       bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
     }
@@ -495,7 +528,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       wgOut.copy(limbRightR).multiplyScalar(out);
       wallGuard.pad = 0.095 * S;
       wallGuard.minInto = -0.10;
-      solveLimb(leg, target, hint, w > 0.1 ? wallGuard : null);
+      solveLimb(leg, target, hint, w > 0.1 ? wallGuard : null, 0.65 * w);
+      alignHinge(leg, 1, w);
       setWorldQuat(leg.end, keep);
       if (w > 0.1) {
         const pushOff = (0.55 + 0.45 * clamp(-r, 0, 1)) * (1 - lift);
@@ -627,40 +661,6 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     keep.premultiply(webTurn.setFromAxisAngle(webAxis, arm.webRoll * w));
     webTurn.setFromAxisAngle(webAxis, arm.webRoll * (w - 1)).multiply(q);
     setWorldQuat(arm.end, keep.slerp(webTurn, w));
-  }
-
-  // Two-handed swinging: pin the off-hand onto the actual web strand 0.24 * S above the primary wrist.
-  function handOnSwingLine(arm, i, h, primaryArm, anchor, S) {
-    const out = i === 0 ? -1 : 1;
-    quat(arm.end, keep);
-    pos(primaryArm.end, _A);
-    _dir.copy(anchor).sub(_A);
-    const len = _dir.length();
-    if (len < 1e-4) return;
-    _dir.divideScalar(len);
-    const offset = Math.min(0.24 * S, len * 0.9);
-    const wrist = arm.target ??= new THREE.Vector3();
-    _B.copy(_A).addScaledVector(_dir, offset);
-    // Clamp to off-hand shoulder reach so it never hyperextends
-    pos(arm.upper, _A);
-    _old.copy(_B).sub(_A);
-    const maxReach = arm.len * S * 0.96;
-    const dist = _old.length();
-    if (dist > maxReach && dist > 1e-4) {
-      _B.copy(_A).addScaledVector(_old, maxReach / dist);
-    }
-    // Orient palm inward toward the rope with thumbs pointing up along the strand toward the anchor
-    v.copy(fwd).addScaledVector(_dir, -fwd.dot(_dir));
-    if (v.lengthSq() < 1e-4) v.copy(up).addScaledVector(_dir, -up.dot(_dir));
-    if (v.lengthSq() < 1e-4) v.copy(right);
-    else v.normalize();
-    into.crossVectors(v, _dir).multiplyScalar(out).normalize();
-    palmToSurface(arm.hand, into, v, q);
-    keep.slerp(q, h.w);
-    wrist.lerpVectors(pos(arm.end, _C), _B, h.w);
-    hint.copy(back).addScaledVector(right, out * 0.95).addScaledVector(up, -0.25);
-    solveLimb(arm, wrist, hint);
-    setWorldQuat(arm.end, keep);
   }
 
   // Palm heel on the stone, knuckles on the lip, fingers down the face of the wall: leaves the
@@ -813,6 +813,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     pos(arm.end, _C); quat(arm.end, keep);
     const wrist = arm.target ??= new THREE.Vector3();
     const wallLimb = h.kind === 'wall' ? rig.gait.limbs[i] : null;
+    let low = 0;
     if (wallLimb) setLimbWallBasis(wallLimb);
     if (h.kind === 'ground' || h.kind === 'ledge') into.copy(up).negate();
     else if (h.kind === 'side') into.copy(right).multiplyScalar(out);
@@ -822,7 +823,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       if (h.lift > 0.01) into.addScaledVector(limbUpR, -0.36 * h.lift).normalize();
     }
     if (h.kind === 'wall') {
-      v.copy(limbUpR).addScaledVector(limbRightR, out * 0.22 + 0.14 * (wallLimb.reachX ?? 0));
+      // As the hold sinks from overhead (0) to beside the chest (1) the fingers fan out along
+      // the forearm. Kept upright there, the wrist would have to fold back on itself.
+      const rise = v.copy(wallLimb.point).sub(pos(arm.upper, _A)).dot(limbUpR) / S;
+      const aside = clamp(v.dot(limbRightR) * out / (0.15 * S), 0, 1);
+      low = clamp((0.45 - rise) / 0.4, 0, 1);
+      v.copy(limbUpR).addScaledVector(limbRightR, out * (0.22 + 1.5 * low * aside) + 0.14 * (wallLimb.reachX ?? 0));
     } else if (h.kind === 'ledge') {
       v.copy(wallInto).addScaledVector(wallRight, out * 0.22);
     } else {
@@ -840,7 +846,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       hold(arm, v, h.w > 0.2, 1, 0.3 * S, up);
       wrist.lerp(v, h.w);
     } else if (h.kind === 'wall') {
-      onWall(v.copy(wrist).add(palm), wallLimb, 0.095 * h.lift * S, limbInto);
+      onWall(v.copy(wrist).add(palm), wallLimb, (0.016 + 0.095 * h.lift) * S, limbInto);
       wrist.addScaledVector(t, h.w);
     } else if (h.kind === 'ledge') {
       if (rig.gait.active) {
@@ -857,14 +863,18 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       wrist.addScaledVector(into, gap * h.w);
     }
     if (h.kind === 'wall') {
-      // Prowling down-and-back elbow line keeping forearms clear of the facade when chest hugs close
-      hint.copy(limbInto).multiplyScalar(-1.85).addScaledVector(limbUpR, -1.25).addScaledVector(limbRightR, out * 0.72);
+      // As the free shoulder opens, guide the supporting elbow around
+      // the rib cage instead of folding the forearm across the back.
+      const hang = rig._perch ?? 0;
+      hint.copy(limbInto).multiplyScalar(-1.85 + 1.15 * hang)
+        .addScaledVector(limbUpR, -1.25 - 0.35 * hang - 0.6 * low * (1 - hang))
+        .addScaledVector(limbRightR, out * (0.72 + 1.65 * hang + 0.2 * low * (1 - hang)));
       wallGuard.point = wallLimb.point;
       wallGuard.into = limbInto;
       wgOut.copy(limbRightR).multiplyScalar(out);
       wallGuard.pad = 0.065 * S;
       wallGuard.minInto = -1;
-      solveLimb(arm, wrist, hint, h.w > 0.1 ? wallGuard : null);
+      solveLimb(arm, wrist, hint, h.w > 0.1 ? wallGuard : null, 0.75 * h.w);
     } else if (h.kind === 'ledge') {
       hint.copy(wallInto).multiplyScalar(-1.4).addScaledVector(wallRight, out * 0.85).addScaledVector(up, 0.4);
       solveLimb(arm, wrist, hint);
@@ -906,7 +916,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   // Include broad headwear when looking sideways during a wall idle.
   const size = headBox.getSize(new THREE.Vector3());
   const guards = [
-    { bone: headBone, offset: headCenter, radius: Math.max(0.16, 0.52 * Math.max(size.x, size.z)) },
+    { bone: headBone, offset: headCenter, radius: Math.max(0.16, 0.63 * Math.max(size.x, size.z)) },
     { bone: chest, radius: 0.2 }, { bone: hipBone, radius: 0.16 },
     ...arms.map(arm => ({ bone: arm.upper, radius: 0.12 })),
   ];
@@ -938,6 +948,18 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     if (correction.lengthSq() > 1e-8) hipRoot.shift(correction.x / S, 0, correction.z / S);
   }
 
+  // Share palm rotation with the forearm after the last clearance solve.
+  // Work from the painted wrist so rolled bones have the same neutral pose.
+  function alignContactArm(arm, weight) {
+    quat(arm.end, keep);
+    alignHinge(arm, -1, weight);
+    _wq.copy(quat(arm.lower, lowerQ)).invert().multiply(keep).multiply(arm.endPainted);
+    const twist = wrapPi(twistAbout(arm.foreAxis, _wq));
+    _dir.subVectors(pos(arm.end, _C), pos(arm.lower, _B)).normalize();
+    rotateWorld(arm.lower, _dq.setFromAxisAngle(_dir, clamp(twist * 0.8, -1.35, 1.35) * weight));
+    setWorldQuat(arm.end, keep);
+  }
+
   // A relaxed hand on a one-handed wall perch still has to clear the glass.
   function clearHand(arm, limb, S) {
     setLimbWallBasis(limb);
@@ -945,7 +967,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     for (const b of arm.probes) depth = Math.max(depth, pos(b, v).sub(limb.point).dot(limbInto) + 0.018 * S);
     depth = Math.max(depth, v.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(limb.point).dot(limbInto) + 0.005 * S);
     // Allow for the glove mesh outside the finger probes after a grip transition.
-    depth += 0.004 * S;
+    depth += 0.010 * S;
     if (depth <= 0) return;
     quat(arm.end, keep);
     const wrist = pos(arm.end, t).addScaledVector(limbInto, -depth);
@@ -1027,7 +1049,6 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
         const h = c.hands[i];
         if (h.kind === 'post' || h.kind === 'bar' || h.kind === 'vault') handOnStreet(arms[i], i, h, S);
         else if (h.kind === 'line') handOnLine(arms[i], i, h);
-        else if (h.kind === 'swingLine' && h.w > 0.01 && c.swingAnchor) handOnSwingLine(arms[i], i, h, arms[c.swingPrimary === 0 ? 0 : 1], c.swingAnchor, S);
         else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
         else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
         else if (h.kind === 'knee') handOnKnee(arms[i], i, h, S);
@@ -1037,6 +1058,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
           if (!h.aim) handOffBody(arms[i], S);
         }
         if (h.kind === 'wall') clearHand(arms[i], rig.gait.limbs[i], S);
+        if (h.w > 0.01 && (h.kind === 'wall' || h.kind === 'touch' || h.kind === 'knee')) {
+          alignContactArm(arms[i], h.w);
+        }
       }
     },
   };

@@ -255,27 +255,55 @@ export function walkers(scene) {
   }
   let lastT = -1;
   let lastTier = -1;
-  return function update(t, tier, playerPos) {
+  // Startled walkers stop and look up at the hero, then step out a little faster to make up the time.
+  const gaze = new Float32Array(limit); // s of staring left
+  const stopped = new Float32Array(limit); // 0 walking .. 1 standing
+  const behind = new Float32Array(limit); // s behind schedule
+  const spots = new Float32Array(limit * 2);
+  function startle(pos, radius = 12) {
+    for (let i = 0; i < limit; i++) {
+      const d = Math.hypot(spots[i * 2] - pos.x, spots[i * 2 + 1] - pos.z);
+      if (d < radius) gaze[i] = Math.max(gaze[i], 1.7 + 0.8 * Math.abs(Math.sin(i * 5.1)));
+    }
+  }
+  function update(t, tier, playerPos) {
     if (lastT >= 0 && tier === lastTier && playerPos) {
       const far = playerPos.x * playerPos.x + playerPos.z * playerPos.z > 10000;
       if (far && t - lastT < 0.05) return;
     }
+    const dt = lastT >= 0 ? Math.min(0.1, Math.max(0, t - lastT)) : 0;
     lastT = t;
     lastTier = tier;
     const count = [48, 36, 24, 12][tier];
     for (const { mesh, perPerson } of batches) mesh.count = count * perPerson;
     for (let i = 0; i < count; i++) {
-      const travel = route(root, i, t, 0.91 + (0.15 * ((i * 7) % 13)) / 12);
+      gaze[i] = Math.max(0, gaze[i] - dt);
+      stopped[i] += ((gaze[i] > 0 ? 1 : 0) - stopped[i]) * (1 - Math.exp(-dt * 7));
+      if (stopped[i] < 0.002) stopped[i] = 0;
+      const still = stopped[i];
+      behind[i] = Math.max(0, behind[i] + dt * (still - 0.16 * (1 - still)));
+      const travel = route(root, i, t - behind[i], 0.91 + (0.15 * ((i * 7) % 13)) / 12);
+      spots[i * 2] = root.position.x;
+      spots[i * 2 + 1] = root.position.z;
       const phase = (travel / 1.32 + i * 0.137) % 1;
-      const stride = Math.cos(phase * 2 * Math.PI);
+      const step01 = 1 - 0.85 * still; // feet draw together as they stop
+      const stride = Math.cos(phase * 2 * Math.PI) * step01;
       const hip = 0.915 - 0.052 * stride * stride;
       const sway = 0.028 * Math.sin(phase * Math.PI * 2);
       place(shadows, i, 0, 0.012, 0);
       place(bodies, i, sway, hip, 0, 0.055, 0.085 * stride);
-      const look = 0.26 * Math.sin(t * 0.76 + i);
-      place(heads, i, sway, hip + 0.714, 0.048, 0.09, look);
+      let look = 0.26 * Math.sin(t * 0.76 + i), nod = 0.09;
+      if (still > 0 && playerPos) {
+        const dx = playerPos.x - root.position.x, dz = playerPos.z - root.position.z;
+        const turn = Math.atan2(dx, dz) - root.rotation.y;
+        const toHero = THREE.MathUtils.clamp(Math.atan2(Math.sin(turn), Math.cos(turn)), -1.25, 1.25);
+        const rise = Math.atan2(playerPos.y + 1.2 - 1.7, Math.hypot(dx, dz));
+        look += (toHero - look) * still;
+        nod += (THREE.MathUtils.clamp(-rise, -0.75, 0.3) - nod) * still;
+      }
+      place(heads, i, sway, hip + 0.714, 0.048, nod, look);
       const accessory = Math.floor(i / 3);
-      if (i % 3 === 0) place(caps, accessory, sway, hip + 0.714, 0.048, 0.09, look);
+      if (i % 3 === 0) place(caps, accessory, sway, hip + 0.714, 0.048, nod, look);
       if (i % 3 === 1) place(packs, accessory, sway, hip, 0, 0.055, 0.085 * stride);
       if (i % 3 === 2) place(scarves, accessory, sway, hip, 0, 0.055, 0.085 * stride);
       for (let k = 0; k < 2; k++) {
@@ -283,8 +311,8 @@ export function walkers(scene) {
           id = 2 * i + k;
         const step = (phase + 0.5 * k) % 1;
         // Foot moves backwards at ground speed for half the cycle, then lifts.
-        const swing = step < 0.5 ? 0 : Math.sin((step - 0.5) * Math.PI * 2);
-        const foot = step < 0.5 ? 0.33 - 1.32 * step : -0.33 + 0.66 * THREE.MathUtils.smoothstep(step, 0.5, 1);
+        const swing = step < 0.5 ? 0 : Math.sin((step - 0.5) * Math.PI * 2) * (1 - still);
+        const foot = (step < 0.5 ? 0.33 - 1.32 * step : -0.33 + 0.66 * THREE.MathUtils.smoothstep(step, 0.5, 1)) * step01;
         const ankle = 0.102 + 0.135 * swing;
         limb(pants, id, side * 0.098, hip, 0, ankle, foot, 0.419, 1);
         place(shoes, id, side * 0.098, ankle, foot, swing * 0.24);
@@ -294,9 +322,10 @@ export function walkers(scene) {
         const handZ = holding ? 0.272 : 0.08 - 0.23 * stride;
         limb(sleeves, id, x, hip + 0.458, 0.018, handY, handZ, 0.284, -1);
         place(hands, id, x, handY, handZ);
-        if (holding) place(umbrellas, i, x, handY, handZ, -0.163 + 0.024 * stride, 0, 0.157);
+        if (holding) place(umbrellas, i, x, handY, handZ, -0.163 + 0.024 * stride - 0.3 * still, 0, 0.157);
       }
     }
     for (const { mesh } of batches) mesh.instanceMatrix.needsUpdate = true;
-  };
+  }
+  return Object.assign(update, { startle });
 }

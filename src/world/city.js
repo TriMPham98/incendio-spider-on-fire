@@ -775,6 +775,11 @@ export function createCity(scene) {
       else _s.fromArray(c.size);
       _m.compose(_p, _q, _s);
       carMesh.setMatrixAt(i, _m);
+      if (c.flash > 0) { // two quick flicks of the high beams
+        c.flash = Math.max(0, c.flash - dt);
+        carLights.setColorAt(i, _col.setScalar(c.flash > 0 && c.flash % 0.24 > 0.1 ? 3.2 : 1));
+        carLights.instanceColor.needsUpdate = true;
+      }
       brakeLights.setColorAt(i, _col.setScalar(c.braking ? 5 : c.moving ? 0.95 : 0.08));
       if (c.isTaxi && !c.hidden) taxiSigns.setMatrixAt(taxiCount++, _m);
     }
@@ -821,9 +826,11 @@ export function createCity(scene) {
     trafficCars,
     poles,
     signPositions,
+    /** Something worth stopping for: pedestrians within `radius` metres look up at the hero. */
+    startle: (pos, radius) => plaza.startle(pos, radius),
     update(dt, player, tier = 0) {
       time += dt;
-      steam(time, tier);
+      steam(time, tier, player);
       if (tier < 2 && player.object.position.y > 10) spinFans(time);
       reflection.visible = tier === 0;
       reflection.material.uniforms.rainTime.value = time;

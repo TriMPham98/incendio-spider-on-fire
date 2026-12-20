@@ -10,6 +10,7 @@ import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
 import { createRimRun } from './rimRun.js';
+import { createNearMiss } from './nearMiss.js';
 import { createStreetTraversal } from './streetTraversal.js';
 import { createJump } from './jump.js';
 import { createResources } from './resources.js';
@@ -204,6 +205,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let seenLaunch = 0, seenHeavyCatch = 0, wasPointLaunchWindow = false;
   const baseFov = camera.fov;
   let inspecting = false, inspectionDistance = 2.25, cameraMotion = 1, idleFrame = 0;
+  // Orbit a cling independently of the yaw and pitch driving its wall gait.
+  let inspectYaw = 0, inspectPitch = 0;
+  function setInspecting(value) {
+    swing.setMouseEnabled(!value);
+    inspecting = Boolean(value);
+    inspectYaw = inspectPitch = 0;
+  }
   const cameraRay = new THREE.Vector3(), cameraOrigin = new THREE.Vector3();
   domElement.addEventListener('wheel', e => {
     if (!inputEnabled || !inspecting) return;
@@ -244,10 +252,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
 
   // ------------------------------------------------------------------ input
+  // While inspecting, Photo Mode owns every key but the ones that walk the hero about.
+  const PHOTO_PASS = new Set(['KeyI', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
   const onKeyDown = (e) => {
     if (!inputEnabled) return;
     if (e.target?.matches?.('input, textarea')) return;
-    if (e.code === 'KeyI' && !e.repeat) inspecting = !inspecting;
+    if (e.code === 'KeyI' && !e.repeat) setInspecting(!inspecting);
+    if (inspecting && !PHOTO_PASS.has(e.code)) {
+      if (e.code === 'Space') e.preventDefault();
+      return;
+    }
     if (e.code === 'KeyX' && !e.repeat) manualTrick = true;
     if (e.code === 'Space') {
       e.preventDefault();
@@ -266,6 +280,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     wallRunCamRem = 0;
     mouseIdleT = 0;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
+    if (inspecting && climbing) {
+      inspectYaw -= e.movementX * step;
+      inspectPitch = THREE.MathUtils.clamp(pitch + inspectPitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX) - pitch;
+      return;
+    }
     rimRun.steer(-e.movementX * step);
     yaw -= e.movementX * step;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
@@ -340,6 +359,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     getCharacter: () => skin.wanted,
     onShake: (amt) => { shake = Math.max(shake, amt); },
     onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
+  });
+  const nearMiss = createNearMiss({
+    pos, vel, cars: trafficCars,
+    onWarn: () => onAuraEvent?.('spider_sense', { pos, charId: skin.wanted || 'incendio' }),
+    onPass: (car) => {
+      resources.onNearMiss();
+      onAuraEvent?.('near_miss', { pos, charId: skin.wanted || 'incendio', car });
+    },
   });
   const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl });
   const combat = createCombat({
@@ -507,7 +534,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       s.fz = r2(swing.finalAnchor.z);
       s.st = r2(swing.steerInput);
       s.sh = swing.hand;
-      s.th = swing.twoHanded ? 1 : 0;
       s.pm = swing.pumping ? 1 : 0;
       s.sk = r2(swing.skimIntensity);
       s.sv = swing.variant;
@@ -1853,7 +1879,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         fovKick = Math.max(fovKick, 3.6);
         _dustPos.set(pos.x, pos.y + 1.1, pos.z);
         attackVfx.burst(_dustPos, skin.wanted || 'incendio', 10, 5.2, 1.5);
-        onAuraEvent?.('air_trick', { pos, charId: skin.wanted || 'incendio', label: jumpCtrl.getHudInfo().activeTrick });
+        onAuraEvent?.('air_trick', { pos, charId: skin.wanted || 'incendio' });
       }
     }
     manualTrick = false;
@@ -2098,6 +2124,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (grounded && !wasGrounded && impact > 0 && !abilityActive) {
       onLanding(hasInput);
       landedNormal = true;
+      if (impact > 16) onAuraEvent?.('hard_land', { pos, charId: skin.wanted || 'incendio' });
     }
     if (!grounded) { tumbleT = -1; dodgeActive = false; recoverT = 0; sliding = false; }
     if (tumbleT >= 0) {
@@ -2198,6 +2225,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else {
       skimSprayAcc = 0;
     }
+    nearMiss.update(dt, !(grounded && groundBox?.vehicle) && !street.active);
     // Combat comic popups & impact frames (heavy finisher / air dive / signature special)
     const curAtk = combat.getAttackState();
     if (curAtk && curAtk.seq !== seenCombatSeq) {
@@ -2387,7 +2415,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       climbSide: climbing ? vel.x * Math.cos(wallYawNow) - vel.z * Math.sin(wallYawNow) : 0, sprint, time,
       tension: swing.tension, anchor: swinging ? swing.anchor : null,
       swingHand: swing.hand,
-      twoHanded: swing.twoHanded,
       swingAge: swing.age,
       swingLatched: swing.latched,
       swingLatchAge: swing.latchAge,
@@ -2947,8 +2974,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
 
-    const cp = Math.cos(pitch);
-    _dir.set(Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp); // target -> camera
+    let viewYaw = yaw, viewPitch = pitch;
+    if (inspecting && climbing) {
+      // Keep the orbit outside the facade so its collision ray can't
+      // collapse the zoom distance into the character at grazing angles.
+      const normalYaw = Math.atan2(wallN.x, wallN.z);
+      const delta = THREE.MathUtils.euclideanModulo(yaw - normalYaw + Math.PI, 2 * Math.PI) - Math.PI;
+      const angle = THREE.MathUtils.clamp(delta + inspectYaw, -1.48, 1.48);
+      inspectYaw = angle - delta;
+      viewYaw = normalYaw + angle;
+      viewPitch += inspectPitch;
+    } else {
+      inspectYaw = inspectPitch = 0;
+    }
+    const cp = Math.cos(viewPitch);
+    _dir.set(Math.sin(viewYaw) * cp, Math.sin(viewPitch), Math.cos(viewYaw) * cp);
 
     // Wall-aware camera framing: ease pivot outward along wallN during wall-runs & climbs
     // (clamped in tight alleys) and lift look-ahead on vertical sprints to frame rooflines ahead.
@@ -2966,7 +3006,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     wallCamLeadY += ((wallRun && wallRunVert ? 1.15 : 0) - wallCamLeadY) * (1 - Math.exp(-dt * 5));
 
     // shoulder offset, pulled in when a wall is beside the hero
-    _camRight.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    _camRight.set(Math.cos(viewYaw), 0, -Math.sin(viewYaw));
     let wantShoulder = CAM_SHOULDER + motion * swingCamSide;
     const sideHit = grid.raycast(camTarget, _camRight, Math.max(CAM_SHOULDER, wantShoulder) + 0.4);
     if (sideHit) wantShoulder = Math.max(0, Math.min(wantShoulder, sideHit.distance - 0.3));
@@ -2983,11 +3023,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     camPivot.y += motion * (0.18 * trick - 0.16 * diveCam);
     if (inspecting) {
       camPivot.copy(pos);
-      camPivot.y += (moveId === MOVE.PERCH ? 0.44 : 1.05) + Math.max(0, 1.8 - inspectionDistance) * 0.35;
+      const zoomLift = Math.max(0, 1.8 - inspectionDistance) * 0.35;
+      if (climbing) {
+        // Follow the torso toward the head even on a sideways or inverted hold.
+        camPivot.y += 0.9 + zoomLift * Math.cos(climbRoll);
+        camPivot.x += wallN.z * zoomLift * Math.sin(climbRoll);
+        camPivot.z -= wallN.x * zoomLift * Math.sin(climbRoll);
+      } else camPivot.y += (moveId === MOVE.PERCH ? 0.44 : 1.05) + zoomLift;
       lead.set(0, 0, 0);
     }
-    const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist + spireCinema * 2.35
-      + motion * (sf * 4 + swingCamPull + diveCam * 0.65 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
+    const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
+      + motion * (spireCinema * 2.35 + sf * 4 + swingCamPull + diveCam * 0.65 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
@@ -3074,10 +3120,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     setInputEnabled,
     setCameraMotion(value) { cameraMotion = THREE.MathUtils.clamp(value, 0, 1); },
     get inspecting() { return inspecting; },
-    setInspecting(v) { inspecting = Boolean(v); },
-    updateInspectCamera(dt, { roll: r = 0, fov: f = 48 } = {}) {
-      photoRoll = r;
-      photoFov = f;
+    setInspecting,
+    setPhotoLens({ roll, fov }) {
+      photoRoll = roll;
+      photoFov = fov;
+    },
+    /** Orbit the frozen hero: only the camera moves. */
+    updateInspectCamera(dt, lens) {
+      this.setPhotoLens(lens);
       if (inspecting) updateCamera(dt, 0);
     },
     triggerSuitBurst(charId) {

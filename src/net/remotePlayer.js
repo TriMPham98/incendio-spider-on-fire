@@ -325,7 +325,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let tension = 0;
   let wrapped = false;
   let swingHand = 1;
-  let twoHanded = false;
   let pumping = false;
   let skim = 0, steer = 0, recoil = 0, recoilSide = 0, poseTime = 0;
   let swingVariant = 0;
@@ -437,7 +436,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       anchor.set(s.ax ?? s.x, s.ay ?? (s.y + 10), s.az ?? s.z);
       finalAnchor.set(s.fx ?? anchor.x, s.fy ?? anchor.y, s.fz ?? anchor.z);
       swingHand = s.sh === 0 ? 0 : 1;
-      twoHanded = Boolean(s.th);
       pumping = Boolean(s.pm);
       skim = s.sk || 0;
       swingVariant = s.sv || 0;
@@ -469,7 +467,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       }
       if (activeSplatId >= 0) { webSplats.unpin(activeSplatId); activeSplatId = -1; }
       extend = 0;
-      twoHanded = false;
       pumping = false;
       skim = 0;
       swingAge = 0;
@@ -577,7 +574,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         swinging,
         zipping,
         swingHand,
-        twoHanded,
         swingAge,
         swingLatched: extend >= 0.99,
         swingLatchAge: remoteLatchAge,

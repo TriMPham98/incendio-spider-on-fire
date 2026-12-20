@@ -38,6 +38,9 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
   });
   const feet = bones.filter(b => /^(foot[LR]|LeftFoot|RightFoot|Bip001_?[LR]_?Foot)/i.test(b.name));
   assert.equal(feet.length, 2);
+  const compression = meshes.map(m => m.geometry.attributes.linearSkin.array);
+  assert(compression.some(a => a.some(w => w > 0.5)), charId + ' missing linear skinning at the folds');
+  assert(compression.every(a => a.every(w => w >= 0 && w <= 1)), charId + ' invalid blend');
   for (const mesh of meshes) {
     const { position, tailoring } = mesh.geometry.attributes;
     assert.equal(tailoring.count, position.count);
@@ -132,7 +135,8 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
   }
   if (charId === 'noir') coatOnParapets(rig, root, skin, meshes);
   for (const rate of [30, 60, 144]) checkTransitions(rig, root, skin, feet, charId, rate);
-  checkWallMesh(charId, rig, root, skin, meshes);
+  checkWallMesh(charId, rig, root, skin, meshes, feet);
+  checkCrawlWrists(charId, rig, root, skin);
   skin.dispose();
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
 }
@@ -310,21 +314,75 @@ function checkPerchMesh(id, rig, meshes, feet) {
   if (id === 'peter') assert(gloveGap > 0.075, 'glove inside knee');
 }
 
-function checkWallMesh(id, rig, root, skin, meshes) {
+// Climbing past a planted hand must not fold the wrist back on itself.
+function checkCrawlWrists(id, rig, root, skin) {
+  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-90, -10, 0.4), new THREE.Vector3(90, 90, 10))]);
+  const at = b => b.getWorldPosition(new THREE.Vector3());
+  const home = root.position.clone();
+  for (const [side, up] of [[0, 3], [0, 4.8], [2.1, 2.1], [3, 0], [0, -3]]) {
+    root.position.set(0, 40, 0);
+    for (let i = 0; i < 300; i++) {
+      root.position.x += side / 60;
+      root.position.y += up / 60;
+      animate(rig, 1 / 60, {
+        charId: id, grid, time: i / 60, grounded: false, hSpeed: 0, tilt: 0,
+        climbing: true, wallYaw: 0, climbSide: side, climbVel: up,
+      });
+      skin.update(1 / 60);
+      root.updateMatrixWorld(true);
+      if (i < 60) continue;
+      rig.gauntlets.forEach((gauntlet, j) => {
+        if (rig.gait.limbs[j].lift > 0.02) return;
+        const hand = gauntlet.parent, wrist = at(hand);
+        const knuckle = at(hand.children.find(b => /middle|Finger2/i.test(b.name)) ?? hand.children[0]);
+        const bend = THREE.MathUtils.radToDeg(knuckle.sub(wrist).angleTo(wrist.clone().sub(at(hand.parent))));
+        assert(bend < 115, `${id} wrist folded ${bend.toFixed(0)} deg crawling ${side},${up}`);
+      });
+    }
+  }
+  root.position.copy(home);
+  root.updateMatrixWorld(true);
+}
+
+function checkWallMesh(id, rig, root, skin, meshes, feet) {
   const wall = new THREE.Box3(new THREE.Vector3(-10, -10, 0.4), new THREE.Vector3(10, 10, 10));
   const grid = createColliderGrid([wall]), p = new THREE.Vector3();
   rig.group.rotation.y = 0;
   // Hold the two extreme glances instead of drawing a random idle on the wall.
-  for (const pose of [...[-0.75, 0, 0.75].map(glance => ({ climbing: true, wallYaw: 0, glance })), { flip: 1.5 }, { diving: true, tilt: 1.9, vy: -20 }]) {
-    if (pose.climbing) rig._climbIdle = { side: 1, shift: 0, hold: 5, look: 5, yaw: pose.glance, pitch: 0.22 };
+  const hinges = new Map();
+  const at = b => b.getWorldPosition(new THREE.Vector3());
+  for (const pose of [
+    ...[-0.75, 0, 0.75].map(glance => ({ climbing: true, wallYaw: 0, glance })),
+    ...[-Math.PI / 2, Math.PI / 2, Math.PI].map(climbRoll => ({ climbing: true, wallYaw: 0, glance: 0, climbRoll })),
+    { flip: 1.5 }, { diving: true, tilt: 1.9, vy: -20 }]) {
+    if (pose.climbing) rig._climbIdle = { side: 1, open: 1, shift: 0, hold: 5, look: 5, yaw: pose.glance, pitch: 0.22 };
     for (let i = 0; i < 160; i++) {
       animate(rig, 1 / 60, { charId: id, grid, time: i / 60, hSpeed: 0, tilt: 0, grounded: false, ...pose });
       skin.update(1 / 60);
       root.updateMatrixWorld(true);
     }
+    if (pose.climbing) {
+      // Changing the direction of a cling should leave each knee bending
+      // about the same axis in thigh space, even with asymmetric holds.
+      for (const foot of feet) {
+        const knee = foot.parent, thigh = knee.parent;
+        const upper = at(knee).sub(at(thigh)), lower = at(foot).sub(at(knee));
+        const axis = upper.cross(lower).normalize()
+          .applyQuaternion(thigh.getWorldQuaternion(new THREE.Quaternion()).invert());
+        if (!hinges.has(foot)) hinges.set(foot, axis);
+        assert(axis.dot(hinges.get(foot)) > 0.99, id + ' knee twisted on wall ' + (pose.climbRoll ?? 0));
+      }
+    }
+    if (pose.climbing && !pose.climbRoll) {
+      // The planted arm bends out beside the ribs, not folded across the back.
+      const hand = rig.gauntlets[rig.contact.hands.findIndex(h => h.kind === 'wall' && h.w > 0.5)].parent;
+      const elbow = at(hand.parent), shoulder = at(hand.parent.parent);
+      assert(Math.abs(elbow.x) - Math.abs(shoulder.x) > 0.085, id + ' planted elbow tucked into the ribs');
+    }
     let deepest = -Infinity, bone;
     for (const m of meshes) for (let i = 0; i < m.geometry.attributes.position.count; i++) {
       m.localToWorld(m.getVertexPosition(i, p));
+      assert(Number.isFinite(p.z), id + ' invalid wall vertex');
       if (p.z - wall.min.z > deepest) { deepest = p.z - wall.min.z; bone = m.skeleton.bones[m.geometry.attributes.skinIndex.getX(i)].name; }
     }
     assert(deepest < 0.012, id + " " + bone + " through wall by " + deepest + ' in ' + JSON.stringify(pose));

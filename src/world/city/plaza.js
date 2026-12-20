@@ -324,5 +324,5 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles
     dummy.scale.setScalar(1);
     crates.instanceMatrix.needsUpdate = true;
   }
-  return { update };
+  return { update, startle: updateWalkers.startle };
 }

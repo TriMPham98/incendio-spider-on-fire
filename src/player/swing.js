@@ -113,6 +113,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
   const getCharId = () => getCharacter?.() || 'incendio';
   let mouseL = false, mouseR = false;
+  let mouseEnabled = true; // off while the mouse belongs to Photo Mode
   let clickL = false; // a click shorter than a frame still counts as one frame of holding
   let prevFire = false, prevZip = false, prevSpace = false;
   let attached = false, zipping = false, wrapped = false, leftGround = false;
@@ -135,7 +136,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let swingHand = 1;
   let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
   let hanging = false;
-  let pumping = false, steerInput = 0, skimIntensity = 0, twoHanded = false, catchImpact = 0, skimSparkAcc = 0;
+  let pumping = false, steerInput = 0, skimIntensity = 0, catchImpact = 0, skimSparkAcc = 0;
   let impactSpawned = false, muzzlePending = false, activeSplatId = -1, shotSeed = 0;
   let lastPathLen = 10, lastPath2Len = 10;
   const shotVel = new THREE.Vector3();
@@ -181,7 +182,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
   // ---------------------------------------------------------------- input
   window.addEventListener('mousedown', (e) => {
-    if (document.pointerLockElement !== domElement) return;
+    if (!mouseEnabled || document.pointerLockElement !== domElement) return;
     if (e.button === 0) mouseL = clickL = true;
     if (e.button === 2) mouseR = true;
   });
@@ -557,7 +558,6 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     pumping = false;
     steerInput = 0;
     skimIntensity = 0;
-    twoHanded = zip;
     skimSparkAcc = 0;
 
     anchor.copy(p); finalAnchor.copy(p);
@@ -623,7 +623,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
     hanging = false; pointLaunchWindow = false;
     tension = 0; releaseHint = 0;
-    pumping = false; steerInput = 0; skimIntensity = 0; twoHanded = false; catchImpact = 0; skimSparkAcc = 0;
+    pumping = false; steerInput = 0; skimIntensity = 0; catchImpact = 0; skimSparkAcc = 0;
     strand1.setVisible(false);
     strand2.setVisible(false);
     releaseCount++;
@@ -1234,9 +1234,6 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       ? Math.min(1, (5.2 - ctx.pos.y) / 3.2) * Math.min(1, (hSpd - 11) / 14)
       : 0;
     skimIntensity += (skimT - skimIntensity) * Math.min(1, dt * 10);
-    twoHanded = zipping
-      || (pumping && tension > 0.5 && ctx.vel.y < 8)
-      || (latched && latchAge < 0.24 && catchImpact > 0.45 && tension > 0.35);
 
     if (skimIntensity > 0.25) {
       skimSparkAcc += dt * (14 + skimIntensity * 26);
@@ -1594,6 +1591,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     },
     /** True once for a quick LMB / E tap on the ground: combat turns it into a melee hit. */
     takeTap() { const t = tapped; tapped = false; return t; },
+    setMouseEnabled(value) { mouseEnabled = Boolean(value); },
     get active() { return attached; },
     get zipping() { return attached && zipping; },
     get tension() { return tension; },
@@ -1622,7 +1620,6 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get pointLaunchWindow() { return attached && pointLaunchWindow; },
     get releaseHint() { return releaseHint; },
     get hand() { return swingHand; },
-    get twoHanded() { return attached && twoHanded; },
     get hanging() { return attached && hanging; }, // still on the line, upside down
     get pumping() { return attached && pumping; },
     get steerInput() { return attached ? steerInput : 0; },

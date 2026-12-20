@@ -145,6 +145,12 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     speedBlur: { value: 0 }, // 0..1, streaks the edges away from the center
     aspect: { value: 1 },
     noir: { value: 0 }, // 0..1, pure black-and-white grade for Spider-Man Noir
+    uTime: { value: 0 },
+    chroma: { value: 0 }, // 0..1, edge chromatic aberration on dives/impacts
+    glitch: { value: 0 }, // 0..1, Spider-Verse dimensional glitch on suit switch
+    impact: { value: 0 }, // 0..1, brief comic halftone impact frame flash
+    rainLens: { value: 0 }, // 0..1, subtle rain droplets glinting on the lens
+    photoFilter: { value: 0 }, // 0 normal, 1 noir+, 2 comic halftone, 3 neon midnight
   },
   vertexShader: FULLSCREEN_VERT,
   fragmentShader: /* glsl */ `
@@ -157,7 +163,19 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     uniform float speedBlur;
     uniform float aspect;
     uniform float noir;
+    uniform float uTime;
+    uniform float chroma;
+    uniform float glitch;
+    uniform float impact;
+    uniform float rainLens;
+    uniform float photoFilter;
     varying vec2 vUv;
+
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
 
     // Fitted ACES Filmic tone mapping (matches Three.js ACESFilmicToneMapping)
     vec3 acesFilmic(vec3 x) {
@@ -176,42 +194,123 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     }
 
     void main() {
-      vec2 d = vUv - 0.5;
-      vec4 texel = texture2D(tDiffuse, vUv);
+      vec2 uv = vUv;
+      vec2 d = uv - 0.5;
+      float radial = length(d * vec2(aspect, 1.0));
+
+      // Spider-Verse dimensional glitch: horizontal slice tear + cyan/magenta RGB split
+      float gBand = 0.0;
+      if (glitch > 0.005) {
+        float row = floor(uv.y * 26.0 + floor(uTime * 38.0));
+        float rnd = hash12(vec2(row, floor(uTime * 28.0)));
+        gBand = step(0.68, rnd) * (rnd - 0.68) * 3.1;
+        uv.x += (hash12(vec2(row, 1.7)) - 0.5) * 0.065 * glitch * (0.4 + gBand);
+      }
+
+      // Rain-on-lens droplets: subtle refractive beads near the outer ring when outdoors in rain
+      float dropSpec = 0.0;
+      if (rainLens > 0.01) {
+        vec2 grid = uv * vec2(aspect * 7.5, 7.5);
+        vec2 cell = floor(grid);
+        vec2 f = fract(grid);
+        float seed = hash12(cell);
+        float life = fract(uTime * (0.14 + 0.12 * seed) + seed * 9.7);
+        vec2 center = vec2(0.2 + 0.6 * fract(seed * 17.3), 0.82 - life * 0.52);
+        vec2 toDrop = f - center;
+        float r = length(toDrop * vec2(1.0, 0.72));
+        float size = (0.045 + 0.045 * fract(seed * 31.1)) * sin(life * 3.14159);
+        float mask = (1.0 - smoothstep(size * 0.55, size, r)) * step(0.56, seed) * rainLens;
+        float edgeMask = smoothstep(0.18, 0.72, radial);
+        mask *= edgeMask;
+        uv += toDrop * mask * 0.12;
+        dropSpec = mask * (1.0 - smoothstep(0.0, size * 0.9 + 1e-4, length(toDrop - vec2(-size * 0.22, size * 0.28)))) * 0.22;
+      }
+
+      vec4 texel = texture2D(tDiffuse, uv);
       vec3 col = texel.rgb;
 
       // Speed blur: the middle, where the hero and the next anchor are, stays sharp
-      float streak = speedBlur * smoothstep(0.3, 0.95, length(d * vec2(aspect, 1.0)));
+      float streak = speedBlur * smoothstep(0.3, 0.95, radial);
       if (streak > 0.01) {
         col = min(col, vec3(4.5));
         float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         for (int i = 0; i < 7; i++) {
           float k = (float(i) + n) / 7.0;
-          col += min(texture2D(tDiffuse, vUv - d * k * streak * 0.07).rgb, vec3(4.5));
+          col += min(texture2D(tDiffuse, uv - d * k * streak * 0.07).rgb, vec3(4.5));
         }
         col *= 0.125;
       } else {
         col = min(col, vec3(4.5));
       }
 
-      if (bloomStrength > 0.001) {
-        col += texture2D(tBloom, vUv).rgb * bloomStrength;
+      // Edge chromatic aberration (speed, dives, impacts, and Spider-Verse suit-switch glitch)
+      float caAmt = (chroma * smoothstep(0.22, 0.95, radial) * 0.0085) + (glitch * (0.016 + 0.018 * gBand));
+      if (caAmt > 0.0004) {
+        vec2 caDir = glitch > 0.01
+          ? vec2(caAmt, (gBand - 0.3) * 0.004 * glitch)
+          : normalize(d + vec2(1e-5)) * caAmt;
+        float rS = min(texture2D(tDiffuse, uv + caDir).r, 4.5);
+        float bS = min(texture2D(tDiffuse, uv - caDir).b, 4.5);
+        col.r = mix(col.r, rS, 0.85);
+        col.b = mix(col.b, bS, 0.85);
       }
+
+      if (bloomStrength > 0.001) {
+        col += texture2D(tBloom, uv).rgb * bloomStrength;
+      }
+      col += vec3(0.75, 0.88, 1.0) * dropSpec;
       col = min(col, vec3(4.5)) * exposure;
 
       // Midnight grade: cool blue-black shadows, warm neon highlights
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      vec3 graded = mix(vec3(luma), col, saturation);
-      vec3 shadowTint = vec3(0.88, 0.94, 1.12);
-      vec3 highTint = vec3(1.06, 1.01, 0.95);
+      float sat = saturation + (photoFilter > 2.5 ? 0.36 : 0.0);
+      vec3 graded = mix(vec3(luma), col, sat);
+      vec3 shadowTint = photoFilter > 2.5 ? vec3(0.82, 0.88, 1.24) : vec3(0.88, 0.94, 1.12);
+      vec3 highTint = photoFilter > 2.5 ? vec3(1.14, 0.96, 1.12) : vec3(1.06, 1.01, 0.95);
       graded *= mix(shadowTint, highTint, smoothstep(0.04, 1.1, luma));
-      col = mix(graded, vec3(luma), noir);
 
-      // Gentle vignette
-      col *= 1.0 - vignette * smoothstep(0.28, 0.9, dot(d, d) * 2.0);
+      float noirAmt = max(noir, photoFilter > 0.5 && photoFilter < 1.5 ? 1.0 : 0.0);
+      vec3 noirCol = vec3(pow(max(luma, 0.0), 1.08) * 1.12);
+      col = mix(graded, noirCol, noirAmt);
+
+      // Comic halftone dot screen (on impact frames or Photo Mode Comic filter)
+      float comicAmt = max(impact * 0.95, photoFilter > 1.5 && photoFilter < 2.5 ? 0.72 : 0.0);
+      if (comicAmt > 0.01) {
+        vec2 rot = mat2(0.866, -0.5, 0.5, 0.866) * (gl_FragCoord.xy * 0.22);
+        float dotDist = length(fract(rot) - 0.5);
+        float dotMask = 1.0 - smoothstep(0.22, 0.36, dotDist);
+        if (impact > 0.01) {
+          // Punchy 1-2 frame Spider-Verse impact pop: stark contrast flash + halftone vignette
+          float edgeHalf = smoothstep(0.26, 0.82, radial) * dotMask;
+          float hi = smoothstep(0.22, 0.65, luma);
+          vec3 pop = mix(vec3(0.04, 0.03, 0.08), vec3(1.35, 1.28, 1.18), hi);
+          col = mix(col, pop, impact * 0.58);
+          col *= 1.0 - edgeHalf * impact * 0.45;
+        } else {
+          // Photo Mode Comic filter: crisp ink-style contrast + halftone shading in shadows/edges
+          float inkShadow = (1.0 - smoothstep(0.08, 0.48, luma)) * dotMask * 0.34;
+          col = mix(col, col * (1.14 - inkShadow), comicAmt);
+        }
+      }
+
+      // Glitch magenta/cyan scanline tint accent
+      if (glitch > 0.01) {
+        float scan = 0.5 + 0.5 * sin(gl_FragCoord.y * 1.8 + uTime * 90.0);
+        col += vec3(0.18, 0.03, 0.16) * glitch * gBand * scan;
+      }
+
+      // Gentle vignette (tightens subtly on comic impact)
+      float vig = vignette + impact * 0.16 + (noirAmt * 0.08);
+      col *= 1.0 - vig * smoothstep(0.28, 0.9, dot(d, d) * 2.0);
 
       col = acesFilmic(col);
       col = linearToSrgb(col);
+
+      // Subtle animated film grain (heavier in Noir for 1930s celluloid aura)
+      float grainStrength = mix(0.014, 0.042, noirAmt) + glitch * 0.035;
+      float grain = (hash12(gl_FragCoord.xy + fract(uTime * 17.3) * 100.0) - 0.5) * grainStrength;
+      col = clamp(col + grain, 0.0, 1.0);
+
       gl_FragColor = vec4(col, texel.a);
     }
   `,
@@ -383,6 +482,13 @@ export function createPipeline(renderer, scene, camera) {
   const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last = performance.now();
   let noirBlend = 0;
+  let shaderTime = 0;
+  let glitchTimer = 0;
+  let glitchDur = 0.24;
+  let impactTimer = 0;
+  let impactDur = 0.11;
+  let impactPeak = 0;
+  let pendingCapture = null;
   return {
     get quality() { return adaptive ? 'auto' : ['ultra', 'high', 'medium', 'low'][tier]; },
     setQuality(value) {
@@ -399,14 +505,36 @@ export function createPipeline(renderer, scene, camera) {
       cooldown = 90;
       last = performance.now();
     },
+    triggerGlitch(duration = 0.24) {
+      if (calm?.matches) return;
+      glitchDur = Math.max(0.08, duration);
+      glitchTimer = glitchDur;
+    },
+    triggerImpact(strength = 0.85, duration = 0.11) {
+      if (calm?.matches) return;
+      impactDur = Math.max(0.05, duration);
+      impactTimer = Math.max(impactTimer, impactDur);
+      impactPeak = Math.max(impactPeak, Math.min(1, strength));
+    },
+    captureNextFrame(cb) {
+      pendingCapture = cb;
+    },
     get tier() { return tier; },
     get noir() { return noirBlend; },
-    render(dt, { speedBlur = 0, noir = false, snapNoir = false } = {}) {
+    render(dt, { speedBlur = 0, noir = false, snapNoir = false, chroma = 0, rainLens = 0, photoFilter = 0 } = {}) {
       const now = performance.now();
       const real = (now - last) / 1000;
       last = now;
       if (monitoring) monitor(Math.min(real, 0.25));
       envRuntime.preRender();
+
+      const realDt = Math.min(real, 0.05);
+      shaderTime += realDt;
+      if (glitchTimer > 0) glitchTimer = Math.max(0, glitchTimer - realDt);
+      if (impactTimer > 0) {
+        impactTimer = Math.max(0, impactTimer - realDt);
+        if (impactTimer <= 0) impactPeak = 0;
+      }
 
       const targetNoir = typeof noir === 'number' ? Math.min(1, Math.max(0, noir)) : (noir ? 1 : 0);
       if (snapNoir || dt <= 0 || calm?.matches) {
@@ -426,16 +554,32 @@ export function createPipeline(renderer, scene, camera) {
       if (t.bloom) renderBloom();
 
       // 3. Single-pass final composite directly to screen (no extra MSAA blend/resolve!)
+      const reduce = Boolean(calm?.matches);
+      const glitchAmt = reduce || glitchTimer <= 0 ? 0 : Math.pow(glitchTimer / glitchDur, 1.3);
+      const impactAmt = reduce || impactTimer <= 0 ? 0 : Math.pow(impactTimer / impactDur, 0.8) * impactPeak;
+      const effSpeedBlur = reduce || !t.speedBlur ? 0 : speedBlur;
       finalGradeMat.uniforms.bloomStrength.value = t.bloom ? t.bloomStrength : 0;
-      finalGradeMat.uniforms.speedBlur.value = calm?.matches || !t.speedBlur ? 0 : speedBlur;
+      finalGradeMat.uniforms.speedBlur.value = effSpeedBlur;
       finalGradeMat.uniforms.aspect.value = w / Math.max(1, h);
       finalGradeMat.uniforms.noir.value = noirBlend;
+      finalGradeMat.uniforms.uTime.value = reduce ? 0 : shaderTime;
+      finalGradeMat.uniforms.chroma.value = reduce ? 0 : Math.min(1, Math.max(chroma, effSpeedBlur * 0.85, impactAmt * 0.7));
+      finalGradeMat.uniforms.glitch.value = glitchAmt;
+      finalGradeMat.uniforms.impact.value = impactAmt;
+      finalGradeMat.uniforms.rainLens.value = reduce || tier >= 3 ? 0 : Math.max(0, Math.min(1, rainLens));
+      finalGradeMat.uniforms.photoFilter.value = photoFilter;
       fsMesh.material = finalGradeMat;
       const prevAutoClear = renderer.autoClear;
       renderer.autoClear = false;
       renderer.setRenderTarget(null);
       renderer.render(fsScene, fsCam);
       renderer.autoClear = prevAutoClear;
+
+      if (pendingCapture) {
+        const cb = pendingCapture;
+        pendingCapture = null;
+        try { cb(renderer.domElement); } catch {}
+      }
     },
     setSize(nw, nh) {
       w = nw; h = nh;

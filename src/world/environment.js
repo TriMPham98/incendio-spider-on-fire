@@ -1,4 +1,5 @@
 import { createRain } from './city/rain.js';
+import { createSkyTraffic } from './city/skyTraffic.js';
 import { enableReflection } from './city/reflections.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -180,7 +181,7 @@ function createNightSky(moonDir) {
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { moonDir: { value: moonDir } },
+    uniforms: { moonDir: { value: moonDir }, uLightning: { value: 0 }, uLightningDir: { value: new THREE.Vector3(0.6, 0.35, -0.7).normalize() } },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
@@ -190,6 +191,8 @@ function createNightSky(moonDir) {
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 moonDir;
+      uniform float uLightning;
+      uniform vec3 uLightningDir;
       varying vec3 vDir;
       float hash(vec3 p) {
         p = fract(p * 0.3183099 + 0.1);
@@ -211,6 +214,11 @@ function createNightSky(moonDir) {
         col += vec3(0.95, 0.97, 1.0) * smoothstep(0.99972, 0.9998, m) * 5.0;
         col += vec3(0.06, 0.07, 0.1) * pow(max(m, 0.0), 400.0);
         col += vec3(0.015, 0.02, 0.035) * pow(max(m, 0.0), 10.0);
+        if (uLightning > 0.002) {
+          float boltFocus = pow(max(dot(d, uLightningDir), 0.0), 4.0);
+          float cloudBand = smoothstep(0.0, 0.35, h) * (1.0 - smoothstep(0.55, 0.95, h));
+          col += vec3(0.38, 0.52, 0.88) * uLightning * (0.28 + 0.95 * boltFocus) * (0.35 + 0.65 * cloudBand);
+        }
         vec3 sp = d * 300.0;
         float star = step(0.9984, hash(floor(sp))) * smoothstep(0.45, 0.0, length(fract(sp) - 0.5));
         col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.12, 0.45, h) * 0.8;
@@ -305,15 +313,62 @@ export function createEnvironment(scene, renderer) {
   scene.add(playerKey);
 
   const rain = createRain(scene);
+  const skyTraffic = createSkyTraffic(scene);
   let focus = null;
   let shadowRes = 2048;
+  let onThunder = null;
+  let lightningWait = 18 + Math.random() * 14;
+  let lightningAge = -1;
+  let lightningStr = 0;
+  let lightningFlash = 0;
+  const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const tgt = new THREE.Vector3();
   const toCam = new THREE.Vector3();
 
   return {
     colliders: [],
-    update(dt, tier = 0) {
+    get chopperPos() { return skyTraffic.chopperPos; },
+    get lightningFlash() { return lightningFlash; },
+    setOnThunder(cb) { onThunder = cb; },
+    update(dt, tier = 0, { spireCinema = 0 } = {}) {
       rain(dt, tier);
+      skyTraffic.update(dt, tier);
+
+      // Occasional distant sheet-lightning flash + delayed canyon thunder
+      if (dt > 0 && !calm?.matches) {
+        if (lightningAge < 0) {
+          lightningWait -= dt;
+          if (lightningWait <= 0) {
+            lightningAge = 0;
+            lightningStr = 0.65 + Math.random() * 0.35;
+            const az = Math.random() * Math.PI * 2;
+            sky.material.uniforms.uLightningDir.value.set(Math.cos(az), 0.28 + Math.random() * 0.25, Math.sin(az)).normalize();
+            const pan = Math.max(-0.85, Math.min(0.85, Math.cos(az)));
+            onThunder?.({ pan, delay: 1.3 + Math.random() * 1.5, strength: lightningStr });
+          }
+        } else {
+          lightningAge += dt;
+          // Double-flicker realistic sheet-lightning envelope (~0.52s)
+          const p1 = Math.exp(-Math.pow((lightningAge - 0.04) / 0.032, 2));
+          const p2 = 0.72 * Math.exp(-Math.pow((lightningAge - 0.16) / 0.055, 2));
+          const tail = Math.max(0, 1 - lightningAge / 0.52) * 0.14;
+          lightningFlash = Math.min(1, (p1 + p2 + tail) * lightningStr);
+          if (lightningAge >= 0.52) {
+            lightningAge = -1;
+            lightningFlash = 0;
+            lightningWait = 26 + Math.random() * 20;
+          }
+        }
+      } else if (dt <= 0) {
+        // Keep current flash frozen during Photo Mode
+      } else {
+        lightningFlash = 0;
+      }
+
+      sky.material.uniforms.uLightning.value = lightningFlash;
+      moon.intensity = 1.02 + lightningFlash * 1.65;
+      hemi.intensity = 0.89 + lightningFlash * 0.42;
+
       const wantShadowRes = tier === 0 ? 2048 : 1024;
       if (tier < 3 && wantShadowRes !== shadowRes) {
         shadowRes = wantShadowRes;
@@ -330,7 +385,8 @@ export function createEnvironment(scene, renderer) {
         if (cam) toCam.subVectors(cam.position, tgt).setY(0);
         if (toCam.lengthSq() < 1e-4) toCam.set(0, 0, 1);
         toCam.normalize().multiplyScalar(2.6);
-        playerKey.position.set(tgt.x + toCam.x, tgt.y + 2.4, tgt.z + toCam.z);
+        playerKey.position.set(tgt.x + toCam.x, tgt.y + 2.4 + spireCinema * 0.4, tgt.z + toCam.z);
+        playerKey.intensity = 14 + spireCinema * 6 + lightningFlash * 5;
       }
     },
     setFocus(obj) {

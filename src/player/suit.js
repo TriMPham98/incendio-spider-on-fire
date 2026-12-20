@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-export const suitSettings = { tier: 0, detail: true };
+export const suitSettings = { tier: 0, detail: true, onTwos: false };
 
 // Store a metre-scale rest position and proximity to the nearest folding joint.
 // Geometry is shared across instances. Material state belongs to each wearer.
@@ -8,11 +8,26 @@ function measure(mesh, joints, segments) {
   const geo = mesh.geometry;
   if (geo.hasAttribute('tailoring')) return;
   const count = geo.attributes.position.count;
+  // The first two limbs are the legs. Fade toward linear skinning between
+  // the thighs, where rigid blends make the suit balloon as the legs spread.
+  const hip = joints[0].clone().lerp(joints[2], 0.5);
+  const width = joints[0].distanceTo(joints[2]);
+  const compression = new Float32Array(count);
   const data = new THREE.BufferAttribute(new Float32Array(count * 4), 4);
   const shape = new THREE.BufferAttribute(new Float32Array(count * 2), 2);
   const p = new THREE.Vector3(), delta = new THREE.Vector3();
   for (let i = 0; i < count; i++) {
     mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld);
+    delta.subVectors(p, hip);
+    const { smoothstep } = THREE.MathUtils;
+    compression[i] = 0.85 * smoothstep(delta.y, -0.24, -0.11) * (1 - smoothstep(delta.y, -0.035, 0.075))
+      * (1 - smoothstep(Math.abs(delta.x), width * 0.22, width * 0.85))
+      * (1 - smoothstep(Math.abs(delta.z), 0.13, 0.16));
+    // The same under each arm. Raising it swung the armpit and lat out in an arc, like a bag.
+    for (const shoulder of [joints[4], joints[6]]) {
+      const under = (1 - smoothstep(p.distanceTo(shoulder), 0.2, 0.38)) * (1 - smoothstep(p.y - shoulder.y, 0.04, 0.13));
+      compression[i] = Math.max(compression[i], 0.95 * under);
+    }
     let d = 0.16;
     for (const joint of joints) d = Math.min(d, p.distanceTo(joint));
     data.setXYZW(i, p.x, p.y, p.z, d);
@@ -32,6 +47,7 @@ function measure(mesh, joints, segments) {
     }
     shape.setXY(i, volume, channel);
   }
+  geo.setAttribute('linearSkin', new THREE.BufferAttribute(compression, 1));
   geo.setAttribute('tailoring', data);
   geo.setAttribute('muscle', shape);
 }

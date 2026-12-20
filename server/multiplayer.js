@@ -62,7 +62,6 @@ function sanitizeState(raw) {
   }
   if (swinging) {
     state.sh = raw.sh === 0 ? 0 : 1;
-    state.th = Boolean(raw.th);
     state.pm = Boolean(raw.pm);
     state.sk = Math.max(0, Math.min(1, finite(raw.sk, 0)));
     state.st = Math.max(-1, Math.min(1, finite(raw.st, 0)));

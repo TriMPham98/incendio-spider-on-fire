@@ -477,7 +477,8 @@ function clingAt(colliders, x = 0, y = 20) {
 {
   for (const t in listeners) listeners[t].length = 0;
   const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0));
-  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [wall] });
+  const camera = new THREE.PerspectiveCamera();
+  const player = createPlayer(new THREE.Scene(), camera, dom, { colliders: [wall] });
   const pos = player.object.position, vel = player.velocity;
   pos.set(0, 30, 0.5);
   vel.set(0, 0, -3);
@@ -489,6 +490,18 @@ function clingAt(colliders, x = 0, y = 20) {
   const g = player.object.children[0];
   const hips = g.children[0];
   check('prowling wall-crawl chest/hips hug close to wall (hipsPZ m)', hips.position.z, 0.09, 0.16);
+
+  key('keydown', 'KeyI');
+  key('keyup', 'KeyI');
+  for (const dx of [900, -1800]) {
+    mouseMove(dx, 0);
+    for (let i = 0; i < 60; i++) player.update(1 / 60);
+    check('inspect orbit leaves wall pose alone', Math.abs(g.rotation.z), 0, 0.03);
+    check('inspect orbit keeps camera outside glass', camera.position.z, 0.39, 1);
+    check('inspect orbit preserves zoom', camera.position.distanceTo(pos.clone().add(new THREE.Vector3(0, 0.9, 0))), 2.2, 2.3);
+  }
+  key('keydown', 'KeyI');
+  key('keyup', 'KeyI');
 
   // Orbit mouse right by 90° -> Spider-Man rotates clockwise (+PI/2) and W crawls +X along wall
   mouseMove(Math.round((Math.PI / 2) / 0.0025), 0);

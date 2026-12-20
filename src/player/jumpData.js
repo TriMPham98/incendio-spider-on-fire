@@ -63,6 +63,7 @@ export const JUMP_PROFILES = {
     groundHops: ['miles_pop', 'miles_skip_hop'],
     chargeTrick: 'miles_venom_vault',
     chainTricks: ['miles_vault_twist', 'miles_side_flip', 'miles_cork'],
+    manualTricks: ['miles_side_flip', 'miles_vault_twist', 'miles_cork', 'miles_venom_flip'], // A, D, W, S
     airTricks: ['miles_venom_leap', 'miles_venom_flip'],
     wallTricks: ['miles_wall_rebound', 'miles_wall_pop'],
     swingTricks: ['miles_cork', 'miles_side_flip'],
@@ -96,6 +97,7 @@ export const JUMP_PROFILES = {
     groundHops: ['gwen_stride_hop', 'gwen_switch_hop'],
     chargeTrick: 'gwen_silk_soar',
     chainTricks: ['gwen_half_turn', 'gwen_ribbon_tuck', 'gwen_aerial_turn'],
+    manualTricks: ['gwen_half_turn', 'gwen_ribbon_tuck', 'gwen_aerial_turn', 'gwen_silk_layout'], // A, D, W, S
     airTricks: ['gwen_silk_vault'],
     reverseTrick: 'gwen_silk_layout',
     wallTricks: ['gwen_wall_turn', 'gwen_wall_vault'],
@@ -130,6 +132,7 @@ export const JUMP_PROFILES = {
     groundHops: ['noir_prowl', 'noir_stalk_step'],
     chargeTrick: 'noir_gargoyle_leap',
     chainTricks: ['noir_hurdle', 'noir_shoulder_tuck', 'noir_gargoyle_flip'],
+    manualTricks: ['noir_hurdle', 'noir_shoulder_tuck', 'noir_gargoyle_flip', 'noir_shadow_vault'], // A, D, W, S
     airTricks: ['noir_grapple_rise'],
     reverseTrick: 'noir_shadow_vault',
     wallTricks: ['noir_alley_ricochet', 'noir_wall_drop'],
@@ -164,7 +167,7 @@ export const JUMP_PROFILES = {
     groundHops: ['peter_spider_hop', 'peter_rooftop_bound'],
     chargeTrick: 'peter_super_leap',
     chainTricks: ['peter_front_tuck', 'peter_twist_flip'],
-    manualTricks: ['peter_backflip', 'peter_front_tuck', 'peter_twist_flip'],
+    manualTricks: ['peter_backflip', 'peter_front_tuck', 'peter_twist_flip', 'peter_web_gainer'], // A, D, W, S
     airTricks: ['peter_web_zip'],
     reverseTrick: 'peter_web_gainer',
     wallTricks: ['peter_wall_spring', 'peter_wall_backflip'],
@@ -199,6 +202,7 @@ export const JUMP_PROFILES = {
     groundHops: ['incendio_spring', 'incendio_stride'],
     chargeTrick: 'incendio_solar_vault',
     chainTricks: ['incendio_barrel', 'incendio_tuck_spin', 'incendio_flare_flip'],
+    manualTricks: ['incendio_barrel', 'incendio_tuck_spin', 'incendio_flare_flip', 'incendio_ember_backflip'], // A, D, W, S
     airTricks: ['incendio_solar_boost'],
     reverseTrick: 'incendio_ember_backflip',
     wallTricks: ['incendio_wall_kick', 'incendio_wall_twist'],

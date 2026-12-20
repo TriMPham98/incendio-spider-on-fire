@@ -36,7 +36,7 @@ for (const [x, z] of lamps) {
   assert(!obstacles.some(box => box.intersectsBox(lamp)), `streetlight obstructed at ${x}, ${z}`);
 }
 
-const player = { object: new THREE.Object3D(), combat: {} };
+const player = { object: new THREE.Object3D(), velocity: new THREE.Vector3(), combat: {} };
 city.update(1/60, player, 0);
 assert.equal(city.poles.filter(p => !p.bar).length, lamps.length);
 assert.equal(city.poles.filter(p => p.bar).length, 16);

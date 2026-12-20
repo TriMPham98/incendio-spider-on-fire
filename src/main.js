@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { pickLook } from './player/attention.js';
 import { createEnvironment } from './world/environment.js';
 import { createCity } from './world/city.js';
-import { isInSanctuary } from './world/config.js';
+import { isInSanctuary, naveDepth } from './world/config.js';
 import { createCityAudio } from './world/cityAudio.js';
 import { createPlayer } from './player/player.js';
 import { createPipeline } from './render/pipeline.js';
@@ -19,6 +19,9 @@ import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
 import { createOnboarding } from './ui/onboarding.js';
+import { createComicFx } from './ui/comicFx.js';
+import { createPhotoMode } from './ui/photoMode.js';
+import { createAuraEvents } from './ui/auraEvents.js';
 import { getAttack, getKit } from './player/attackData.js';
 import { createHitStop, hitStopFor } from './player/hitStop.js';
 import { setMuted as setAudioMuted, setPaused as setAudioPaused, setVolume, previewMix, setDuck } from './audio/bus.js';
@@ -60,6 +63,7 @@ let playerTrackerRef = null;
 let bossRef = null;
 let pointMemeRef = null;
 let onboardingRef = null;
+let auraEvents = null;
 
 // Start fetching ONLY the player's selected character immediately so its network download
 // overlaps with world construction without competing against the other 40+ MB of GLBs.
@@ -97,6 +101,8 @@ const characterLabel = (id) => CHARACTERS.find((c) => c.id === id)?.label ?? 'In
 const combatHud = createCombatHud();
 const reticle = createReticle();
 const hitStop = createHitStop();
+const comicFx = createComicFx();
+const photoMode = createPhotoMode({ onCaptureRequest: (cb) => pipelineRef?.captureNextFrame?.(cb) });
 
 if (nameInput) {
   nameInput.value = getSavedCallsign();
@@ -115,7 +121,9 @@ function revealHud() {
 
 const timer = new THREE.Timer();
 const _audioRight = new THREE.Vector3(1, 0, 0);
-const _audioState = { pos: null, right: _audioRight, vel: null, grounded: true, started: false };
+const _audioState = { pos: null, right: _audioRight, vel: null, grounded: true, started: false, chopper: null, dive: 0, spireCinema: 0 };
+const _headPos = new THREE.Vector3();
+const _envState = { spireCinema: 0 };
 const _lookTargets = [];
 let _selfTarget = null;
 
@@ -144,7 +152,28 @@ let pausedSkin = null;
 let snapNoirNext = true;
 
 function shouldPause() {
-  return started && Boolean(menuScreen?.isOpen) && !multiplayer.remotes.size;
+  return started && (Boolean(menuScreen?.isOpen) || playerRef.inspecting) && !multiplayer.remotes.size;
+}
+
+// Photo Mode: I freezes a solo game where it stands. With others in the room it orbits live.
+function syncPhotoMode() {
+  photoMode.setActive(started && playerRef.inspecting && !menuScreen?.isOpen, {
+    heroId: playerRef.character,
+    frozen: !multiplayer.remotes.size,
+  });
+}
+
+let shownSkin = null;
+/** A new suit tears in through the glitch, with a burst of its own sparks. */
+function syncSuitSwitch() {
+  const skin = playerRef.skinId;
+  if (!skin || skin === shownSkin) return;
+  const first = shownSkin === null;
+  shownSkin = skin;
+  if (first || !started) return;
+  pipelineRef.triggerGlitch?.();
+  uiSound.glitch();
+  playerRef.triggerSuitBurst(skin);
 }
 
 function syncPause() {
@@ -164,9 +193,11 @@ function frame() {
   syncPause();
   const tier = pipelineRef.tier ?? 2;
   suitSettings.tier = tier;
+  syncPhotoMode();
+  photoMode.update(dt);
   if (paused) {
     // dt 0: graphics-tier changes still apply, nothing advances
-    environmentRef.update(0, tier);
+    environmentRef.update(0, tier, _envState);
     cityRef.update(0, playerRef, tier);
     multiplayer.update(dt);
     // a suit picked in the menu loads while paused; one tiny step poses the new model
@@ -174,24 +205,33 @@ function frame() {
       pausedSkin = playerRef.skinId;
       playerRef.update(0.001);
     }
+    syncSuitSwitch();
+    if (photoMode.active) playerRef.updateInspectCamera(dt, photoMode);
     reticle.update(0, { visible: false, charId: playerRef.character, lock: false });
-    pipelineRef.render(dt, { speedBlur: 0, noir: playerRef.character === 'noir', snapNoir: snapNoirNext }); // real dt keeps adaptive quality measuring
+    comicFx.update(0, { visible: false });
+    pipelineRef.render(dt, { speedBlur: 0, noir: playerRef.character === 'noir', snapNoir: snapNoirNext, photoFilter: photoMode.filter }); // real dt keeps adaptive quality measuring
     snapNoirNext = false;
     return;
   }
   const gameDt = hitStop.step(dt);
-  environmentRef.update(dt, tier);
+  _envState.spireCinema = started ? playerRef.spireCinema : 0;
+  environmentRef.update(dt, tier, _envState);
   cityRef.update(dt, playerRef, tier);
   pointMemeRef.update(dt);
   if (started) {
     updateLooks();
+    if (photoMode.active) playerRef.setPhotoLens(photoMode);
     playerRef.update(gameDt);
+    syncSuitSwitch();
   }
   _audioRight.set(Math.cos(playerRef.yaw), 0, -Math.sin(playerRef.yaw));
   _audioState.pos = playerRef.object.position;
   _audioState.vel = playerRef.velocity;
   _audioState.grounded = playerRef.grounded;
   _audioState.started = started;
+  _audioState.chopper = tier < 3 ? environmentRef.chopperPos : null;
+  _audioState.dive = started ? playerRef.diveIntensity : 0;
+  _audioState.spireCinema = _envState.spireCinema;
   cityAudio.update(dt, _audioState);
   closeAudio.update(_audioState);
   multiplayer.update(dt);
@@ -212,9 +252,32 @@ function frame() {
     // "Click to continue" owns the screen until the pointer is captured; a boss fight is no time for lessons
     onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting && bossSt === 'dormant');
   }
+  document.body.classList.toggle('spire-cinema', _envState.spireCinema > 0.5);
+  auraEvents.update(dt);
+  comicFx.update(dt, {
+    visible: started && !menuScreen?.isOpen && !photoMode.active,
+    headWorldPos: _headPos.copy(playerRef.object.position).setY(playerRef.object.position.y + 1.65),
+    camera: cameraRef,
+  });
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
-  pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0, noir: playerRef.character === 'noir', snapNoir: snapNoirNext });
+  pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0,
+    noir: playerRef.character === 'noir',
+    snapNoir: snapNoirNext,
+    chroma: started ? playerRef.diveIntensity * 0.8 : 0,
+    rainLens: started ? lensRain(dt) : 0,
+    photoFilter: photoMode.filter,
+  });
   snapNoirNext = false;
+}
+
+// Drops gather on the lens when it tips up at the rain or falls through it, never indoors.
+let lensWet = 0;
+function lensRain(dt) {
+  const p = playerRef.object.position;
+  const up = THREE.MathUtils.smoothstep(cameraRef.getWorldDirection(_headPos).y, 0.05, 0.6);
+  const want = photoMode.active ? 0 : (1 - naveDepth(p)) * Math.max(up, playerRef.diveIntensity);
+  lensWet += (want - lensWet) * (1 - Math.exp(-dt * (want > lensWet ? 2.5 : 0.8)));
+  return lensWet;
 }
 
 function startRenderLoop() {
@@ -481,6 +544,7 @@ async function bootWorld() {
     colliders,
     poles: city.poles, trafficCars: city.trafficCars,
     onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
+    onAuraEvent: (name, info) => auraEvents?.onMoment(name, info),
   });
   playerRef = player;
   closeAudio = createCloseAudio({ grid: player.grid, signs: city.signPositions });
@@ -525,6 +589,10 @@ async function bootWorld() {
   bindPreference('quality', pipeline.quality ?? 'auto', (v) => pipeline.setQuality?.(v));
   bindPreference('motion', matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 100, (v) => player.setCameraMotion(Number(v) / 100));
   bindPreference('fabric', true, (v) => suitSettings.detail = v);
+  bindPreference('on-twos', false, (v) => suitSettings.onTwos = v);
+
+  environment.setOnThunder((bolt) => cityAudio.playThunder(bolt));
+  auraEvents = createAuraEvents({ comicFx, pipeline, city, cityAudio, camera, right: _audioRight });
 
   multiplayer = createMultiplayer({
     scene,
@@ -564,6 +632,7 @@ async function bootWorld() {
 
   player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
     if (!target) return;
+    auraEvents.onHit(attack, charId, hitPos);
     if (target.kind === 'boss') {
       boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
     } else if (target.kind === 'player' && multiplayer.online) {
@@ -593,7 +662,7 @@ async function bootWorld() {
   onboardingRef = createOnboarding({ player, toggle: document.getElementById('tutorial-toggle') });
 
   // Debug handle for profiling/headless checks (read-only use).
-  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio };
+  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio, pipeline, city, environment, photoMode, comicFx, auraEvents };
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;

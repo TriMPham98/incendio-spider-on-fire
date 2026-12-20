@@ -18,6 +18,8 @@ import { onAudioReady, isMuted, setInterior } from '../audio/bus.js';
 import { getSample, onSample } from '../audio/samples.js';
 import { naveDepth } from './config.js';
 
+const ROTOR_HZ = 13; // blade passes per second
+
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 
@@ -40,6 +42,8 @@ export function createCityAudio({ city } = {}) {
   let roofRainGain = null;
   let crowdGain = null;
   let windGain = null;
+  let rotorGain = null, rotorPan = null, rotorPitch = null, rotorDist = -1;
+  let diveGain = null;
   let interior = 0;
   let passbyGain = null;
   let passbyFilter = null;
@@ -179,6 +183,41 @@ export function createCityAudio({ city } = {}) {
     roofRainGain = bed('rain', lowpass(650));
     roofRainGain.connect(bus.buses.city);
     roofRainGain.connect(bus.citySend);
+
+    // ---- Police helicopter: blades chopping low noise, heard from its place on the patrol circle ----
+    const rotorSrc = ctx.createBufferSource();
+    rotorSrc.buffer = pinkBuf;
+    rotorSrc.loop = true;
+    const chop = ctx.createGain();
+    chop.gain.value = 0.5;
+    rotorPitch = ctx.createOscillator();
+    rotorPitch.type = 'sawtooth';
+    rotorPitch.frequency.value = ROTOR_HZ;
+    const chopDepth = ctx.createGain();
+    chopDepth.gain.value = 0.5;
+    rotorPitch.connect(chopDepth).connect(chop.gain);
+    rotorPitch.start();
+    rotorGain = ctx.createGain();
+    rotorGain.gain.value = 0;
+    rotorPan = createPanner(0);
+    rotorSrc.connect(lowpass(340)).connect(chop).connect(rotorGain).connect(rotorPan).connect(bus.buses.city);
+    rotorSrc.start(0, 0.6);
+
+    // ---- A long dive: a sub-bass swell with a heartbeat in it ----
+    const diveOsc = ctx.createOscillator();
+    diveOsc.frequency.value = 46;
+    const beat = ctx.createGain();
+    beat.gain.value = 0.55;
+    const heart = ctx.createOscillator();
+    heart.frequency.value = 1.9;
+    const heartDepth = ctx.createGain();
+    heartDepth.gain.value = 0.45;
+    heart.connect(heartDepth).connect(beat.gain);
+    diveGain = ctx.createGain();
+    diveGain.gain.value = 0;
+    diveOsc.connect(beat).connect(diveGain).connect(bus.buses.hero);
+    diveOsc.start();
+    heart.start();
 
     // ---- Bed 4: Nearest car: wet tire hiss ----
     const passSrc = ctx.createBufferSource();
@@ -489,6 +528,36 @@ export function createCityAudio({ city } = {}) {
     });
   }
 
+  // Sheet lightning over the river: a soft crack, then a long roll down the avenues.
+  function playThunder({ pan = 0, delay = 1.8, strength = 0.8 } = {}) {
+    if (!ctx || ctx.state !== 'running') return;
+    const t = ctx.currentTime + delay;
+    const dur = rand(4.5, 6.5);
+    const src = ctx.createBufferSource();
+    src.buffer = pinkBuf;
+    src.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420, t);
+    lp.frequency.exponentialRampToValueAtTime(70, t + dur);
+    const env = ctx.createGain();
+    const v = 0.62 * clamp(strength, 0.2, 1);
+    env.gain.setValueAtTime(0.0001, t);
+    env.gain.exponentialRampToValueAtTime(v, t + 0.12);
+    // A few swells, each lower than the last, as the echoes come back
+    for (let at = 0.5, k = 0.8; at < dur - 1; at += rand(0.5, 0.9), k *= 0.74) {
+      env.gain.exponentialRampToValueAtTime(v * k * 0.35, t + at);
+      env.gain.exponentialRampToValueAtTime(v * k, t + at + 0.3);
+    }
+    env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    const panner = createPanner(pan);
+    src.connect(lp).connect(env).connect(panner);
+    panner.connect(canyonFilter);
+    panner.connect(slapInput);
+    src.start(t, Math.random() * 2);
+    src.stop(t + dur + 0.05);
+  }
+
   // --------------------------------------------------------- Spatial Update
   function computePan(dx, dz, rightX, rightZ) {
     const dist = Math.hypot(dx, dz);
@@ -496,7 +565,7 @@ export function createCityAudio({ city } = {}) {
     return clamp((dx * rightX + dz * rightZ) / dist, -0.95, 0.95);
   }
 
-  function update(dt, { pos, right, vel, grounded = true, started = false } = {}) {
+  function update(dt, { pos, right, vel, grounded = true, started = false, chopper = null, dive = 0, spireCinema = 0 } = {}) {
     if (dt <= 0) return;
     elapsed += dt;
     startedGame = Boolean(started);
@@ -530,8 +599,22 @@ export function createCityAudio({ city } = {}) {
     trafficGain.gain.setTargetAtTime(0.19 * (0.45 + 0.55 * streetFactor), t, 0.18);
     rainGain.gain.setTargetAtTime(0.15 - 0.06 * roofWind, t, 0.3);
     crowdGain.gain.setTargetAtTime(0.11 * crowdPresence, t, 0.3);
-    windGain.gain.setTargetAtTime(0.03 * roofWind * level * (0.75 + 0.25 * Math.sin(elapsed * 0.37)), t, 0.5);
+    windGain.gain.setTargetAtTime(0.03 * (1 + 0.8 * spireCinema) * roofWind * level * (0.75 + 0.25 * Math.sin(elapsed * 0.37)), t, 0.5);
     roofRainGain.gain.setTargetAtTime(0.08 * interior * level, t, 0.4);
+
+    diveGain.gain.setTargetAtTime(startedGame ? 0.2 * dive * dive : 0, t, 0.25);
+    if (chopper) {
+      const dx = chopper.x - pos.x, dz = chopper.z - pos.z;
+      const dist = Math.hypot(dx, chopper.y - pos.y, dz);
+      const near = clamp(1 - (dist - 30) / 190, 0, 1);
+      rotorGain.gain.setTargetAtTime(0.3 * near * near * level * (0.35 + 0.65 * clamp(alt / 45, 0, 1)) * (1 - interior), t, 0.3);
+      if (rotorPan.pan) rotorPan.pan.setTargetAtTime(computePan(dx, dz, rx, rz), t, 0.15);
+      if (rotorDist >= 0) {
+        const away = clamp((dist - rotorDist) / dt, -60, 60);
+        rotorPitch.frequency.setTargetAtTime(ROTOR_HZ * 343 / (343 + away), t, 0.3);
+      }
+      rotorDist = dist;
+    }
 
     // 4. Nearest moving yellow cab / traffic pass-by & interactive near-miss honk!
     const cars = city?.trafficCars;
@@ -643,6 +726,14 @@ export function createCityAudio({ city } = {}) {
     update,
     onEnterGame,
     // Expose triggers for debug/testing
+    /** A driver the hero just cut past leans on the horn, unless one has only now done so. */
+    honkAt(car, pos, right) {
+      if (elapsed - lastReactiveHonkAt < 1.2) return;
+      lastReactiveHonkAt = elapsed;
+      carHonkCooldown.set(car, elapsed + rand(7, 13));
+      playTaxiHorn(computePan(car.x - pos.x, car.z - pos.z, right.x, right.z), 0.95, 'double');
+    },
+    playThunder,
     playTaxiHorn,
     playNearMissScene,
     playWetPass,

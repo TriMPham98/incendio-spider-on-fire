@@ -1,4 +1,4 @@
-import { dress } from './suit.js';
+import { dress, suitSettings } from './suit.js';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
@@ -612,6 +612,13 @@ function attach(rig, model, cfg) {
     arm.lowerPainted = (paintedPose(arm.lower, skinnedMeshes) ?? arm.lower.quaternion.clone()).invert();
     arm.endPainted = (paintedPose(arm.end, skinnedMeshes) ?? arm.end.quaternion.clone()).invert();
   }
+  // Calibrate each hinge in its own Blender bone frame. The retargeted
+  // neutral pose bends around model X, including rigs with rolled bones.
+  for (const limb of [...legs, ...arms]) {
+    const axis = bone => new THREE.Vector3(1, 0, 0).applyQuaternion(drive.get(bone).rest.clone().invert());
+    limb.upperAxis = axis(limb.upper);
+    limb.lowerAxis = axis(limb.lower);
+  }
   const contacts = createBodyContacts({
     rig, meshes: skinnedMeshes, legs, arms, hands, headBone, chest, hipBone,
     volumes: [
@@ -739,10 +746,24 @@ function attach(rig, model, cfg) {
     mine.multiplyQuaternions(parentQ, bone.quaternion);
     for (const c of bone.children) if (c.isBone) apply(c, mine);
   }
+  let twosAcc = 0;
+  let twosInitialized = false;
   return {
     holder,
     dispose() { suit?.dispose(); },
     update(dt, distance) {
+      // Optional Spider-Verse "Animated on Twos" (12fps character pose stepping while camera/city stay 60fps)
+      if (suitSettings.onTwos && cfg !== RIGS.kingpin && dt > 0 && twosInitialized) {
+        twosAcc += dt;
+        const step = 1 / 12;
+        if (twosAcc < step) return;
+        const stepped = twosAcc;
+        twosAcc %= step;
+        dt = stepped;
+      } else {
+        twosAcc = 0;
+        twosInitialized = true;
+      }
       suit?.update(dt, distance);
       hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt));
       poolI = 0;

@@ -10,6 +10,8 @@ import { ShaderChunk } from 'three';
 // ===========================================================================
 
 ShaderChunk.skinning_pars_vertex = ShaderChunk.skinning_pars_vertex.replace(/#endif\s*$/, /* glsl */`
+	attribute float linearSkin;
+
 	vec4 quatFromBasis( const in mat3 m ) {
 
 		float t = m[ 0 ][ 0 ] + m[ 1 ][ 1 ] + m[ 2 ][ 2 ];
@@ -70,6 +72,13 @@ ShaderChunk.skinbase_vertex = /* glsl */`
 #ifdef USE_SKINNING
 
 	mat4 skinBone = blendBones( skinIndex, skinWeight );
+	if ( linearSkin > 0.0 && skinWeight.x < 0.99999 ) {
+		mat4 linearBone = getBoneMatrix( skinIndex.x ) * skinWeight.x
+			+ getBoneMatrix( skinIndex.y ) * skinWeight.y
+			+ getBoneMatrix( skinIndex.z ) * skinWeight.z
+			+ getBoneMatrix( skinIndex.w ) * skinWeight.w;
+		skinBone += ( linearBone - skinBone ) * linearSkin;
+	}
 
 #endif
 `;

@@ -236,7 +236,7 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
       animate(rig, dt, {
         swinging: true, zipping: true, flip: 0, tilt, hSpeed: 22, vy: anchorOffset[1] > 0 ? 14 : -14,
         grounded: false, climbing: false, sprint: false, time: t, tension: latched && !released ? 0.9 : 0,
-        anchor, swingHand: 1, twoHanded: true, swingAge: t,
+        anchor, swingHand: 1, swingAge: t,
         zipLatched: latched, zipLatchAge: latchAge, zipReleased: released, zipReleaseAge: relAge,
         steer: 0, charId,
       });
@@ -323,7 +323,7 @@ check('resting camera does not zip down', bool(zipDown({ y: 15, pitch: 0.22 }).a
     animate(rig, dt, {
       swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.hypot(vel.x, vel.z), vy: vel.y,
       grounded: false, climbing: false, sprint: false, time: i * dt, tension: swing.tension,
-      anchor: swing.anchor, swingHand: swing.hand, twoHanded: swing.twoHanded, swingAge: swing.age,
+      anchor: swing.anchor, swingHand: swing.hand, swingAge: swing.age,
       swingLatched: swing.latched, swingLatchAge: swing.latchAge, catchImpact: swing.catchImpact,
       steer: 0, charId: 'peter',
     });
@@ -361,7 +361,7 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
       animate(rig, dt, {
         swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.hypot(vel.x, vel.z), vx: vel.x, vy: vel.y, vz: vel.z,
         grounded: false, climbing: false, sprint: false, time: i * dt, tension: swing.tension,
-        anchor: swing.anchor, swingHand: swing.hand, twoHanded: swing.twoHanded, swingAge: swing.age,
+        anchor: swing.anchor, swingHand: swing.hand, swingAge: swing.age,
         swingLatched: swing.latched, swingLatchAge: swing.latchAge, catchImpact: swing.catchImpact,
         pumping: swing.pumping, steer: 0, charId,
       });
@@ -485,7 +485,7 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     if (i % hold === 0) seen.copy(vel); // a remote hero's velocity only changes when a packet lands
     animate(rig, 1 / fps, {
       swinging: true, zipping: false, flip: 0, tilt: 0, hSpeed: Math.abs(seen.x), vx: seen.x, vy: seen.y, vz: seen.z,
-      grounded: false, climbing: false, sprint: false, time: 0, tension: 0.4, anchor, swingHand: 1, twoHanded: false,
+      grounded: false, climbing: false, sprint: false, time: 0, tension: 0.4, anchor, swingHand: 1,
       swingAge: 5 + t, swingLatched: true, swingLatchAge: 5 + t, catchImpact: 0, steer: 0, charId,
     });
     const z = rig.legL.pivot.rotation.z;

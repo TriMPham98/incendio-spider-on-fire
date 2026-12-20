@@ -146,7 +146,6 @@ function restContact() {
   return {
     mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
-    swingAnchor: null, swingPrimary: 1,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
   };
@@ -426,11 +425,11 @@ const RUN_STYLES = {
 // (half the standing clearance, predatory prowl), elongated legs up on the balls/toes,
 // long unhurried strides, and clean knee clearance outside the facade.
 const CLIMB_STYLES = {
-  incendio: { handX: 0.27, handY: 1.54, footX: 0.19, footY: 0.24, scale: 1.00, hipsPZ: 0.12, bob: -0.02, lean: 0.26, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.90, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
-  peter:    { handX: 0.29, handY: 1.52, footX: 0.21, footY: 0.25, scale: 1.01, hipsPZ: 0.13, bob: -0.04, lean: 0.28, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.98, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
-  miles:    { handX: 0.26, handY: 1.54, footX: 0.18, footY: 0.25, scale: 1.00, hipsPZ: 0.12, bob: -0.01, lean: 0.25, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.88, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
-  gwen:     { handX: 0.22, handY: 1.56, footX: 0.15, footY: 0.23, scale: 0.94, hipsPZ: 0.12, bob:  0.01, lean: 0.22, armOut: 0.23, kneeOut: 0.16, ikKneeOut: 0.76, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
-  noir:     { handX: 0.30, handY: 1.50, footX: 0.22, footY: 0.24, scale: 1.03, hipsPZ: 0.10, bob: -0.05, lean: 0.30, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.94, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
+  incendio: { handX: 0.45, handY: 1.68, footX: 0.19, footY: 0.24, scale: 1.00, hipsPZ: 0.12, bob: -0.02, lean: 0.26, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.90, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
+  peter:    { handX: 0.47, handY: 1.66, footX: 0.21, footY: 0.25, scale: 1.01, hipsPZ: 0.13, bob: -0.04, lean: 0.28, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.98, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
+  miles:    { handX: 0.44, handY: 1.68, footX: 0.18, footY: 0.25, scale: 1.00, hipsPZ: 0.12, bob: -0.01, lean: 0.25, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.88, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
+  gwen:     { handX: 0.40, handY: 1.70, footX: 0.15, footY: 0.23, scale: 0.94, hipsPZ: 0.12, bob:  0.01, lean: 0.22, armOut: 0.23, kneeOut: 0.16, ikKneeOut: 0.76, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
+  noir:     { handX: 0.48, handY: 1.64, footX: 0.22, footY: 0.24, scale: 1.03, hipsPZ: 0.10, bob: -0.05, lean: 0.30, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.94, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
 };
 
 // Resting on a wall, held by one hand: free arm [swing, out, elbow], how far the trunk hangs away
@@ -451,7 +450,7 @@ const PERCHES = {
  *      grid (colliders to find holds in), sprint,
  *      vx, vz (world velocity), look (world Vector3 worth looking at, or null), lookHard (never look away),
  *      time, tension, anchor (world Vector3 of the rope pivot while swinging),
- *      swingHand (0=armL/right, 1=armR/left), twoHanded, swingAge, catchImpact,
+ *      swingHand (0=armL/right, 1=armR/left), swingAge, catchImpact,
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
  *      diving (boolean, Shift head-first dive), spread (0..1, Space air-brake),
  *      airSteerX (-1..1 local left/right), airSteerZ (-1..1 local fwd/back), groundDist (m to floor below),
@@ -702,7 +701,6 @@ export function animate(rig, dt, s) {
     w = 10; z = 0.75;
   } else if (s.swinging) {
     const swingHand = s.swingHand === 0 ? 0 : 1; // 1 = armR (model left), 0 = armL (model right)
-    const twoHanded = !!s.twoHanded;
     const tension = s.tension ?? 1;
     const st = clamp(s.steer ?? 0, -1, 1);
     const sk = clamp(s.skim ?? 0, 0, 1);
@@ -938,14 +936,12 @@ export function animate(rig, dt, s) {
         leadKnee += 0.30 * back + 0.10 * out;
         trailKnee += 0.40 * back + 0.10 * out;
         lean += -0.12 * back + 0.16 * out;
-        if (!twoHanded) {
-          freeArm += 0.20 * back - 0.45 * out;
-          freeFore -= 0.25 * out;
-        }
+        freeArm += 0.20 * back - 0.45 * out;
+        freeFore -= 0.25 * out;
       }
 
       // 3. Low-Altitude Street Skim
-      if (sk > 0.02 && !twoHanded) {
+      if (sk > 0.02) {
         freeArm += (0.25 - freeArm) * sk;
         freeArmOut += (0.75 - freeArmOut) * sk;
         freeFore += (-0.12 - freeFore) * sk;
@@ -955,14 +951,6 @@ export function animate(rig, dt, s) {
         trailLeg -= 0.25 * sk;
         leadKnee += 0.35 * sk;
         trailKnee += 0.35 * sk;
-      }
-
-      // Two-handed athletic tuck
-      if (twoHanded) {
-        leadLeg -= 0.18 * sp;
-        trailLeg -= 0.12 * sp;
-        leadKnee += 0.22 * sp;
-        trailKnee += 0.18 * sp;
       }
 
       // Under load everything is dragged out along the line: knees pulled straight, legs together, body hanging
@@ -999,31 +987,20 @@ export function animate(rig, dt, s) {
 
       // Mirror limbs cleanly between swingHand = 1 (armR) and swingHand = 0 (armL)
       let baseTwist = (charId === 'gwen' ? 0.22 : charId === 'miles' ? 0.20 : charId === 'noir' ? 0.12 : 0.16) * sp + 0.16 * castW;
-      if (twoHanded) baseTwist *= 0.35;
       baseTwist *= 1 - 0.6 * nadir * sp; // the hips square up as they pass under the line
 
       lArm = -2.6; rArm = -2.6; lArmZ = -0.1; rArmZ = 0.1; // safe fallback if anchor missing
       if (swingHand === 1) {
         aimR = !!s.anchor;
         rFore = webFore; rHand = webHand;
-        if (twoHanded) {
-          aimL = !!s.anchor;
-          lFore = -0.35; lHand = 0;
-        } else {
-          lArm = freeArm; lArmZ = -freeArmOut; lFore = freeFore; lHand = freeHand;
-        }
+        lArm = freeArm; lArmZ = -freeArmOut; lFore = freeFore; lHand = freeHand;
         lLeg = leadLeg; rLeg = trailLeg; lKnee = leadKnee; rKnee = trailKnee; lFoot = leadFoot; rFoot = trailFoot;
         lLegZ = -legSpread; rLegZ = legSpread + splay + 0.04;
         twist = baseTwist;
       } else {
         aimL = !!s.anchor;
         lFore = webFore; lHand = webHand;
-        if (twoHanded) {
-          aimR = !!s.anchor;
-          rFore = -0.35; rHand = 0;
-        } else {
-          rArm = freeArm; rArmZ = freeArmOut; rFore = freeFore; rHand = freeHand;
-        }
+        rArm = freeArm; rArmZ = freeArmOut; rFore = freeFore; rHand = freeHand;
         rLeg = leadLeg; lLeg = trailLeg; rKnee = leadKnee; lKnee = trailKnee; rFoot = leadFoot; lFoot = trailFoot;
         rLegZ = legSpread; lLegZ = -legSpread - splay - 0.04;
         twist = -baseTwist;
@@ -1156,7 +1133,10 @@ export function animate(rig, dt, s) {
     if (rig._perch > 0.005) {
       const p = rig._perch, o = cid.open, mix = (a, b) => a + (b - a) * p;
       const P = PERCHES[charId] ?? PERCHES.incendio;
-      hipsY += 0.42 * o * p; twist += 0.5 * o * p; torsoZ += P.hang * o * p;
+      // Sink under the planted palm. Keeping the chest partly square to
+      // the wall leaves room for the supporting elbow beside the ribs.
+      bob -= 0.105 * p;
+      hipsY += 0.28 * o * p; twist += 0.32 * o * p; torsoZ += P.hang * o * p;
       hipsPZ -= 0.07 * p; hipsPX -= 0.05 * o * p;
       lean = mix(lean, P.lean);
       headY = mix(headY, o * 0.75 + cid.yaw * 0.5); headX = mix(headX, P.headX + cid.pitch * 0.6);
@@ -2294,17 +2274,6 @@ function updateContact(rig, dt, s, p) {
   // the hand holding the web line reaches along it (bodyContacts.js)
   c.webHand = s.swinging && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;
   c.webAnchor = c.webHand >= 0 ? s.anchor : null;
-  if (s.swinging && !s.zipping && s.twoHanded && s.anchor && p.move !== MOVE.HANG) {
-    c.swingAnchor = s.anchor;
-    c.swingPrimary = s.swingHand === 0 ? 0 : 1;
-    const offH = c.hands[1 - c.swingPrimary];
-    offH.kind = 'swingLine';
-    offH.shape = 'grip';
-    offH.w = smooth(0.05, 0.20, s.tension ?? 1) * (s.swingLatched === false ? 0 : 1);
-    offH.aim = true;
-  } else {
-    c.swingAnchor = null;
-  }
   if (c.perch) {
     c.hands.forEach((h, i) => {
       const rest = c.perch.hands[i];
