@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getJumpProfile, getJumpTrick } from './jumpData.js';
 import { airKick, GRAVITY } from './physics.js';
+import { isInSanctuary } from '../world/config.js';
 
 // ===========================================================================
 // Fluid, character-unique jump controller:
@@ -498,6 +499,7 @@ export function createJump({
   //   2. 'web':       a single building facade / cornice / parapet ahead-above (single-arm web snap!)
   //   3. 'ground':    a street or rooftop within 8.5 m directly below (surface push-off wave!)
   //   4. null:        high open sky / empty world
+  // No webs inside the cathedral, nor onto it from the doorway.
   function findAirEnv(pos, fwdX, fwdZ) {
     clearEnv();
     const rx = -fwdZ, rz = fwdX; // world right of horizontal travel direction
@@ -506,13 +508,14 @@ export function createJump({
     let scoreL = -Infinity, scoreR = -Infinity, scoreAny = -Infinity;
     let sideAny = 0;
 
-    for (let i = 0; i < AIR_ENV_RAYS.length; i++) {
+    const rays = isInSanctuary(pos) ? 0 : AIR_ENV_RAYS.length;
+    for (let i = 0; i < rays; i++) {
       const az = AIR_ENV_RAYS[i][0], el = AIR_ENV_RAYS[i][1];
       const ce = Math.cos(el), se = Math.sin(el);
       const ca = Math.cos(az), sa = Math.sin(az);
       _probeDir.set((fwdX * ca + rx * sa) * ce, se, (fwdZ * ca + rz * sa) * ce);
       const hit = grid.raycast(_probeOrigin, _probeDir, AIR_WEB_MAX);
-      if (!hit || hit.distance < AIR_WEB_MIN) continue;
+      if (!hit || hit.distance < AIR_WEB_MIN || isInSanctuary(hit.point)) continue;
       const dy = hit.point.y - _probeOrigin.y;
       if (dy < -0.25) continue;
 

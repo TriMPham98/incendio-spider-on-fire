@@ -774,7 +774,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Grab the wall just touched. A hard hit is braced: leftover speed along the wall
   // bleeds off over a few tenths of a second instead of vanishing.
   function startCling(inward) {
-    if (!wallBox || wallBox.max.y - pos.y <= STEP_UP) return false;
+    if (!wallBox || wallBox.max.y - pos.y <= STEP_UP || isInSanctuary(pos)) return false;
     const hit = Math.hypot(inward, vel.y);
     cancelMoves();
     climbing = true;
@@ -1258,7 +1258,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
 
   function startWallRun(inward, vertical = false, fromClimb = false) {
-    if (!wallBox || wallBox.max.y - pos.y <= LIP) return false;
+    if (!wallBox || wallBox.max.y - pos.y <= LIP || isInSanctuary(pos)) return false;
     const wasGround = grounded;
     const tang = Math.hypot(vel.x, vel.z);
     cancelMoves();
@@ -2004,13 +2004,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     }
     if (helicopter) helicopter.ridden = heliRide.active;
     if (!canTraverse && street.active) street.cancel();
-    const traversing = !riding && canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging, _fwd);
+    const traversing = !riding && canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging && !isInSanctuary(pos), _fwd);
     if (traversing) {
       grounded = false;
       groundBox = null;
       sliding = false;
       stillT = 0;
     } else if (!riding && !abilityActive && !handedOver) {
+      if ((climbing || wallRun) && isInSanctuary(pos)) { // came in off the outside wall
+        cancelMoves();
+        climbing = false;
+      }
       if (mantleT >= 0) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
         updateMantle(dt);
@@ -2113,7 +2117,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
           }
         }
 
-        if (wallContact && noClimbTimer === 0 && wallBox && wallBox.max.y - pos.y > STEP_UP) {
+        if (wallContact && noClimbTimer === 0 && !isInSanctuary(pos) && wallBox && wallBox.max.y - pos.y > STEP_UP) {
           const into = hasInput ? -_move.dot(wallN) : 0; // 1 = steering straight at the wall
           const height = wallBox.max.y - pos.y;
           const hard = !grounded && contactSpeed > HARD_HIT;

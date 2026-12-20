@@ -207,4 +207,49 @@ for (const [label, from, aim] of [
   key('keyup', 'KeyF');
   report('combat restored outside nave', outsideAttack, `active ${outsideAttack}`);
 }
+{
+  let caught = 0;
+  // No climbing, wall-running or vaulting on anything inside (pews too), walking, sprinting or jumping at it.
+  for (const [dirKey, name] of [['KeyA', 'west'], ['KeyD', 'east'], ['KeyW', 'north'], ['KeyS', 'south']]) {
+    for (const extra of [[], ['ShiftLeft'], ['ShiftLeft', 'Space']]) for (const x of [0, 5, 9]) for (const z of [-20, -12, -4, 4]) {
+      const p = spawn([x, 1.4, z], [0, 0, 0]);
+      let on = null;
+      for (const k of [dirKey, ...extra]) key('keydown', k);
+      for (let i = 0; i < 240; i++) {
+        if (extra.includes('Space') && i % 40 === 0) { key('keyup', 'Space'); key('keydown', 'Space'); }
+        p.update(1 / 60);
+        const s = p.getNetworkState(), at = p.object.position;
+        if ((s.cl || [MOVE.RUN_LEFT, MOVE.RUN_RIGHT, MOVE.RUN_UP, MOVE.VAULT, MOVE.MANTLE].includes(s.mv)) && at.z < 15) on ??= at.toArray().map((n) => n.toFixed(1));
+      }
+      for (const k of [dirKey, ...extra]) key('keyup', k);
+      if (on) caught++, report(`no climbing inside, heading ${name} ${extra} from ${x}, ${z}`, false, `on the wall at ${on}`);
+    }
+  }
+  // The double jump still works inside, but throws no webs at the walls.
+  for (const [where, x, y, z, webs] of [['inside nave', 0, 1.4, -4, false], ['by the aisle', 8, 1.4, -14, false], ['between the towers outside', 0, 24, 20, true]]) {
+    const p = spawn([x, y, z], [0, 0, 0]);
+    let jumps = 0, env = [];
+    for (let i = 0; i < 90; i++) {
+      if (i === 20 || i === 45) key('keydown', 'Space');
+      if (i === 24 || i === 49) key('keyup', 'Space');
+      p.update(1 / 60);
+      const s = p.getNetworkState();
+      if (s.jq) jumps = Math.max(jumps, s.jq);
+      if (s.je) env.push(s.je);
+    }
+    const web = env.some((k) => k !== 'g');
+    report(`double jump ${where}`, jumps >= (webs ? 1 : 2) && web === webs, `${jumps} jumps, webs ${web}`);
+  }
+
+  // Crawling in round the door from outside lets go at the threshold.
+  const p = spawn([4.4, 5, 16.2], [0, 0, -4]);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 60; i++) p.update(1 / 60);
+  const before = p.getNetworkState().cl;
+  p.object.position.set(0, 6, 13);
+  p.update(1 / 60);
+  report('climb lets go on the way in', before && !p.getNetworkState().cl, `clung outside ${before}, inside ${p.getNetworkState().cl}`);
+  key('keyup', 'KeyW');
+  report('climbing and vaulting disabled inside nave', caught === 0, `${caught} runs climbed or vaulted`);
+}
 process.exit(failed ? 1 : 0);
