@@ -146,4 +146,26 @@ for (const x of [1, 4, 7, 10, 13, -5.5]) {
   report('dive off cathedral spire', player.getNetworkState().jp === 'incendio_leap',
     `jp ${player.getNetworkState().jp}`);
 }
+// Tap-zip from the cathedral plaza ground straight up to the 63 m church spire and auto-perch.
+for (const [label, from, aim] of [
+  ['tap-zip from plaza to church spire', [11.6, 0.2, 42], new THREE.Vector3(11.6, 63.14, 12)],
+  ['tap-zip from low mid-air to church spire', [11.6, 18, 55], new THREE.Vector3(11.6, 63.14, 12)],
+]) {
+  for (const t in listeners) listeners[t].length = 0;
+  const cam = new THREE.PerspectiveCamera();
+  const player = createPlayer(scene, cam, dom, { colliders });
+  for (let i = 0; i < 60; i++) { player.object.position.set(...from); player.velocity.set(0, 0, 0); player.update(1 / 60); }
+  const dx = aim.x - from[0], dz = aim.z - from[2], dy = aim.y - (from[1] + 1.55);
+  const wantYaw = Math.atan2(-dx, -dz), wantPitch = -Math.atan2(dy, Math.hypot(dx, dz));
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: -wantYaw / 0.0025, movementY: (wantPitch - 0.32) / 0.0025 });
+  player.update(1 / 60);
+  key('keydown', 'KeyQ');
+  for (let i = 0; i < 5; i++) player.update(1 / 60);
+  key('keyup', 'KeyQ');
+  for (let i = 0; i < 280; i++) player.update(1 / 60);
+  const pos = player.object.position;
+  const perched = player.getNetworkState().mv === MOVE.PERCH;
+  const dist = pos.distanceTo(aim);
+  report(label, perched && dist < 0.12, `perched ${perched}, dist ${dist.toFixed(2)} m, pos ${pos.toArray().map((n) => n.toFixed(1))}`);
+}
 process.exit(failed ? 1 : 0);

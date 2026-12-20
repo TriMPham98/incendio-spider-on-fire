@@ -292,6 +292,19 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const hit = grid.raycast(camera.position, _f, P.MAX_RAY + 14);
     if (hit) {
       let hb = hit.box;
+      if (hb?.spire?.tipBox) {
+        const sp = hb.spire;
+        _p.set(sp.x, sp.y + 0.16, sp.z);
+        previewSurface.set(sp.x, sp.y + 0.02, sp.z);
+        const dist = _p.distanceTo(hand);
+        if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE &&
+            !blocked(hand, _p, sp.tipBox, true) && !blocked(hand, previewSurface, sp.tipBox, true)) {
+          out.copy(_p);
+          previewBox = sp.tipBox;
+          previewNormal.set(0, 1, 0);
+          return true;
+        }
+      }
       _nTmp.copy(hit.normal);
       _surf.copy(hit.point);
       _p.copy(hit.point).addScaledVector(_nTmp, 0.16);
@@ -322,19 +335,6 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           } else {
             hb = null;
           }
-        }
-      }
-      if (hb?.spire?.tipBox) {
-        const sp = hb.spire;
-        _p.set(sp.x, sp.y + 0.16, sp.z);
-        previewSurface.set(sp.x, sp.y + 0.02, sp.z);
-        const dist = _p.distanceTo(hand);
-        if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE &&
-            !blocked(hand, _p, sp.tipBox) && !blocked(hand, previewSurface, sp.tipBox)) {
-          out.copy(_p);
-          previewBox = sp.tipBox;
-          previewNormal.set(0, 1, 0);
-          return true;
         }
       }
       if (hb) {
@@ -496,7 +496,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const directHit = grid.raycast(camera.position, _f, P.MAX_RAY + 14);
     const directSpire = directHit?.box?.spire ?? null;
     const wallDist = directHit && !directSpire ? directHit.distance : Infinity;
-    let best = null, bestAngle = 0.14; // ~8 deg aim cone around crosshair
+    let best = null, bestAngle = 0.075; // ~4.3 deg intentional aim cone around crosshair
     for (let i = 0; i < spires.length; i++) {
       const sp = spires[i];
       if (!sp.tipBox) continue;
@@ -504,7 +504,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       const hd = hand.distanceTo(_p);
       if (hd < 3.0 || hd > P.MAX_RAY) continue;
       const dy = _p.y - hand.y;
-      if (dy > 0 && Math.sqrt(GRAVITY * (dy + hd)) > 48) continue; // ensure reachable in one zip arc
+      if (dy > 0 && Math.sqrt(GRAVITY * (dy + hd)) > 62) continue; // ensure reachable in one zip arc
       _s.subVectors(_p, camera.position);
       const t = _s.dot(_f);
       if (t <= 2.0) continue;
@@ -513,7 +513,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       const perpSq = Math.max(0, _s.lengthSq() - t * t);
       const perp = Math.sqrt(perpSq);
       const ang = isDirect ? 0 : perp / t;
-      if (!isDirect && (perp > 5.5 || ang >= bestAngle)) continue;
+      if (!isDirect && ang >= bestAngle) continue;
       _surf.set(sp.x, sp.y + 0.02, sp.z);
       if (blocked(camera.position, _p, sp.tipBox, true) || blocked(hand, _p, sp.tipBox, true) || blocked(hand, _surf, sp.tipBox, true)) continue;
       best = sp;
@@ -593,7 +593,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // which ear the firing hand is on, seen from behind (swingHand 1 is the hero's left)
   const handSide = () => (swingHand === 1 ? -1 : 1);
 
-  function release(ctx, boost, isLaunch = false) {
+  function release(ctx, boost, isLaunch = false, silent = false) {
     const wasZip = zipping;
     const wasLatched = latched;
     const wasZipReleased = zipWebReleased;
@@ -651,20 +651,22 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         flipCount++;
       }
     }
-    if (!(wasZip && wasZipReleased)) {
+    if (!silent && !(wasZip && wasZipReleased)) {
       audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide(), swingLaunch);
     }
     resources?.onSwingRelease?.({ wasZip, wasLatched, isPerfect: wasPerfect });
   }
   let lastTension = 0;
 
-  // vault over a roof edge at zip arrival
+  // vault over a roof edge (or settle onto a spire crown) at zip arrival
   function vault(ctx) {
     const box = anchorBox;
-    release(ctx, false);
+    const isSpire = Boolean(box?.spire);
+    release(ctx, false, false, isSpire);
     needRepress = true; // land first: a zip button still held must not yank straight off again
     if (!ctx.vaultOnto(box, finalAnchor)) return;
-    audio?.vault?.(getCharId());
+    if (isSpire) audio?.land?.(getCharId(), 5, 'soft');
+    else audio?.vault?.(getCharId());
   }
 
   // Find the shortest unobstructed corner/edge bend around `hb` between `from` and `to`.
@@ -801,13 +803,13 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const tOpt = Math.sqrt((2 * effDist) / GRAVITY);
     const tBrisk = effDist / P.ZIP_MAX_SPEED;
     const climbFrac = Math.max(0, Math.min(1, effDy / Math.max(1, effDist)));
-    const T = Math.max(0.24, Math.min(isSpire ? 2.6 : 2.15, tBrisk + (tOpt - tBrisk) * (0.45 + 0.55 * climbFrac)));
+    const T = Math.max(0.24, Math.min(isSpire ? 3.0 : 2.15, tBrisk + (tOpt - tBrisk) * (0.45 + 0.55 * climbFrac)));
     let vx = dx / T, vz = dz / T, vy = (effDy + 0.5 * GRAVITY * T * T) / T;
     const spd0 = Math.hypot(vx, vy, vz);
     const dragComp = 1 + 0.48 * DRAG.SWING * spd0 * T;
     vx *= dragComp; vy *= dragComp; vz *= dragComp;
     const spd = Math.hypot(vx, vy, vz);
-    const cap = isSpire ? 52 : P.ZIP_LAUNCH_CAP;
+    const cap = isSpire ? 66 : P.ZIP_LAUNCH_CAP;
     if (spd > cap) {
       const sc = cap / spd;
       vx *= sc; vy *= sc; vz *= sc;
@@ -874,6 +876,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           const bu = Math.min(1, (latchAge - 0.055) / Math.max(0.05, P.ZIP_PULL_TIME - 0.055));
           heaveGain = 6.5 + 8.5 * Math.sin(bu * Math.PI * 0.85);
         }
+        if (spireZipCommitted) heaveGain *= 1.28;
         const k = 1 - Math.exp(-heaveGain * ramp * h);
         vel.x += (_launchVel.x - vel.x) * k;
         vel.y += (_launchVel.y - vel.y) * k;
@@ -984,7 +987,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       effCap = P.SPEED_CAP + 10 * catchImpact * bonusFade;
     }
     const sp = vel.length();
-    if (sp > effCap) vel.multiplyScalar((effCap + (sp - effCap) * Math.exp(-P.CAP_EASE * h)) / sp);
+    const effZipCap = spireZipCommitted ? 66 : effCap;
+    if (sp > effZipCap) vel.multiplyScalar((effZipCap + (sp - effZipCap) * Math.exp(-P.CAP_EASE * h)) / sp);
     tension += (tv - tension) * Math.min(1, h * 20);
 
     return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
@@ -1001,7 +1005,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     stuckT = (latched && latchAge > 0.35 && vel.lengthSq() < 4) ? stuckT + dt : 0;
     const stuck = stuckT > 0.35; // genuinely snagged on a ledge, not momentarily zero at a jump reversal apex
     const onWall = contact && close && !zipFloor;
-    if (anchorBox?.spire && (landed || (latched && (d < 4.8 || (d < 6.5 && vel.dot(_d) <= 0))) || (contact && d < 8.5))) {
+    if (anchorBox?.spire && (landed || (latched && (d < 2.4 || (d < 3.0 && vel.dot(_d) <= 0))) || (contact && d < 3.6))) {
       vault(ctx);
       return true;
     }
@@ -1129,11 +1133,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       hand.set(ctx.pos.x, ctx.pos.y + (zipFloor ? 0 : P.BODY_HEIGHT), ctx.pos.z);
       zipFlightTime = solveZipLaunch(hand, finalAnchor, zipDown, _launchVel);
       // Final crisp wrist-snap completion into the exact ballistic launch vector, then zero rope forces afterward
-      ctx.vel.lerp(_launchVel, spireZipCommitted ? 0.95 : 0.45);
+      ctx.vel.lerp(_launchVel, spireZipCommitted ? 0.65 : 0.45);
       zipWebReleased = true;
       zipDetachPending = true;
       detachVel.copy(ctx.vel);
-      audio?.release?.(getCharId(), 0.5, ctx.vel.length(), 0);
+      if (!spireZipCommitted) audio?.release?.(getCharId(), 0.5, ctx.vel.length(), 0);
     }
 
     if (zipping && zipDown && arriveDown(ctx, contact, dt)) return false;
@@ -1141,9 +1145,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Check roof-edge / spire arrival & vault BEFORE generic wall contact so ballistic arcs land cleanly
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
     const dFinal = Math.min(hand.distanceTo(finalAnchor), ctx.pos.distanceTo(finalAnchor));
-    const arriveDist = spireZipCommitted ? 4.8 : (zipWebReleased ? P.ZIP_ARRIVE + 0.9 : P.ZIP_ARRIVE);
-    const spireClosest = spireZipCommitted && latched && dFinal < 6.5 && _d.subVectors(finalAnchor, hand).dot(ctx.vel) <= 0;
-    const spireBrush = spireZipCommitted && contact && dFinal < 8.5;
+    const arriveDist = spireZipCommitted ? 2.4 : (zipWebReleased ? P.ZIP_ARRIVE + 0.9 : P.ZIP_ARRIVE);
+    const spireClosest = spireZipCommitted && latched && dFinal < 3.0 && _d.subVectors(finalAnchor, hand).dot(ctx.vel) <= 0;
+    const spireBrush = spireZipCommitted && contact && dFinal < 3.6;
     if (zipping && !zipDown && latched && (dFinal < arriveDist || spireClosest || spireBrush)) {
       if (anchorBox && (anchorBox.spire || finalAnchor.y > anchorBox.max.y - 3.5)) vault(ctx); else release(ctx, false);
       return false;
@@ -1204,8 +1208,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // release cue: the rope brightens while letting go now would be a good release
     const qNow = zipping || ctx.vel.length() < 15 ? 0 : releaseQuality(ctx.vel);
     releaseHint += (qNow - releaseHint) * Math.min(1, dt * 14);
-    pointLaunchWindow = zipping && latched && Boolean(anchorBox)
-      && (anchorBox.spire || (!zipDown && finalAnchor.y > anchorBox.max.y - 3.5))
+    pointLaunchWindow = zipping && !zipDown && latched && Boolean(anchorBox) && !anchorBox.spire
+      && finalAnchor.y > anchorBox.max.y - 3.5
       && hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST;
 
     // end conditions

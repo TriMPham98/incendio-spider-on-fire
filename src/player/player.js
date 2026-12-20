@@ -972,7 +972,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     perchLatch = true;
     perchGap = 0;
     perchDir.set(dx, 0, dz);
-    if (!fromZip) audio.vault?.();
+    if (!fromZip) audio.land(skin.wanted || 'incendio', 4, 'soft');
     return true;
   }
 
