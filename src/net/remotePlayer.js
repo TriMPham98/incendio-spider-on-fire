@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HANG_DROP } from '../player/heliRide.js';
 import { buildHero, animate, lerpAngle, MOVE, ROLL_TIME } from '../player/hero.js';
 import { SWING } from '../player/swing.js';
 import { createCharacterSkin } from '../player/characterRig.js';
@@ -151,7 +152,9 @@ function createPointBadge(cssColor) {
   };
 }
 
-export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null, grid = null }) {
+const _ridePos = new THREE.Vector3();
+
+export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', character = null, initialState = null, grid = null, helicopter = null }) {
   const palette = getPlayerPalette(slot);
   const rig = buildHero(palette);
   const root = new THREE.Group();
@@ -357,6 +360,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let lastAttachCount = -1;
   let time = 0;
   let sincePacket = 0;
+  const ride = { grip: helicopter?.grip, weight: 0 }; // hanging from the helicopter
 
   function applyState(s) {
     if (!s) return;
@@ -503,6 +507,13 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     curPos.x += (predX - curPos.x) * kPos;
     curPos.y += (predY - curPos.y) * kPos;
     curPos.z += (predZ - curPos.z) * kPos;
+    // Both machines fly the helicopter on one clock, so hang from the one on this screen, not from a late packet
+    const riding = helicopter && moveId === MOVE.SKID;
+    ride.weight = riding ? Math.min(1, ride.weight + dt * 4) : 0;
+    if (riding) {
+      _ridePos.copy(helicopter.grip).y -= HANG_DROP;
+      curPos.lerp(_ridePos, ride.weight);
+    }
     root.position.copy(curPos);
 
     // If pointing at a tracked player, follow their live chest position smoothly
@@ -514,7 +525,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const hSpeed = Math.hypot(vel.x, vel.z);
     const isWallRun = moveId === MOVE.RUN_UP || moveId === MOVE.RUN_LEFT || moveId === MOVE.RUN_RIGHT;
     const runSpeed = isWallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
-    let desiredFacing = targetFacing;
+    let desiredFacing = riding ? helicopter.heading : targetFacing;
     if (pointing && !swinging && !climbing && hSpeed < 3) {
       desiredFacing = Math.atan2(pointTarget.x - curPos.x, pointTarget.z - curPos.z);
     }
@@ -571,6 +582,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (distance < 35 || poseTime >= (distance < 85 ? 1 / 30 : 1 / 15)) {
       animate(rig, poseTime, {
         steer, recoil, recoilSide,
+        street: riding ? ride : null,
         swinging,
         zipping,
         swingHand,

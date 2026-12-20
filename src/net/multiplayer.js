@@ -68,6 +68,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
   let pickNote = '';
   player.setCharacter?.(desiredCharacter); // solo until the server answers
   let pingMs = null;
+  let clockOffset = 0; // ms from this machine's clock to the server's
   let sendAcc = 0;
   let pingAcc = 0;
   let lastSentPointing = false;
@@ -139,6 +140,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
       character: info.character ?? null,
       initialState: info.state || null,
       grid: player?.grid ?? null,
+      helicopter: player?.helicopter ?? null,
     });
     remotes.set(info.id, remote);
   }
@@ -225,6 +227,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           if (Array.isArray(msg.players)) {
             for (const p of msg.players) addRemote(p);
           }
+          if (Number.isFinite(msg.serverTime)) clockOffset = msg.serverTime - Date.now();
           status = 'connected';
           statusMessage = 'Connected';
           if (msg.boss) onBoss?.(msg.boss);
@@ -439,6 +442,8 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     setOnPointMeme(fn) { onPointMeme = fn; },
     get online() { return status === 'connected' && !!self; },
     remotes,
+    /** Seconds on a clock everyone in the room shares, or null with nobody else here. */
+    get clock() { return status === 'connected' && remotes.size ? ((Date.now() + clockOffset) / 1000) % 1e6 : null; },
     get status() { return status; },
     get self() { return self; },
   };

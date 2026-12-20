@@ -12,6 +12,8 @@ const MOMENTS = {
   dive_skim_catch: { word: 'WHOOM!', big: true, impact: 0.7, bass: 1, startle: 16 },
   street_skim: { startle: 11 },
   car_vault: { word: 'BOING!', startle: 10 },
+  heli_grab: { word: 'GOTCHA!', big: true, impact: 0.45 },
+  heli_leap: { word: 'FWOOSH!' },
   near_miss: { word: 'WHOOSH!' },
   hard_land: { startle: 13, bass: 0.6 },
 };

@@ -264,7 +264,8 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   }
   box(0, 29, 15.1, 0.36, 5, 0.36, ivory);
   box(0, 32.4, 15.1, 2.5, 0.36, 0.36, ivory);
-  box(0, 1.39, -4, 3.8, 0.02, 36, 0x85102b);
+  // Feet stand on the marble at 1.38, so the runner lies within a few millimetres of it or they sink in.
+  box(0, 1.366, -4, 3.8, 0.02, 36, 0x85102b);
   masonry(0, 1.38, -23, 6, 1.3, 2, ivory);
   box(0, 3, -27, 0.42, 9, 0.38, gold, true);
   collider(0, 3, -27, 0.42, 9, 0.38);
@@ -276,7 +277,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   }
   // Inlaid runner, carved pew ends and paired banks of pendant lanterns.
   for (const s of sides) {
-    for (const edge of [1.62, 1.82]) box(s * edge, 1.412, -4, 0.05, 0.008, 36, 0xe5aa45);
+    for (const edge of [1.62, 1.82]) box(s * edge, 1.383, -4, 0.05, 0.008, 36, 0xe5aa45);
     for (let i = 0; i < 10; i++) {
       const z = 9 - i * 2.9;
       box(s * 5, 2.54, z + 0.32, 5.52, 0.09, 0.23, 0xb67936);

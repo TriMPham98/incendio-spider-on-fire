@@ -166,7 +166,7 @@ const TAU = Math.PI * 2;
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
 export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
 export const BAR_RADIUS = 1.2; // m from the bar to the middle of the body
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16 };
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -474,7 +474,7 @@ export function animate(rig, dt, s) {
   const cadence = Math.max(4, Math.min(s.hSpeed, 18) / (0.9 * strideAngle(amp, sprint)));
 
   const move = s.attack ? MOVE.NONE : (s.move ?? MOVE.NONE);
-  const streetMove = move === MOVE.VAULT || move === MOVE.POLE_L || move === MOVE.POLE_R || move === MOVE.BAR;
+  const streetMove = move === MOVE.VAULT || move === MOVE.POLE_L || move === MOVE.POLE_R || move === MOVE.BAR || move === MOVE.SKID;
   const mu = clamp(s.moveU ?? 0, 0, 1);
   const wallRun = move === MOVE.RUN_LEFT || move === MOVE.RUN_RIGHT || move === MOVE.RUN_UP;
   const flip = move === MOVE.ROLL ? mu * TAU + 0.001 : (s.flip || 0);
@@ -1284,6 +1284,15 @@ export function animate(rig, dt, s) {
     lean = 0.1 * tuck;
     headTrack = 0;
     w = 28; z = 0.8;
+  } else if (move === MOVE.SKID) {
+    // hanging under the helicopter: the legs stream back in the wind, never quite together
+    const blow = (s.time ?? 0) * 2.1, beat = Math.sin(blow), late = Math.sin(blow - 0.9);
+    lArm = rArm = -3.04; lFore = rFore = -0.14;
+    lLeg = 0.2 + 0.07 * beat; rLeg = 0.02 + 0.09 * late;
+    lKnee = 0.5 + 0.1 * late; rKnee = 0.95 + 0.1 * beat;
+    lLegZ = -0.06; rLegZ = 0.08;
+    twist = 0.05 * beat; lean = 0.04;
+    w = 14; z = 0.8;
   } else if (move === MOVE.POLE_L || move === MOVE.POLE_R) {
     const left = move === MOVE.POLE_L;
     const bank = Math.sin(Math.PI * mu);
@@ -1958,7 +1967,7 @@ export function animate(rig, dt, s) {
   const swayFwd = mo.fwd < 0 && s.braking === false ? 0 : mo.fwd;
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(swayFwd / 45, -1, 1) * (swayFwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   let pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
-  if (move === MOVE.BAR) pitchT = 0;
+  if (move === MOVE.BAR || move === MOVE.SKID) pitchT = 0;
   pitchT += (heldPitch - pitchT) * tipped;
   const basePitch = g.rotation.x - rig._flipPrev;
   const nextPitch = damp(basePitch, pitchT, dt, posed || zipPose || move === MOVE.ALIGHT || move === MOVE.PERCH ? 18 : 10);
@@ -2305,13 +2314,15 @@ function updateContact(rig, dt, s, p) {
     });
   }
   if (s.street && s.street.weight > 0 && !p.atkSpec) {
-    const bar = p.move === MOVE.BAR;
+    const skid = p.move === MOVE.SKID;
+    const bar = p.move === MOVE.BAR || skid;
     const vault = p.move === MOVE.VAULT;
     for (let i = 0; i < 2; i++) {
       if (!bar && i !== (p.move === MOVE.POLE_R ? 1 : 0)) continue;
       const h = c.hands[i];
       h.kind = bar ? 'bar' : vault ? 'vault' : 'post';
       h.at = s.street.grip;
+      h.turns = skid; // this bar turns with the hero; a traffic bar lies along x
       h.shape = vault ? 'splay' : 'grip';
       h.w = s.street.weight;
       h.aim = true;

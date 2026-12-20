@@ -4,6 +4,7 @@ import { enableReflection } from './city/reflections.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD } from './config.js';
+import { createColliderGrid } from './colliderGrid.js';
 
 function rng(seed) {
   let s = seed >>> 0;
@@ -72,15 +73,18 @@ function colored(geo, hex) {
 }
 
 // Single-draw-call Midtown Manhattan backdrop skyline framing our compact Midtown block.
-function buildMidtownBackdrop(scene) {
+// Returns the towers' boxes.
+export function buildMidtownBackdrop(scene) {
   const r = rng(1904);
-  const geos = [];
+  const geos = [], boxes = [];
   const { land } = WORLD;
   const palette = [0x4c566a, 0x5c6475, 0x6b6763, 0x3e4756, 0x555d6e];
 
   const addTower = (cx, cz, w, d, h) => {
     const g = new THREE.BoxGeometry(w, h, d);
     g.translate(cx, h / 2 - 0.5, cz);
+    g.computeBoundingBox();
+    boxes.push(g.boundingBox);
     const uv = g.attributes.uv;
     const nrm = g.attributes.normal;
     const ox = r(), oy = r();
@@ -144,6 +148,13 @@ function buildMidtownBackdrop(scene) {
   mesh.updateMatrix();
   enableReflection(mesh);
   scene.add(mesh);
+  return boxes;
+}
+
+/** What stops a searchlight: buildings and the ground, not poles, spires or parked cars. */
+export function beamOccluders(cityBoxes, towers) {
+  const solid = cityBoxes.filter(({ min, max }) => Math.min(max.x - min.x, max.z - min.z) > 3);
+  return createColliderGrid([...solid, ...towers, new THREE.Box3(new THREE.Vector3(-500, -2, -500), new THREE.Vector3(500, 0, 500))]);
 }
 
 // Midnight fog: dark blue-black haze that picks up the warm sodium/LED light-pollution glow
@@ -303,7 +314,7 @@ export function createEnvironment(scene, renderer) {
   wash.castShadow = false;
   scene.add(wash);
 
-  buildMidtownBackdrop(scene);
+  const towers = buildMidtownBackdrop(scene);
 
   // Soft screen-glow key light that follows the player from the camera side. The suit is
   // near-black, so at midnight it needs its own light to read against the street. Short
@@ -328,11 +339,14 @@ export function createEnvironment(scene, renderer) {
   return {
     colliders: [],
     get chopperPos() { return skyTraffic.chopperPos; },
+    helicopter: skyTraffic.helicopter,
     get lightningFlash() { return lightningFlash; },
+    /** Call with the city's colliders once it is built, so beams of light stop at its walls. */
+    setOccluders(boxes) { skyTraffic.setOccluders(beamOccluders(boxes, towers)); },
     setOnThunder(cb) { onThunder = cb; },
-    update(dt, tier = 0, { spireCinema = 0 } = {}) {
+    update(dt, tier = 0, { spireCinema = 0, clock = null } = {}) {
       rain(dt, tier);
-      skyTraffic.update(dt, tier);
+      skyTraffic.update(dt, tier, clock);
 
       // Occasional distant sheet-lightning flash + delayed canyon thunder
       if (dt > 0 && !calm?.matches) {

@@ -1,12 +1,17 @@
 // High-altitude Midtown nightlife:
-//   - 3 slow-sweeping volumetric rooftop searchlights (Fresnel-faded additive cones)
-//   - A distant circling NYPD helicopter with spinning rotors, blinking red/white
-//     FAA strobes, and a sweeping downward spotlight cone.
-// Ultra-lightweight, zero per-frame allocations, automatically scales by quality tier.
+//   - 3 slow-sweeping volumetric rooftop searchlights
+//   - An NYPD helicopter (helicopter.js) patrolling over the rooftops, its searchlight scanning Midtown.
+//     Heroes can zip to it and hang on (player/heliRide.js)
+// Beams stop at whatever building they hit, and are off on the lowest quality tier. No per-frame allocations.
 
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { createHelicopter, GRIP, ROTOR, ROTOR_RADIUS } from './helicopter.js';
 
-function createBeamMaterial(colorHex, baseAlpha = 0.085) {
+const RAYS = 48; // around each beam
+const _from = new THREE.Vector3(), _dir = new THREE.Vector3();
+
+function createBeamMaterial(colorHex, baseAlpha, length) {
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -16,13 +21,15 @@ function createBeamMaterial(colorHex, baseAlpha = 0.085) {
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
       uAlpha: { value: baseAlpha },
+      uLength: { value: length },
     },
     vertexShader: /* glsl */ `
-      varying vec2 vUv;
+      attribute vec2 reach; // how far along the full beam: this vertex, where its ray ends
+      varying vec2 vReach;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
-        vUv = uv;
+        vReach = reach;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         vNormalView = normalize(normalMatrix * normal);
         vViewDir = normalize(-mv.xyz);
@@ -32,15 +39,18 @@ function createBeamMaterial(colorHex, baseAlpha = 0.085) {
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
       uniform float uAlpha;
-      varying vec2 vUv;
+      uniform float uLength;
+      varying vec2 vReach;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       void main() {
         // Soft cylindrical core (fade at grazing silhouette edges so no hard cone edge shows)
         float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.75);
-        // Smooth fade from source (vUv.y = 0) up into the midnight haze (vUv.y = 1)
-        float along = smoothstep(0.0, 0.08, vUv.y) * pow(max(1.0 - vUv.y, 0.0), 1.45);
-        float a = edge * along * uAlpha;
+        // Smooth fade from the source into the midnight haze
+        float along = smoothstep(0.0, 0.03, vReach.x) * pow(max(1.0 - vReach.x, 0.0), 1.45);
+        // and over the last metres before a wall, so it lands without a hard rim
+        float landing = smoothstep(0.0, 5.0, (vReach.y - vReach.x) * uLength);
+        float a = edge * along * landing * uAlpha;
         if (a < 0.001) discard;
         gl_FragColor = vec4(uColor, a);
       }
@@ -48,115 +58,168 @@ function createBeamMaterial(colorHex, baseAlpha = 0.085) {
   });
 }
 
+/** An open cone along +Y whose sides are each cut where the world stops them. */
+function createBeam({ color, alpha, length, r0, r1 }) {
+  const position = new THREE.BufferAttribute(new Float32Array(RAYS * 6), 3).setUsage(THREE.DynamicDrawUsage);
+  const reach = new THREE.BufferAttribute(new Float32Array(RAYS * 4), 2).setUsage(THREE.DynamicDrawUsage);
+  const normal = new Float32Array(RAYS * 6), index = [];
+  const starts = [], ends = [];
+  for (let i = 0; i < RAYS; i++) {
+    const a = (i / RAYS) * Math.PI * 2, x = Math.cos(a), z = Math.sin(a), j = (i + 1) % RAYS;
+    starts.push(new THREE.Vector3(x * r0, 0, z * r0));
+    ends.push(new THREE.Vector3(x * r1, length, z * r1));
+    normal.set([x, 0, z, x, 0, z], i * 6);
+    index.push(i * 2, i * 2 + 1, j * 2, j * 2, i * 2 + 1, j * 2 + 1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', position);
+  geo.setAttribute('reach', reach);
+  geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  geo.setIndex(index);
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, length / 2, 0), Math.hypot(length / 2, r1)); // the uncut cone
+  const mesh = new THREE.Mesh(geo, createBeamMaterial(color, alpha, length));
+  mesh.renderOrder = 3;
+  const slant = Math.hypot(length, r1 - r0);
+  return {
+    mesh,
+    cut(grid) {
+      mesh.updateWorldMatrix(true, false);
+      for (let i = 0; i < RAYS; i++) {
+        const a = starts[i], b = ends[i];
+        _from.copy(a).applyMatrix4(mesh.matrixWorld);
+        _dir.copy(b).applyMatrix4(mesh.matrixWorld).sub(_from).normalize();
+        const hit = grid?.raycast(_from, _dir, slant);
+        const f = hit ? hit.distance / slant : 1;
+        position.setXYZ(i * 2, a.x, a.y, a.z);
+        position.setXYZ(i * 2 + 1, a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f);
+        reach.setXY(i * 2, 0, f);
+        reach.setXY(i * 2 + 1, f, f);
+      }
+      position.needsUpdate = reach.needsUpdate = true;
+    },
+  };
+}
+
+/** Where the helicopter is at time `t`: above every roof and spire in play, inside the skyline ring around them. */
+export function patrol(t, out) {
+  const angle = t * 0.11 + 0.8;
+  const rx = 100 + Math.sin(t * 0.04) * 12, rz = 106 + Math.cos(t * 0.035) * 12;
+  out.set(Math.cos(angle) * rx, 139 + Math.sin(t * 0.27) * 4, Math.sin(angle) * rz);
+  return Math.atan2(-Math.sin(angle) * rx, Math.cos(angle) * rz); // heading
+}
+
+// On the corners of real roofs: [x, roof height, z]
+export const ROOFTOP_LIGHTS = [
+  { at: [-113.5, 69, -92.5], color: 0xa8d4ff, speed: 0.24, phase: 0.2, tilt: 0.34, sweep: 0.26 },
+  { at: [113.5, 86, -92.5], color: 0xffd2a0, speed: 0.19, phase: 2.1, tilt: 0.30, sweep: 0.28 },
+  { at: [92.5, 80, 113.5], color: 0xb6c8ff, speed: 0.22, phase: 4.3, tilt: 0.32, sweep: 0.24 },
+];
+
+// nose down a little and banked into the turn
+const PITCH = 0.08, BANK = 0.14;
+const _turn = new THREE.Euler(0, 0, 0, 'YXZ'), _hold = new THREE.Vector3();
+
+/** Where the bar under the helicopter is at time `t`. */
+function gripAt(t, out) {
+  const heading = patrol(t, out);
+  out.add(_hold.copy(GRIP).applyEuler(_turn.set(PITCH, heading, BANK)));
+  return heading;
+}
+
 export function createSkyTraffic(scene) {
   const group = new THREE.Group();
   scene.add(group);
+  let grid = null;
 
-  // ---- 1. Rooftop volumetric searchlights (Midtown premiere / skyline beacons)
-  const beamGeo = new THREE.CylinderGeometry(8.5, 0.55, 165, 16, 1, true);
-  beamGeo.translate(0, 82.5, 0);
-
-  const searchlights = [
-    { x: -115, y: 58, z: -98, color: 0xa8d4ff, speed: 0.24, phase: 0.2, tilt: 0.34, sweep: 0.26 },
-    { x: 108, y: 66, z: -86, color: 0xffd2a0, speed: 0.19, phase: 2.1, tilt: 0.30, sweep: 0.28 },
-    { x: 96, y: 54, z: 112, color: 0xb6c8ff, speed: 0.22, phase: 4.3, tilt: 0.32, sweep: 0.24 },
-  ].map((cfg) => {
+  // ---- 1. Rooftop searchlights
+  const drumGeo = mergeGeometries([
+    new THREE.CylinderGeometry(0.62, 0.5, 0.9, 16, 1, true),
+    new THREE.CylinderGeometry(0.5, 0.2, 0.3, 16).translate(0, -0.6, 0),
+  ]);
+  const standGeo = new THREE.CylinderGeometry(0.16, 0.55, 1.2, 10).translate(0, 0.6, 0);
+  const drumMat = new THREE.MeshStandardMaterial({ color: 0x2a303c, roughness: 0.5, metalness: 0.5, side: THREE.DoubleSide });
+  const lensGeo = new THREE.CircleGeometry(0.56, 16).rotateX(-Math.PI / 2).translate(0, 0.3, 0);
+  const searchlights = ROOFTOP_LIGHTS.map((cfg) => {
+    const stand = new THREE.Mesh(standGeo, drumMat);
+    stand.position.fromArray(cfg.at);
     const pivot = new THREE.Group();
-    pivot.position.set(cfg.x, cfg.y, cfg.z);
-    const mat = createBeamMaterial(cfg.color, 0.075);
-    const mesh = new THREE.Mesh(beamGeo, mat);
-    mesh.renderOrder = 3;
-    pivot.add(mesh);
-    group.add(pivot);
-    return { ...cfg, pivot, mat };
+    pivot.position.set(cfg.at[0], cfg.at[1] + 1.8, cfg.at[2]);
+    const lens = new THREE.Mesh(lensGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(cfg.color).multiplyScalar(3), toneMapped: false }));
+    const beam = createBeam({ color: cfg.color, alpha: 0.075, length: 165, r0: 0.55, r1: 8.5 });
+    pivot.add(new THREE.Mesh(drumGeo, drumMat), lens, beam.mesh);
+    group.add(stand, pivot);
+    return { ...cfg, pivot, beam };
   });
 
-  // ---- 2. Distant circling NYPD helicopter with spinning rotors, strobes & searchlight
-  const chopper = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0x161b26, roughness: 0.45, metalness: 0.55 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.3, 4.2), hullMat);
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 1.4), hullMat);
-  nose.position.set(0, -0.1, 2.5);
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.4, 4.6), hullMat);
-  tail.position.set(0, 0.25, -4.1);
-  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.35, 0.8), hullMat);
-  fin.position.set(0, 0.72, -6.1);
-
-  const rotorMat = new THREE.MeshBasicMaterial({ color: 0x2a3142, transparent: true, opacity: 0.72 });
-  const mainRotor = new THREE.Group();
-  mainRotor.position.set(0, 1.05, 0.2);
-  const blade1 = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.06, 0.28), rotorMat);
-  const blade2 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 8.8), rotorMat);
-  mainRotor.add(blade1, blade2);
-
-  const tailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.4, 0.16), rotorMat);
-  tailRotor.position.set(0.25, 0.72, -6.1);
-
-  const redStrobeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.5, 0.22, 0.3), toneMapped: false });
-  const whiteStrobeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 3.4, 3.8), toneMapped: false });
-  const strobeGeo = new THREE.SphereGeometry(0.26, 8, 6);
-  const redStrobe = new THREE.Mesh(strobeGeo, redStrobeMat);
-  redStrobe.position.set(0, 1.45, -6.1);
-  const bellyStrobe = new THREE.Mesh(strobeGeo, whiteStrobeMat);
-  bellyStrobe.position.set(0, -0.82, 0.6);
-
-  // Downward spotlight cone from chopper nose
-  const spotGeo = new THREE.CylinderGeometry(0.45, 11.5, 118, 16, 1, true);
-  spotGeo.translate(0, -59, 0);
-  const spotMat = createBeamMaterial(0xd8ecff, 0.095);
-  const spotPivot = new THREE.Group();
-  spotPivot.position.set(0, -0.65, 2.2);
-  const spotMesh = new THREE.Mesh(spotGeo, spotMat);
-  spotMesh.renderOrder = 3;
-  spotPivot.add(spotMesh);
-
-  chopper.add(body, nose, tail, fin, mainRotor, tailRotor, redStrobe, bellyStrobe, spotPivot);
-  group.add(chopper);
+  // ---- 2. NYPD helicopter
+  const heli = createHelicopter();
+  const spot = createBeam({ color: 0xd8ecff, alpha: 0.11, length: 190, r0: 0.2, r1: 17 });
+  heli.searchlight.add(spot.mesh);
+  group.add(heli.group);
 
   const chopperPos = new THREE.Vector3();
+  const aim = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const bodyQ = new THREE.Quaternion();
   let t = 0;
+
+  // What a web can catch. `box` stands in for a collider, so the zip treats the bar like the tip of a spire.
+  const grip = new THREE.Vector3(), gripVel = new THREE.Vector3(), ahead = new THREE.Vector3();
+  const helicopter = {
+    rotor: new THREE.Vector3(), rotorRadius: ROTOR_RADIUS,
+    grip, vel: gripVel, heading: 0, ridden: false,
+    box: { heli: true, spire: { heli: true }, min: grip, max: grip },
+    /** The bar's position `seconds` from now. */
+    gripIn(seconds, out) { gripAt(t + seconds, out); return out; },
+  };
+
+  // With others in the room everyone's helicopter runs on the room's clock. Small gaps are flown off, never jumped.
+  function advance(dt, clock) {
+    if (dt <= 0) return;
+    const gap = clock === null ? 0 : clock - t;
+    if (Math.abs(gap) > 20 && !helicopter.ridden) t = clock;
+    else t += dt * (1 + THREE.MathUtils.clamp(gap * 0.5, -0.8, 1));
+  }
 
   return {
     chopperPos,
-    update(dt, tier = 0) {
-      t += dt;
+    helicopter,
+    /** The colliderGrid.js grid of everything big enough to stop a beam. */
+    setOccluders(g) { grid = g; },
+    /** `clock`: seconds on the clock shared by the room, or null alone. */
+    update(dt, tier = 0, clock = null) {
+      advance(dt, clock);
       const showBeams = tier < 3;
-      group.visible = showBeams;
-      if (!showBeams) return;
 
       for (let i = 0; i < searchlights.length; i++) {
         const s = searchlights[i];
+        s.beam.mesh.visible = showBeams;
+        if (!showBeams) continue;
         s.pivot.rotation.y = s.phase + Math.sin(t * s.speed + s.phase) * 1.1;
         s.pivot.rotation.z = s.tilt + Math.cos(t * s.speed * 0.75 + s.phase) * s.sweep;
+        s.beam.cut(grid);
       }
 
-      // Smooth wide Midtown patrol orbit
-      const ang = t * 0.085 + 0.8;
-      const rx = 148 + Math.sin(t * 0.04) * 18;
-      const rz = 162 + Math.cos(t * 0.035) * 18;
-      const cx = Math.cos(ang) * rx;
-      const cz = Math.sin(ang) * rz;
-      const cy = 112 + Math.sin(t * 0.27) * 5.5;
-      chopper.position.set(cx, cy, cz);
-      chopperPos.set(cx, cy, cz);
-
-      // Face tangent of flight path + gentle inward bank
-      const dx = -Math.sin(ang) * rx;
-      const dz = Math.cos(ang) * rz;
-      chopper.rotation.set(0.08, Math.atan2(dx, dz), -0.14);
-
-      mainRotor.rotation.y += dt * 26;
-      tailRotor.rotation.x += dt * 34;
+      const heading = patrol(t, chopperPos);
+      heli.group.position.copy(chopperPos);
+      heli.group.rotation.set(PITCH, heading, BANK);
+      helicopter.heading = gripAt(t, grip);
+      helicopter.rotor.copy(ROTOR).applyEuler(heli.group.rotation).add(chopperPos);
+      gripAt(t + 0.05, ahead);
+      gripVel.subVectors(ahead, grip).divideScalar(0.05);
+      heli.mainRotor.rotation.y += dt * 26;
+      heli.tailRotor.rotation.y += dt * 34;
 
       // Realistic aviation double-blink strobes
-      const redBlink = (t % 1.15) < 0.14;
-      const whiteBlink = ((t + 0.45) % 1.4) < 0.09 || ((t + 0.62) % 1.4) < 0.07;
-      redStrobe.visible = redBlink;
-      bellyStrobe.visible = whiteBlink;
+      heli.redStrobe.visible = (t % 1.15) < 0.14;
+      heli.bellyStrobe.visible = ((t + 0.45) % 1.4) < 0.09 || ((t + 0.62) % 1.4) < 0.07;
 
-      // Searchlight slowly scans Midtown below
-      spotPivot.rotation.x = 0.28 + Math.sin(t * 0.42) * 0.16;
-      spotPivot.rotation.z = -0.22 + Math.cos(t * 0.31) * 0.18;
+      // The searchlight wanders over the blocks between the helicopter and the cathedral
+      heli.group.updateMatrixWorld(true);
+      heli.searchlight.getWorldPosition(_from);
+      aim.set(chopperPos.x * 0.55 + Math.sin(t * 0.42) * 24, 0, chopperPos.z * 0.55 + Math.cos(t * 0.31) * 24).sub(_from).normalize();
+      heli.searchlight.quaternion.setFromUnitVectors(up, aim.applyQuaternion(heli.group.getWorldQuaternion(bodyQ).invert()));
+      spot.mesh.visible = showBeams;
+      if (showBeams) spot.cut(grid);
     },
   };
 }

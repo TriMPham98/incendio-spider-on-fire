@@ -100,7 +100,37 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     return { bone: l.end, local: l.end.worldToLocal(new THREE.Vector3(at.x, at.y - 0.04, at.z - HEEL)), a: at, b: new THREE.Vector3(), shin: l.lower, c: new THREE.Vector3() };
   }) : [];
 
+  // Let the coat open at the hips when a knee rises. The first free
+  // joint sits below the thigh, so rotating that joint alone cannot
+  // move the edge beside the belt. Translate the chain roots in the
+  // pelvis frame, fading into the belt via the existing skin weights.
+  const openings = cfg.sheet && list.length ? legs.map((_, i) => {
+    const pelvis = list[0][0].bone.parent;
+    const side = Math.sign(ends[2 * i][0].x - pos(pelvis, _a).x);
+    const local = quat(pelvis, _q).invert();
+    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(local);
+    const offset = new THREE.Vector3(side * 0.115, 0, -0.105).applyQuaternion(local)
+      .divideScalar(pelvis.matrixWorld.getMaxScaleOnAxis());
+    const panels = [0, 1].map(j => {
+      const bone = list[side > 0 ? j : list.length - 1 - j][0].bone;
+      return { bone, rest: bone.position.clone(), weight: j ? 0.5 : 1 };
+    });
+    return { thigh: ends[2 * i], forward, offset, panels, lift: 0 };
+  }) : [];
+
+  function openCoat(dt, airborne, reset) {
+    for (const edge of openings) {
+      const [hip, knee] = edge.thigh;
+      const reach = _b.subVectors(knee, hip).normalize().dot(_c.copy(edge.forward).applyQuaternion(bodyQ));
+      const lift = airborne ? THREE.MathUtils.smoothstep(reach, 0.08, 0.64) : 0;
+      // Follow the knee immediately, then let the heavy fabric fall closed.
+      edge.lift = reset || lift > edge.lift ? lift : THREE.MathUtils.damp(edge.lift, lift, 16, dt);
+      for (const { bone, rest, weight } of edge.panels) bone.position.copy(rest).addScaledVector(edge.offset, weight * edge.lift);
+    }
+  }
+
   const anchorPrev = new THREE.Vector3();
+  const travel = new THREE.Vector3();
   const move = new THREE.Vector3(), bodyQ = new THREE.Quaternion();
   let fresh = true, acc = 0;
   let turn = 0; // 0..1 how far the bones turn to face the way the cloth lies
@@ -217,7 +247,23 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     }
   }
 
-  function step(S, floor, share, wall, ledge, sheltered = false) {
+  // The spans are longer than a shin is wide. A joint can clear a leg
+  // while the fabric halfway to the next joint passes straight through it.
+  const sample = new THREE.Vector3();
+  function clearSpan(a, b, S, pinned) {
+    for (let i = 0; i < ends.length; i++) {
+      sample.lerpVectors(a, b, 0.5);
+      nearest(sample, ends[i], _c);
+      _b.subVectors(sample, _c);
+      const r = S * cfg.legs, d = _b.length();
+      if (d >= r || d < 1e-6) continue;
+      _b.multiplyScalar((r - d) / d);
+      if (!pinned) a.add(_b);
+      b.addScaledVector(_b, pinned ? 2 : 1);
+    }
+  }
+
+  function step(S, floor, share, wall, ledge, sheltered, airborneCoat) {
     if (ledge && !sheltered) blow(ledge);
     for (const ch of list) {
       walk(ch, S, (s, axis, rq, len) => {
@@ -225,6 +271,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         _c.copy(s.p).sub(s.prev);
         s.prev.copy(s.p);
         _c.addScaledVector(_d.copy(share).sub(_c), cfg.settle).multiplyScalar(1 - cfg.drag);
+        // A sudden catch can otherwise carry a whole panel across a leg in a single step.
+        if (airborneCoat) _c.sub(share).clampLength(0, 0.1 * S).add(share);
         s.p.add(_c);
         s.p.y -= cfg.gravity * STEP * STEP;
         if (ledge) {
@@ -245,6 +293,15 @@ export function createCloth({ chains, meshes, legs, cfg }) {
           if (want === d) continue;
           _c.multiplyScalar((0.5 * (d - want)) / d);
           s.p.add(_c); o.p.sub(_c);
+        }
+      }
+    }
+    if (airborneCoat) {
+      for (let c = 0; c < list.length; c++) {
+        const ch = list[c];
+        for (let i = 0; i < ch.length; i++) {
+          clearSpan(i ? ch[i - 1].p : ch[i].base, ch[i].p, S, i === 0);
+          if (c) clearSpan(list[c - 1][i].p, ch[i].p, S, false);
         }
       }
     }
@@ -294,7 +351,6 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       const clearance = floor + LIE * S;
       const top = list[0][0].bone.parent;
       top.updateWorldMatrix(true, false);
-      for (const ch of list) { ch.forEach((s) => s.bone.quaternion.copy(s.bind)); ch[0].bone.updateMatrixWorld(true); }
       pos(top, _c);
       const sheltered = isInSanctuary(_c);
       move.copy(_c).sub(anchorPrev);
@@ -302,9 +358,22 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       readLegs();
       for (const h of heels) { pos(h.bone, h.a); h.bone.localToWorld(h.b.copy(h.local)); pos(h.shin, h.c).lerp(h.a, 0.6); }
       quat(top, bodyQ);
-      if (fresh || move.lengthSq() > 9) { // first frame, respawn or teleport: start at rest
+      const airborneCoat = cfg.sheet && !ledge && !wall && floor === -Infinity;
+      const reset = fresh || move.lengthSq() > 9;
+      openCoat(dt, airborneCoat, reset);
+      for (const ch of list) { ch.forEach((s) => s.bone.quaternion.copy(s.bind)); ch[0].bone.updateMatrixWorld(true); }
+      if (reset) { // first frame, respawn or teleport: start at rest
         fresh = false; acc = 0; move.set(0, 0, 0);
-        for (const ch of list) walk(ch, S, (s, axis, rq, len) => { s.p.copy(s.base).addScaledVector(axis, len); s.prev.copy(s.p); s.from.copy(s.p); });
+        // When spawning in flight the legs may already be folded. Start
+        // the tails behind them instead of dropping through the boots.
+        if (airborneCoat) _axis2.copy(openings[0].forward).applyQuaternion(bodyQ);
+        for (const ch of list) walk(ch, S, (s, axis, rq, len, i) => {
+          _c.copy(axis);
+          if (airborneCoat && i === 0) _c.addScaledVector(_axis2, -0.85).normalize();
+          s.p.copy(s.base).addScaledVector(_c, len);
+          s.prev.copy(s.p);
+          s.from.copy(s.p);
+        });
       }
       // A heavy coat settles on the stone and stays where it lies: the hem keeps its place while the hips
       // breathe above it. Simulated on, its folds crept and trembled for as long as he sat there.
@@ -314,9 +383,17 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       acc = rest < 1 ? Math.min(acc + dt, STEP * 4) : 0;
       const n = Math.floor(acc / STEP + 1e-4);
       if (n > 0) {
-        const share = move.multiplyScalar(STEP / Math.max(dt, STEP * 0.25)); // body travel per step
+        const share = travel.copy(move).multiplyScalar(STEP / Math.max(dt, STEP * 0.25)); // body travel per step
         for (let i = 0; i < n; i++) {
-          step(S, floor, share, wall, ledge, sheltered);
+          // Every substep sees the final animated hips. Express the coat in that
+          // moving frame, leaving exactly one step of travel for its inertia.
+          // Shift both Verlet samples so the change of frame adds no velocity.
+          if (airborneCoat) {
+            _c.copy(share).negate();
+            if (i === 0) _c.add(move);
+            for (const ch of list) for (const s of ch) { s.p.add(_c); s.prev.add(_c); }
+          }
+          step(S, floor, share, wall, ledge, sheltered, airborneCoat);
           if (rest > 0) for (const ch of list) for (const s of ch) s.p.lerp(s.prev, rest);
         }
         acc -= n * STEP;
@@ -457,6 +534,16 @@ export function addCoatBones(scene) {
     const outside = Math.hypot(x / 0.72, (z + 0.1) / 0.5) > 0.85;
     const coat = stray > 0.05 || (y < 3 ? hung > 0.5 && hung < 0.7 : outside && hung > 0.05);
     if (coat && y < 3.8) for (const t of thighs) { add(spine, w.get(t) ?? 0); w.delete(t); }
+    // Ease the back of the trousers into the pelvis. The original rigid
+    // thigh weights drove the seat through the coat on the downswing.
+    if (!coat && y > 2.6 && y < COAT.top) {
+      const hold = THREE.MathUtils.smoothstep(y, 2.6, COAT.top) * (1 - THREE.MathUtils.smoothstep(z, -0.3, 0.15));
+      for (const t of thighs) if (w.has(t)) {
+        const v = w.get(t);
+        add(spine, v * hold);
+        w.set(t, v * (1 - hold));
+      }
+    }
     if (coat && y < COAT.top) skirt.push(i);
     else if (y >= COAT.top && y < 4.4 && Math.hypot(x / 0.72, (z + 0.1) / 0.5) > 0.7 && Math.abs(x) < 0.95) waist.push(i);
     weights.push(w);
@@ -556,7 +643,12 @@ export function addCoatBones(scene) {
 
   // how far the cloth at a height has gone over from the hips to the skirt, all of it below the belt.
   // Gone over all at once, a crouch folded the coat into a ledge across the seat.
-  const hangs = (y) => 1 - THREE.MathUtils.smoothstep(y, COAT.top - 0.6, COAT.top + 0.4);
+  const hangs = (y, c) => {
+    // The front edges need to move freely higher up than the seat.
+    const mid = (COAT.count - 1) / 2;
+    const edge = THREE.MathUtils.smoothstep(Math.abs(c - mid), mid - 2, mid);
+    return 1 - THREE.MathUtils.smoothstep(y, COAT.top - 0.6 + 0.34 * edge, COAT.top + 0.4);
+  };
   const id = (c, k) => first + c * COAT.joints.length + k;
   for (const i of skirt) {
     const y = P.getY(i), c = around(P.getX(i), P.getZ(i));
@@ -569,7 +661,7 @@ export function addCoatBones(scene) {
     const soft = 0.42;
     if (k + 1 < js.length && y - js[k + 1] < soft) { k1 = k + 1; f = 0.5 * (1 - (y - js[k + 1]) / soft); }
     else if (k > 0 && js[k] - y < soft) { k1 = k - 1; f = 0.5 * (1 - (js[k] - y) / soft); }
-    const w = weights[i], h = hangs(y);
+    const w = weights[i], h = hangs(y, c);
     w.clear();
     for (const [cc, a] of [[c0, 1 - fc], [c0 + 1, fc]]) {
       w.set(id(cc, k), a * (1 - f) * h);
@@ -580,7 +672,7 @@ export function addCoatBones(scene) {
   for (const i of waist) {
     const x = P.getX(i), z = P.getZ(i), c = around(x, z), c0 = Math.min(COAT.count - 2, Math.floor(c));
     const front = Math.abs(THREE.MathUtils.radToDeg(Math.atan2(x, z - COAT.centreZ))); // the coat is open there
-    const cloth = THREE.MathUtils.smoothstep(front, COAT.first - 15, COAT.first), h = hangs(P.getY(i)) * cloth;
+    const cloth = THREE.MathUtils.smoothstep(front, COAT.first - 15, COAT.first), h = hangs(P.getY(i), c) * cloth;
     const w = weights[i];
     // down to where the skirt begins the hips alone take over from the back; the seat never follows a thigh
     const lower = cloth * (1 - THREE.MathUtils.smoothstep(P.getY(i), COAT.top, COAT.top + 0.6));

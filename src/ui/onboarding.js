@@ -13,6 +13,7 @@ const RELEASE_TRIES = 4;    // after this many swings the timing tip has been se
 const SWEET = 0.72;         // same threshold the aim reticle brightens at
 const PRAISE_TIME = 1.1;
 const OUTRO_TIME = 6;
+const RIDE_TIME = 6;       // the helicopter's keys, at the start of each ride
 
 const PROMPTS = {
   look: ['<kbd>Mouse</kbd> Look around', 'Webs go where you look'],
@@ -21,6 +22,7 @@ const PROMPTS = {
   release: ['Let go of <kbd>LMB</kbd> on the way up', 'The reticle brightens when the timing is right'],
   releaseNow: ['Let go now!', 'Rising fast: this is the moment'],
   zip: ['<kbd>RMB</kbd> Zip straight to a spot', 'Aim at a rooftop or a wall'],
+  ride: ['<kbd>Space</kbd> Leap off', ''],
   outro: ['You can swing', 'Every other move is in <kbd>Esc</kbd> Menu, under Controls'],
 };
 const PRAISE = { look: 'Good', swing: 'You are swinging', release: 'Clean release', zip: 'Zipped' };
@@ -35,6 +37,7 @@ const CSS = `
 #tutorial .tu-sub:empty { display: none; }
 #tutorial kbd { margin: 0 2px; vertical-align: 2px; }
 #tutorial .tu-dots { display: flex; gap: 5px; margin-top: 9px; }
+#tutorial.ride .tu-dots { display: none; }
 #tutorial .tu-dots i { width: 22px; height: 5px; transform: skewX(-12deg); background: rgba(206,216,255,.24); }
 #tutorial .tu-dots i.on { background: var(--accent); }
 @media (max-width: 1000px), (max-height: 520px) { #tutorial { bottom: auto; top: 14px; max-width: calc(100vw - 440px); min-width: 210px; } }
@@ -155,7 +158,10 @@ export function createOnboarding({ player, toggle }) {
     update(dt, visible) {
       if (!off) watch(dt);
       let key = null, isPraise = false;
-      if (praiseLeft > 0) {
+      const ride = player.heliRide.active && player.heliRide.time < RIDE_TIME;
+      root.classList.toggle('ride', ride);
+      if (ride) key = 'ride';
+      else if (praiseLeft > 0) {
         if (visible) praiseLeft -= dt;
         key = praise;
         isPraise = true;

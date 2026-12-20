@@ -114,6 +114,12 @@ for (const id of ['miles', 'gwen', 'peter', 'noir']) {
         const elbow = arm.lower.getWorldPosition(new THREE.Vector3()).sub(root.position);
         if (last[j]) pop = Math.max(pop, elbow.distanceTo(last[j]));
         last[j] = elbow;
+        if (state.move === MOVE.BAR && i >= 40) { // hanging with the palms forward: elbows out to the sides, in the skin as well as the bone
+          const turn = rig.group.getWorldQuaternion(new THREE.Quaternion()).invert();
+          const along = arm.lower.getWorldPosition(new THREE.Vector3()).sub(arm.upper.getWorldPosition(new THREE.Vector3())).normalize();
+          const tip = arm.upperAxis.clone().applyQuaternion(arm.upper.getWorldQuaternion(new THREE.Quaternion())).cross(along).normalize().applyQuaternion(turn);
+          assert(tip.x * (j ? 1 : -1) > 0.9, `${id} ${name}: ${j ? 'left' : 'right'} elbow points ${tip.toArray().map((v) => v.toFixed(2))} at frame ${i}`);
+        }
         // a planted palm stays where it took hold
         const limb = state.climbing && rig.gait.limbs[j];
         if (limb && limb.lift === 0) {

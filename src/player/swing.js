@@ -108,7 +108,7 @@ export const SWING = {
 const S = WEB_SEGMENTS; // rope segments
 const MAX_WRAPS = 3;
 
-export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter, resources = null) {
+export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter, resources = null, heli = null) {
   const P = SWING;
   const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
   const getCharId = () => getCharacter?.() || 'incendio';
@@ -162,6 +162,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const downSurface = new THREE.Vector3();
   const downNormal = new THREE.Vector3(0, 1, 0);
   let downOK = false, downBox = null, downFloor = false;
+  const _lead = new THREE.Vector3();
+  let heliPull = GRAVITY; // m/s^2 downward on the way to the helicopter
+  const HELI_REACH = 0.9; // m below the bar that the shoulders come to rest
   const spireTarget = new THREE.Vector3();   // spire crown targeted by RMB/Q zip
   const spireSurface = new THREE.Vector3();
   const spireNormal = new THREE.Vector3(0, 1, 0);
@@ -499,8 +502,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Spire zip: aiming at or near any spire/pinnacle crown lets RMB/Q zip straight to a perch on it
   // from above, level (spire-to-spire), or below.
   function pickSpireZip(ctx) {
-    const spires = grid.spires;
-    if (!spires || !spires.length) return false;
+    const spires = grid.spires ?? [];
+    if (!spires.length && !heli) return false;
     const pos = ctx.pos;
     hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
     camera.getWorldDirection(_f);
@@ -531,6 +534,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       bestAngle = ang;
       if (isDirect) break;
     }
+    if (heli && !heli.ridden && aimsAtHeli(wallDist, bestAngle)) {
+      spireTarget.copy(heli.grip).y -= HELI_REACH;
+      spireSurface.copy(heli.grip);
+      spireNormal.set(0, -1, 0);
+      spireBox = heli.box;
+      spireDown = false;
+      return true;
+    }
     if (!best) return false;
     spireTarget.set(best.x, best.y + 0.16, best.z);
     spireSurface.set(best.x, best.y + 0.02, best.z);
@@ -538,6 +549,58 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     spireBox = best.tipBox;
     spireDown = pos.y - best.y >= P.ZIP_DOWN_DROP;
     return true;
+  }
+
+  // The whole helicopter counts as the target, not just the bar under it.
+  function aimsAtHeli(wallDist, bestAngle) {
+    const d = hand.distanceTo(heli.grip);
+    if (d < 4 || d > P.MAX_RAY || hand.y > heli.grip.y - 2) return false; // only from below
+    _p.copy(heli.grip).y += 1.2;
+    _s.subVectors(_p, camera.position);
+    const t = _s.dot(_f);
+    if (t <= 2 || wallDist < t) return false;
+    const off = Math.sqrt(Math.max(0, _s.lengthSq() - t * t));
+    return off / t < Math.min(bestAngle, 0.075) || (off < 3.5 && bestAngle >= 0.075)
+      ? !blocked(camera.position, heli.grip) && !blocked(hand, heli.grip) : false;
+  }
+
+  // The web and the zip stay with the helicopter as it flies on.
+  function followHeli() {
+    anchorSurface.copy(heli.grip);
+    finalAnchor.copy(heli.grip).y -= HELI_REACH;
+    anchor.copy(finalAnchor);
+  }
+
+  // Velocity that brings `from` to `_lead` in `T` seconds, still rising as it gets there: the way in is from
+  // below, never over the top through the blades. The web hauls where gravity alone would bend the path too soon.
+  function riseTo(from, T, out) {
+    out.subVectors(_lead, from).divideScalar(T);
+    const arrive = Math.min(3, Math.max(0, out.y)); // m/s upward on arrival
+    heliPull = Math.min(GRAVITY, (2 * (out.y - arrive)) / T);
+    out.y += 0.5 * heliPull * T;
+    return out;
+  }
+
+  // Launch velocity for this zip into `_launchVel`; returns its flight time. Aims where the helicopter will be.
+  function solveZip(from) {
+    let T = solveZipLaunch(from, finalAnchor, zipDown, _launchVel);
+    if (!anchorBox?.heli) return T;
+    for (let i = 0; i < 3; i++) {
+      heli.gripIn(T + Math.max(0, P.ZIP_PULL_TIME - latchAge), _lead).y -= HELI_REACH;
+      T = solveZipLaunch(from, _lead, false, _launchVel);
+    }
+    riseTo(from, T, _launchVel);
+    return T;
+  }
+
+  // In flight: a light hand on the course, for whatever drag and the pull left over.
+  function steerToHeli(vel, h) {
+    const left = zipFlightTime - (latchAge - P.ZIP_PULL_TIME);
+    if (left >= 0.12) {
+      heli.gripIn(left, _lead).y -= HELI_REACH;
+      vel.lerp(riseTo(hand, left, _lead), 1 - Math.exp(-4 * h));
+    }
+    vel.y -= heliPull * h;
   }
 
   function attach(ctx, p, box, zip, down = false, surface = null, normal = null) {
@@ -728,6 +791,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Runs both while the web is in flight (!latched) and while latched so fast swings never clip through walls.
   function checkRope() {
     if (zipWebReleased) return true;
+    if (anchorBox?.heli) return !blocked(hand, anchorSurface); // a moving line does not bend round corners
     const sameSpire = Boolean(zipping && anchorBox?.spire);
     for (let iter = 0; iter <= MAX_WRAPS; iter++) {
       const toBox = wrapCount === 0 ? anchorBox : null;
@@ -872,11 +936,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (zipping) {
       if (zipWebReleased) {
         // Webs are detached: pure ballistic free-flight under full GRAVITY (zero invisible pull or homing).
-        vel.y -= GRAVITY * h;
+        if (anchorBox?.heli) steerToHeli(vel, h);
+        else vel.y -= GRAVITY * h;
         tv = 0;
       } else {
         // Webs are taut during the lat-row heave: pull cleanly into the ballistic launch vector so release is seamless.
-        solveZipLaunch(hand, finalAnchor, zipDown, _launchVel);
+        solveZip(hand);
         let heaveGain = 5.5;
         if (latchAge < 0.055) {
           heaveGain = 4.0 + 2.5 * (latchAge / 0.055);
@@ -1159,6 +1224,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       zipping = false;
     }
     lastTension = tension;
+    if (anchorBox?.heli) followHeli();
 
     // rope integrity
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
@@ -1179,7 +1245,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Release the twin webs once the intentional lat-row heave finishes so the hero flies purely ballistically
     if (zipping && latched && !zipWebReleased && latchAge >= P.ZIP_PULL_TIME) {
       hand.set(ctx.pos.x, ctx.pos.y + (zipFloor ? 0 : P.BODY_HEIGHT), ctx.pos.z);
-      zipFlightTime = solveZipLaunch(hand, finalAnchor, zipDown, _launchVel);
+      zipFlightTime = solveZip(hand);
       // Final crisp wrist-snap completion into the exact ballistic launch vector, then zero rope forces afterward
       ctx.vel.lerp(_launchVel, spireZipCommitted ? 0.65 : 0.45);
       zipWebReleased = true;
@@ -1332,7 +1398,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     if (!attached) return;
-    if (zipWebReleased) {
+    if (zipWebReleased && !anchorBox?.heli) { // the line to the helicopter hauls all the way in
       if (zipDetachPending) {
         zipDetachPending = false;
         if (extend > 0.18) {
@@ -1367,7 +1433,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Trigger flush surface web splat + silk splash at the exact latch moment
     if (!impactSpawned && latched) {
       impactSpawned = true;
-      if (!isInSanctuary(anchorSurface)) {
+      if (anchorBox?.heli) webMist.emitImpact(anchorSurface, anchorNormal, 14); // no splat: it would be left hanging in the air
+      else if (!isInSanctuary(anchorSurface)) {
         activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
           charId,
           scale: zipping ? 1.15 : 0.95,

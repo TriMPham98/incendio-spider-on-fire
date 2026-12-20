@@ -133,7 +133,7 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
       assert.ok(off < 25, `${charId} hand ${swingHand} ${j ? 'forearm' : 'upper arm'} ${off.toFixed(0)} deg round from the same swing`);
     });
   }
-  if (charId === 'noir') coatOnParapets(rig, root, skin, meshes);
+  if (charId === 'noir') checkCoat(rig, root, skin, meshes);
   for (const rate of [30, 60, 144]) checkTransitions(rig, root, skin, feet, charId, rate);
   checkWallMesh(charId, rig, root, skin, meshes, feet);
   checkCrawlWrists(charId, rig, root, skin);
@@ -141,8 +141,8 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
   console.log('ok  ' + charId + ' stable 30s ledge idle, swing and suit attributes');
 }
 
-// Perched on a parapet, or where two meet on any corner of a roof, the coat stays out of the stone.
-function coatOnParapets(rig, root, skin, meshes) {
+// Check the skinned coat against rooftop edges and moving legs.
+function checkCoat(rig, root, skin, meshes) {
   const edge = 0.2, wide = 0.4, high = 0.9, p = new THREE.Vector3();
   const box = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
   const coat = meshes.flatMap(mesh => {
@@ -208,6 +208,88 @@ function coatOnParapets(rig, root, skin, meshes) {
     console.log(`    boots through the coat toward ${x},${z}: ${(out * 100).toFixed(1)} cm`);
     assert.ok(out < 0.02, `noir's boots are ${(out * 100).toFixed(1)} cm through his coat toward ${x},${z}`);
   }
+
+  // Move the actual root. Posing in place misses the extra frame of travel
+  // that used to fold the coat through the legs at low refresh rates.
+  const vertices = new Map(cloth.map(v => [v, new THREE.Vector3()]));
+  const panels = tris.map(([a, b, c]) => new THREE.Triangle(vertices.get(a), vertices.get(b), vertices.get(c)));
+  const closest = new THREE.Vector3(), point = new THREE.Vector3();
+  const origin = root.position.clone();
+  rig.group.rotation.y = 0;
+  for (const fps of [30, 60, 120]) {
+    const dt = 1 / fps;
+    root.position.copy(origin);
+    let time = 0, clearance = Infinity, tilt = 0.72, vy = -42, hSpeed = 18;
+    for (const [pitch, vertical, speed, diving, spread] of [[0.72, -42, 18, false, 0], [2.35, -55, 20, true, 0], [1.1, -29, 12, false, 1]]) {
+      for (let i = 0; i < fps; i++) {
+        tilt = THREE.MathUtils.damp(tilt, pitch, 10, dt);
+        vy = THREE.MathUtils.damp(vy, vertical, 6, dt);
+        hSpeed = THREE.MathUtils.damp(hSpeed, speed, 6, dt);
+        root.position.y += vy * dt;
+        root.position.z += hSpeed * dt;
+        time += dt;
+        animate(rig, dt, { charId: 'noir', time, grounded: false, tilt, vy, hSpeed, vz: hSpeed, diving, spread, yaw: 0 });
+        skin.update(dt);
+        root.updateMatrixWorld(true);
+        if (time < 0.4 || i % (fps / 30)) continue;
+        for (const [v, at] of vertices) body.localToWorld(body.getVertexPosition(v, at));
+        for (const [shin, foot] of ankles) {
+          const knee = shin.getWorldPosition(p), ankle = foot.getWorldPosition(new THREE.Vector3());
+          for (const t of [0, 0.25, 0.5, 0.75, 1]) {
+            point.lerpVectors(knee, ankle, t);
+            for (const panel of panels) clearance = Math.min(clearance, panel.closestPointToPoint(point, closest).distanceTo(point));
+          }
+        }
+      }
+    }
+    console.log(`    coat clearance from shin axis at ${fps} fps: ${(clearance * 100).toFixed(1)} cm`);
+    assert.ok(clearance > 0.08, `coat crosses a lower leg at ${fps} fps`);
+  }
+  // Near the belt the coat blends into the spine, and a thigh can
+  // poke through the opening without ever approaching a shin.
+  const trouser = new Set(), skirt = new Set(), points = new Map();
+  for (let v = 0; v < position.count; v++) {
+    const name = body.skeleton.bones[skinIndex.getX(v)].name;
+    if (name.startsWith('coat') && position.getY(v) > 2) skirt.add(v);
+    else if (/^thigh[LR]$/.test(name) && position.getY(v) > 2.4) trouser.add(v);
+    else continue;
+    points.set(v, new THREE.Vector3());
+  }
+  const edges = [], folds = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const tri = [0, 1, 2].map(k => index.getX(t + k));
+    if (tri.every(v => skirt.has(v))) folds.push(new THREE.Triangle(...tri.map(v => points.get(v))));
+    tri.forEach((a, k) => {
+      const b = tri[(k + 1) % 3];
+      if (trouser.has(a) && trouser.has(b)) edges.push([points.get(a), points.get(b)]);
+    });
+  }
+  assert.ok(edges.length && folds.length);
+  const ray = new THREE.Ray(), hit = new THREE.Vector3();
+  for (const swingHand of [0, 1]) {
+    const anchor = new THREE.Vector3(swingHand ? 3 : -3, 33, 0);
+    for (let i = 0; i < 120; i++) {
+      const time = i / 60, angle = time - 1, hSpeed = 32 * Math.cos(angle);
+      root.position.set(0, 32 - hSpeed, 32 * Math.sin(angle));
+      animate(rig, 1 / 60, {
+        charId: 'noir', time, grounded: false, yaw: 0, tilt: -0.85 * angle, hSpeed, vz: hSpeed, vy: 32 * Math.sin(angle),
+        swinging: true, swingHand, anchor, swingAge: time, swingLatchAge: time, swingLatched: true, tension: 1,
+      });
+      skin.update(1 / 60);
+      root.updateMatrixWorld(true);
+      if (i % 10 !== 9) continue;
+      for (const [v, at] of points) body.localToWorld(body.getVertexPosition(v, at));
+      for (const [a, b] of edges) {
+        const length = a.distanceToSquared(b);
+        ray.set(a, point.subVectors(b, a).normalize());
+        for (const fold of folds) if (ray.intersectTriangle(fold.a, fold.b, fold.c, false, hit) && a.distanceToSquared(hit) < length) {
+          assert.fail(`thigh through coat on swing hand ${swingHand}, frame ${i}`);
+        }
+      }
+    }
+  }
+  console.log('    upper thighs clear the coat on both swing hands');
+  root.position.copy(origin);
 }
 
 // Check the actual skin after contact solving, including the frames before a

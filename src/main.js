@@ -123,7 +123,7 @@ const timer = new THREE.Timer();
 const _audioRight = new THREE.Vector3(1, 0, 0);
 const _audioState = { pos: null, right: _audioRight, vel: null, grounded: true, started: false, chopper: null, dive: 0, spireCinema: 0 };
 const _headPos = new THREE.Vector3();
-const _envState = { spireCinema: 0 };
+const _envState = { spireCinema: 0, clock: null };
 const _lookTargets = [];
 let _selfTarget = null;
 
@@ -214,6 +214,7 @@ function frame() {
   }
   const gameDt = hitStop.step(dt);
   _envState.spireCinema = started ? playerRef.spireCinema : 0;
+  _envState.clock = multiplayer.clock;
   environmentRef.update(dt, tier, _envState);
   cityRef.update(dt, playerRef, tier);
   pointMemeRef.update(dt);
@@ -228,7 +229,7 @@ function frame() {
   _audioState.vel = playerRef.velocity;
   _audioState.grounded = playerRef.grounded;
   _audioState.started = started;
-  _audioState.chopper = tier < 3 ? environmentRef.chopperPos : null;
+  _audioState.chopper = environmentRef.chopperPos;
   _audioState.dive = started ? playerRef.diveIntensity : 0;
   _audioState.spireCinema = _envState.spireCinema;
   cityAudio.update(dt, _audioState);
@@ -534,6 +535,7 @@ async function bootWorld() {
 
   const city = createCity(scene);
   cityRef = city;
+  environment.setOccluders(city.colliders);
   cityAudio = createCityAudio({ city });
   const colliders = [...city.colliders, ...(environment.colliders ?? [])];
   titleController?.setProgress(0.55, 'Preparing hero...');
@@ -541,7 +543,7 @@ async function bootWorld() {
 
   const player = createPlayer(scene, camera, renderer.domElement, {
     colliders,
-    poles: city.poles, trafficCars: city.trafficCars,
+    poles: city.poles, trafficCars: city.trafficCars, helicopter: environment.helicopter,
     onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
     onAuraEvent: (name, info) => auraEvents?.onMoment(name, info),
   });

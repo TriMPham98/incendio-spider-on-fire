@@ -69,14 +69,18 @@ function rollToHinge(bone, localAxis, along, worldQ, weight) {
   setWorldQuat(bone, worldQ.premultiply(_dq.setFromAxisAngle(along, angle * weight)));
 }
 
-function alignHinge(limb, sign, weight) {
+// `pole`: the way the middle joint points, for a limb too straight to show it.
+function alignHinge(limb, sign, weight, pole = null) {
   if (weight <= 0) return;
   pos(limb.lower, _B);
   _old.subVectors(_B, pos(limb.upper, _A)).normalize();
   _dir.subVectors(pos(limb.end, _C), _B).normalize();
-  hinge.crossVectors(_old, _dir);
-  // The bend plane is ill-defined at full extension.
-  weight *= smooth(0.12, 0.55, hinge.length());
+  if (pole) hinge.crossVectors(pole, _nb.addVectors(_old, _dir));
+  else {
+    hinge.crossVectors(_old, _dir);
+    // The bend plane is ill-defined at full extension.
+    weight *= smooth(0.12, 0.55, hinge.length());
+  }
   if (weight <= 0) return;
   hinge.normalize().multiplyScalar(sign);
   quat(limb.lower, lowerQ);
@@ -695,7 +699,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       into.copy(up).negate();
       v.copy(fwd);
       if (h.kind === 'bar') {
-        t.x += side * 0.21 * Math.sign(fwd.z || 1);
+        if (h.turns) t.addScaledVector(right, side * 0.21);
+        else t.x += side * 0.21 * Math.sign(fwd.z || 1);
         // Hanging by the fingers: palms forward, hands in line with the arms, all turning with the body.
         into.copy(fwd).addScaledVector(up, 0.2).normalize().applyAxisAngle(right, g.rotation.x);
         v.copy(up).addScaledVector(fwd, -0.2).normalize().applyAxisAngle(right, g.rotation.x);
@@ -730,9 +735,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     wrist.lerpVectors(pos(arm.end, _C), t, h.w);
     hint.copy(back).addScaledVector(right, side * 0.6);
     if (h.kind === 'post') hint.copy(up).negate().addScaledVector(back, 0.3); // the elbow hangs under the hand
-    if (h.kind === 'bar') hint.applyAxisAngle(right, g.rotation.x);
+    // Palms forward on a bar, the elbows point out to the sides and only a little back.
+    if (h.kind === 'bar') hint.copy(right).multiplyScalar(side).addScaledVector(back, 0.2).applyAxisAngle(right, g.rotation.x);
     solveLimb(arm, wrist, hint, null, h.kind === 'bar' ? h.w : 0);
     setWorldQuat(arm.end, keep);
+    if (h.kind === 'bar') alignContactArm(arm, h.w, hint); // nearly straight, so the skin has to be told which way they point
   }
 
   // The hand stays put while the body sways and leans over it.
@@ -1010,9 +1017,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
 
   // Share palm rotation with the forearm after the last clearance solve.
   // Work from the painted wrist so rolled bones have the same neutral pose.
-  function alignContactArm(arm, weight) {
+  function alignContactArm(arm, weight, pole = null) {
     quat(arm.end, keep);
-    alignHinge(arm, -1, weight);
+    alignHinge(arm, -1, weight, pole);
     _wq.copy(quat(arm.lower, lowerQ)).invert().multiply(keep).multiply(arm.endPainted);
     const twist = wrapPi(twistAbout(arm.foreAxis, _wq));
     _dir.subVectors(pos(arm.end, _C), pos(arm.lower, _B)).normalize();

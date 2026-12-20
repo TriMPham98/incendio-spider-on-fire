@@ -11,6 +11,7 @@ import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
 import { createRimRun } from './rimRun.js';
 import { createNearMiss } from './nearMiss.js';
+import { createHeliRide } from './heliRide.js';
 import { createStreetTraversal } from './streetTraversal.js';
 import { createJump } from './jump.js';
 import { createResources } from './resources.js';
@@ -87,7 +88,7 @@ const FLIP_TIME = 0.7;
 const LINES = 36;
 const BASE_MOUSE_SENS = 0.0025;
 
-export function createPlayer(scene, camera, domElement, { colliders = [], poles = [], trafficCars = [], onTimePulse = null, onAuraEvent = null } = {}) {
+export function createPlayer(scene, camera, domElement, { colliders = [], poles = [], trafficCars = [], helicopter = null, onTimePulse = null, onAuraEvent = null } = {}) {
   if (DEBUG_BOXES) {
     colliders.push(
       new THREE.Box3(new THREE.Vector3(-200, 0, 0), new THREE.Vector3(-185, 30, 15)),
@@ -198,6 +199,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   const rimRun = createRimRun();
   let mouseIdleT = 0;
   let skidDustAcc = 0;
+  let rideCam = 0;
   const wallCamOff = new THREE.Vector3();
   const _wallCamTarget = new THREE.Vector3();
   let wallCamDist = 0, wallCamLeadY = 0, wallRunCamRem = 0;
@@ -347,7 +349,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     skimIntensity: 0,
   };
 
-  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted, resources);
+  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted, resources, helicopter);
   abilities.register(swing);
 
   let combatHudCb = null;
@@ -369,6 +371,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     },
   });
   const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl });
+  const heliRide = createHeliRide({ pos, vel, heli: helicopter, jumpCtrl });
   const combat = createCombat({
     scene,
     camera,
@@ -429,6 +432,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   function cancelMoves() {
     rimRun.stop();
     if (street.active) street.cancel();
+    heliRide.stop();
     exitCornerWrap();
     wallRun = false;
     wallRunSprinted = false;
@@ -869,6 +873,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Zip arrival: sling over the edge of box b at `edge`, keeping part of the zip speed.
   function vaultOnto(b, edge) {
     const speed = vel.length();
+    if (b?.heli) {
+      shake = Math.max(shake, 0.1);
+      onAuraEvent?.('heli_grab', { pos, charId: skin.wanted || 'incendio' });
+      return heliRide.start();
+    }
     if (b?.spire) {
       let dx = vel.x, dz = vel.z;
       if (Math.hypot(dx, dz) < 1.5) { dx = b.spire.x - pos.x; dz = b.spire.z - pos.z; }
@@ -1871,7 +1880,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     time += dt;
     counterTime = Math.max(0, counterTime - dt);
     recoil *= Math.exp(-dt * 6);
-    if (manualTrick && !grounded && !climbing && !wallRun && !swing.active && !combat.active && mantleT < 0) {
+    if (manualTrick && !heliRide.active && !grounded && !climbing && !wallRun && !swing.active && !combat.active && mantleT < 0) {
       const dirIdx = keys.KeyA ? 0 : keys.KeyD ? 1 : keys.KeyW ? 2 : keys.KeyS ? 3 : -1;
       if (jumpCtrl.manualTrick(dirIdx)) {
         resources.onAirTrick();
@@ -1981,14 +1990,27 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing || (grounded && !wasGrounded));
     const canTraverse = !abilityActive && !handedOver && !combat.active && !pointLaunched
       && mantleT < 0 && !wallRun && !climbing && !perching && recoverT <= 0 && tumbleT < 0;
+    if (heliRide.active && combat.active) heliRide.stop();
+    const riding = heliRide.active;
+    if (riding) {
+      const leapt = heliRide.step(dt, hasInput ? _move : _fwd, jump);
+      grounded = false;
+      groundBox = null;
+      stillT = 0;
+      if (leapt) {
+        releaseLag = Math.max(releaseLag, 0.9);
+        onAuraEvent?.('heli_leap', { pos, charId: skin.wanted || 'incendio' });
+      }
+    }
+    if (helicopter) helicopter.ridden = heliRide.active;
     if (!canTraverse && street.active) street.cancel();
-    const traversing = canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging, _fwd);
+    const traversing = !riding && canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging, _fwd);
     if (traversing) {
       grounded = false;
       groundBox = null;
       sliding = false;
       stillT = 0;
-    } else if (!abilityActive && !handedOver) {
+    } else if (!riding && !abilityActive && !handedOver) {
       if (mantleT >= 0) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
         updateMantle(dt);
@@ -2132,6 +2154,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (tumbleT >= dodgeDur) { tumbleT = -1; dodgeActive = false; }
     }
 
+    if (helicopter) heliRide.keepBelow();
+
     // world limits (soft clamp to the Midtown arena bounds)
     const pad = 2.0;
     if (pos.x < WORLD.land.minX + pad) { pos.x = WORLD.land.minX + pad; if (vel.x < 0) vel.x = 0; }
@@ -2268,7 +2292,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     moveId = MOVE.NONE;
     moveU = 0;
     if (!swinging && !combat.active) {
-      if (street.active) { moveId = street.state.move; moveU = street.state.u; }
+      if (heliRide.active) moveId = MOVE.SKID;
+      else if (street.active) { moveId = street.state.move; moveU = street.state.u; }
       else if (mantleT >= 0) {
         moveId = mantlePerch ? MOVE.ALIGHT : MOVE.MANTLE;
         moveU = mantleT / mantleDur;
@@ -2286,6 +2311,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
+    } else if (moveId === MOVE.SKID) {
+      facing = lerpAngle(facing, helicopter.heading, 1 - Math.exp(-dt * 14));
     } else if (moveId === MOVE.BAR) {
       // Keep facing perpendicular to the bar as orbital velocity reverses.
       facing = lerpAngle(facing, street.state.barDir > 0 ? 0 : Math.PI, 1 - Math.exp(-dt * 24));
@@ -2398,7 +2425,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const groundBraking = grounded && !swinging && !climbing && !wallRun
       && (!hasInput || (hSpeed > 0.5 && (vel.x * _move.x + vel.z * _move.z) / hSpeed < -0.35));
     animate(rig, dt, { recoil, recoilSide,
-      street: street.active ? street.state : null,
+      street: heliRide.active ? heliRide.state : street.active ? street.state : null,
       rimRun: rimRun.active,
       platform: ride && groundBox?.vehicle === ride ? ride : null,
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
@@ -3035,6 +3062,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
       + motion * (spireCinema * 2.35 + sf * 4 + swingCamPull + diveCam * 0.65 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
     let want = camMax;
+    // Under the helicopter: look from below its belly, closing in on the hero instead of rising into the cabin
+    rideCam += ((heliRide.active ? 1 : 0) - rideCam) * (1 - Math.exp(-dt * 5));
+    if (rideCam > 0.01 && !inspecting) {
+      camPivot.y -= 0.9 * rideCam;
+      const room = helicopter.grip.y + 0.35 - camPivot.y;
+      if (heliRide.active && _dir.y > 0.05) want = Math.min(want, Math.max(CAM_MIN_DIST, room / _dir.y));
+    }
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
     // The street plane (y = 0) has no collider box, so shorten camDist along _dir when
@@ -3097,6 +3131,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     resources,
     attackVfx,
     grid,
+    helicopter,
+    heliRide,
     getNetworkState,
     setSlotAppearance,
     setCombatHudHandler: (fn) => { combatHudCb = fn; },
