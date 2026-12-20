@@ -8,8 +8,8 @@ import { airKick } from './physics.js';
 //   - Rhythm / Parkour Flow Chain (0 -> 1 -> 2) escalating speed & 3D tricks
 //   - Variable jump arc & character-tuned apex hang while holding Space
 //   - Mid-air Wall-Kick (alleyway bouncing between skyscrapers)
-//   - Character Signature Double-Jump (Miles Venom Leap, Gwen Swan Pirouette,
-//     Noir Shadow Vault, Incendio Solar Boost)
+//   - Character Signature Double-Jump (Miles Venom Leap, Gwen Silk Vault,
+//     Noir Gargoyle Rise, Incendio Solar Boost)
 //   - Character-unique boost straight up a held wall (steer away to kick off it instead) & Swing-Release Acrobatic
 // Zero per-frame allocations on the hot path.
 // ===========================================================================
@@ -60,7 +60,6 @@ export function createJump({
   let airTrickIdx = 0;
   let wallTrickIdx = 0;
   let swingTrickIdx = 0;
-  let sprintTrickAlt = 0;
 
   // Active 3D trick state (synced locally and over LAN)
   let trickId = null;
@@ -111,7 +110,6 @@ export function createJump({
     airTrickIdx = 0;
     wallTrickIdx = 0;
     swingTrickIdx = 0;
-    sprintTrickAlt = 0;
     calloutText = '';
     calloutTimer = 0;
     clearTrick();
@@ -162,7 +160,7 @@ export function createJump({
     return bestHit;
   }
 
-  function doGroundJump(pos, vel, moveDir, hasInput, sprint) {
+  function doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
 
@@ -185,7 +183,7 @@ export function createJump({
     const vy = profile.groundVy + physChain * profile.chainVyStep + (sprint && hSpeed > 7 ? 0.55 : 0);
     vel.y = vy;
 
-    // Snappy forward parkour / dancer boost when moving
+    // Forward boost when moving
     if (hasInput) {
       const boost = (sprint ? profile.sprintFwdBoost : 0.9) + physChain * profile.chainFwdStep;
       const targetH = Math.max(hSpeed, (sprint ? 12 : 6) + boost);
@@ -200,25 +198,15 @@ export function createJump({
     holdTimer = profile.holdDuration;
     floatTimer = 0;
 
-    // Choose trick:
-    //  - Normal ground hops alternate subtly between left/right lead hops
-    //  - Sprint ground jumps alternate between a clean hop and chain-1 acrobatics
-    //  - Rhythm chains (1..3+) step through the character's chain trick library and cycle cleanly
+    // Keep the running stride on a normal takeoff. Save tricks for linked jumps.
     let chosenId;
     if (chain >= 1) {
-      const cPool = profile.chainTricks;
-      chosenId = cPool[(chainTrickStep - 1) % cPool.length];
-    } else if (sprint && hSpeed > 8.5) {
-      sprintTrickAlt = (sprintTrickAlt + 1) & 1;
-      if (sprintTrickAlt === 1) {
-        chosenId = profile.chainTricks[0];
-      } else {
-        chosenId = profile.groundHops[hopIdx % profile.groundHops.length];
-        hopIdx++;
-      }
+      const pool = profile.chainTricks;
+      chosenId = pool[(chainTrickStep - 1) % pool.length];
     } else {
-      chosenId = profile.groundHops[hopIdx % profile.groundHops.length];
-      hopIdx++;
+      const lead = hSpeed > 2 && rightAhead != null ? Number(rightAhead) : hopIdx;
+      chosenId = profile.groundHops[lead];
+      hopIdx = 1 - lead;
     }
     startTrick(chosenId, chain >= 2);
 
@@ -365,7 +353,7 @@ export function createJump({
     onShake?.(profile.shakeAir);
   }
 
-  function doAirJump(pos, vel, moveDir, hasInput, yaw) {
+  function doAirJump(pos, vel, moveDir, hasInput, yaw, facing) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
 
@@ -405,12 +393,13 @@ export function createJump({
     floatTimer = profile.airFloatDuration;
 
     const aPool = profile.airTricks;
-    // Directional flair: back-input or alternating cycles between the character's air-jump variations
-    const camFwdX = -Math.sin(yaw);
-    const camFwdZ = -Math.cos(yaw);
-    const backDot = hasInput ? (moveDir.x * camFwdX + moveDir.z * camFwdZ) : 1;
-    const airTrickId = (backDot < -0.45 && aPool.length > 1)
-      ? aPool[1]
+    // A reverse input can still leave us travelling forward after a fast swing.
+    // Require both the requested direction and the resulting push to go behind the body.
+    const fx = Math.sin(facing), fz = Math.cos(facing);
+    const reversing = hasInput && moveDir.x * fx + moveDir.z * fz < -0.5
+      && vel.x * fx + vel.z * fz < -0.5 * Math.hypot(vel.x, vel.z);
+    const airTrickId = reversing && profile.reverseTrick
+      ? profile.reverseTrick
       : aPool[airTrickIdx++ % aPool.length];
     startTrick(airTrickId, true);
     _burstPos.set(pos.x, pos.y + 0.3, pos.z);
@@ -425,7 +414,7 @@ export function createJump({
    * Per-frame jump logic called from player.js when not swinging/climbing/attacking.
    * Returns { jumped: boolean, gravityScale: number, airControl: number }.
    */
-  function updateFree(dt, { tuck = 0, pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw }) {
+  function updateFree(dt, { tuck = 0, pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw, facing = yaw + Math.PI, rightAhead }) {
     wallKickCd = Math.max(0, wallKickCd - dt);
     calloutTimer = Math.max(0, calloutTimer - dt);
 
@@ -459,7 +448,7 @@ export function createJump({
 
     if (bufferTimer > 0) {
       if (grounded || coyoteTimer > 0) {
-        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint);
+        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead);
       } else if (jumpPressed) {
         // Falling inches above a floor: keep Space buffered for the landing/chain jump
         // instead of burning the double-jump right before touchdown.
@@ -479,7 +468,7 @@ export function createJump({
           }
           // Otherwise fire the character's signature double-jump!
           if (!wallKicked && airJumpsLeft > 0) {
-            jumped = doAirJump(pos, vel, moveDir, hasInput, yaw);
+            jumped = doAirJump(pos, vel, moveDir, hasInput, yaw, facing);
           }
         }
       }
@@ -560,7 +549,8 @@ export function createJump({
   return {
     manualTrick(index) {
       if (trickSpec) return;
-      const pool = getJumpProfile(currentCharId()).chainTricks;
+      const profile = getJumpProfile(currentCharId());
+      const pool = profile.manualTricks ?? profile.chainTricks;
       startTrick(pool[index % pool.length], true);
     },
     updateFree,
@@ -574,6 +564,7 @@ export function createJump({
     getJumpState,
     getHudInfo,
     get active() { return Boolean(trickSpec); },
+    get reversing() { return trickSpec?.kind === 'air' && trickId === getJumpProfile(currentCharId()).reverseTrick; },
     get activeId() { return trickId; },
     get progress() { return trickSpec ? Math.min(1, trickElapsed / trickSpec.duration) : 0; },
     get seq() { return seq; },

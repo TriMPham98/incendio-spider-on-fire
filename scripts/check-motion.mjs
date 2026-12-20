@@ -2,7 +2,8 @@ import { createPoseClock } from '../src/net/poseClock.js';
 import assert from 'node:assert/strict';
 import { Group, Vector3 } from 'three';
 import { animate, buildHero } from '../src/player/hero.js';
-import { JUMP_TRICKS, sampleJumpPose } from '../src/player/jumpData.js';
+import { JUMP_PROFILES, JUMP_TRICKS, sampleJumpPose } from '../src/player/jumpData.js';
+import { createJump } from '../src/player/jump.js';
 import { createFootfalls } from '../src/player/footfalls.js';
 
 const sample = (trick, u) => {
@@ -10,6 +11,48 @@ const sample = (trick, u) => {
   sampleJumpPose(trick, u, pose);
   return pose;
 };
+
+// Exercise selection through the controller, including repeated jumps and a camera
+// looking across the run. An automatic backflip needs a real change of direction.
+for (const profile of Object.values(JUMP_PROFILES)) {
+  const jump = createJump({
+    grid: { raycast: () => null }, audio: {}, vfx: {}, getCharacter: () => profile.id,
+  });
+  const vel = new Vector3(), pos = new Vector3(0, 10, 0);
+  const frame = (grounded, speed, direction = 1, rightAhead = false) => {
+    vel.set(speed, 0, 0);
+    jump.updateFree(1 / 60, {
+      pos, vel, grounded, rightAhead, moveDir: new Vector3(direction, 0, 0),
+      jumpPressed: true, sprint: true, hasInput: true, facing: Math.PI / 2, yaw: 0,
+    });
+    return JUMP_TRICKS[jump.activeId];
+  };
+  const forward = trick => assert(trick.keys.every(k => (k.flipPitch ?? 0) >= 0), trick.id);
+  for (const right of [false, true]) {
+    jump.reset();
+    const stride = frame(true, 12, 1, right);
+    assert.equal(stride.kind, 'ground');
+    const p = sample(stride, 0.3);
+    assert.equal(p.rLeg < p.lLeg, right, stride.id);
+    assert((p.rLeg - p.lLeg) * (p.rArm - p.lArm) < 0, stride.id);
+  }
+  for (let i = 0; i < 4; i++) {
+    forward(frame(false, 12));
+    const chain = frame(true, 12);
+    assert.equal(chain.kind, 'chain');
+    forward(chain);
+  }
+  forward(frame(false, 40, -1));
+  if (profile.reverseTrick) {
+    jump.reset();
+    assert.equal(frame(false, 6, -1).id, profile.reverseTrick);
+    assert(jump.reversing);
+  }
+  for (let i = 0; i < profile.swingTricks.length; i++) {
+    jump.triggerSwingFlip();
+    forward(JUMP_TRICKS[jump.activeId]);
+  }
+}
 
 // Interpolation may carry speed through a key, but must never extend a joint
 // past both authored endpoints (including channels omitted from a key).

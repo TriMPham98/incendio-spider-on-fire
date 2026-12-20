@@ -404,8 +404,18 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio', 'someone new
     const onWeb = { swinging: true, vy: 14, anchor: new THREE.Vector3(0, 30, 12), tension: 0.4, swingAge: 2, swingLatched: true, swingLatchAge: 2 };
     step(60, onWeb);
     const free = hand === 1 ? -rig.armL.pivot.rotation.z : rig.armR.pivot.rotation.z;
-    check(`${charId} hand ${hand} climb: knees apart (rad)`, knees(), 0.25, 1.2);
-    check(`${charId} hand ${hand} climb: free arm cocked out (rad)`, free, 0.7, 1.7);
+    if (charId === 'gwen') {
+      const [lead, trail] = hand === 1 ? [rig.legL, rig.legR] : [rig.legR, rig.legL];
+      const label = `gwen hand ${hand} climb`;
+      check(`${label}: narrow stance (rad)`, Math.max(Math.abs(lead.pivot.rotation.z), Math.abs(trail.pivot.rotation.z)), 0, 0.18);
+      check(`${label}: raised thigh (rad)`, lead.pivot.rotation.x, -2.2, -1.4);
+      check(`${label}: folded knee (rad)`, lead.shin.rotation.x, 1.55, 2.4);
+      check(`${label}: long web-side leg (rad)`, trail.shin.rotation.x, 0, 0.35);
+      check(`${label}: free arm high and wide (rad)`, free, 1.85, 2.5);
+    } else {
+      check(`${charId} hand ${hand} climb: knees apart (rad)`, knees(), 0.25, 1.2);
+      check(`${charId} hand ${hand} climb: free arm cocked out (rad)`, free, 0.7, 1.7);
+    }
     const coast = (from) => (i) => ({ swinging: false, vy: from - GRAVITY * i * dt });
     step(24, coast(8)); // still close to the top
     check(`${charId} hand ${hand} coast: both arms thrown wide (rad)`, arms(), 0.8, 2.3);
@@ -497,6 +507,61 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
   const y = doll({ kick: 150, up: 200 });
   check('ragdoll: a violent yank never bends a joint backwards', bool(y.safe), 1, 1);
   check('ragdoll: and never throws a leg over the body (rad)', Math.abs(y.side), 0, 1.4);
+}
+
+// Low swing hitting the street: releases on touchdown (no early-age street drag) and running
+// forward while shedding overspeed keeps the legs striding instead of freezing in a brake skid.
+{
+  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(15, 0, -80), new THREE.Vector3(35, 45, -10))]);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, -500, 0);
+  const pos = new THREE.Vector3(0, 1, 0), vel = new THREE.Vector3(0, -25, -40);
+  const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'peter');
+  const ctx = {
+    pos, vel, grid, camera, keys: { KeyE: true, KeyW: true }, grounded: false, climbing: false, facing: Math.PI,
+    moveBody(x, dy, z) {
+      pos.x += x; pos.y += dy; pos.z += z;
+      if (pos.y <= 0) { pos.y = 0; if (vel.y < 0) vel.y = 0; ctx.grounded = true; }
+      return false;
+    },
+    meetWall: () => false,
+  };
+  swing.update(ctx, 0);
+  let groundSwingFrames = 0;
+  for (let i = 0; i < 30 && swing.active; i++) {
+    swing.update(ctx, 1 / 60);
+    if (swing.active && ctx.grounded) groundSwingFrames++;
+  }
+  check('low swing releases immediately on street touchdown (frames)', groundSwingFrames, 0, 0);
+  check('low swing dropped once grounded', bool(swing.active), 0, 0);
+
+  const rig = buildHero(), root = new THREE.Group();
+  root.add(rig.group);
+  let v = 38, minLeg = Infinity, maxLeg = -Infinity;
+  for (let i = 0; i < 60; i++) {
+    v = Math.max(12, v - (9 + 0.35 * v) / 60);
+    animate(rig, 1 / 60, {
+      swinging: false, zipping: false, flip: 0, tilt: 0, hSpeed: v, vx: 0, vy: 0, vz: -v,
+      grounded: true, climbing: false, sprint: true, braking: false, time: i / 60, steer: 0, charId: 'peter',
+    });
+    if (i >= 10) {
+      minLeg = Math.min(minLeg, rig.legL.pivot.rotation.x);
+      maxLeg = Math.max(maxLeg, rig.legL.pivot.rotation.x);
+    }
+  }
+  check('overspeed street run-out keeps legs striding (rad swing)', maxLeg - minLeg, 1.0, 2.5);
+  check('overspeed street run-out does not lock brake skid', rig._mo.brake, 0, 0.01);
+
+  // Actual stop braking (braking: true) still engages the brake pose.
+  v = 12;
+  for (let i = 0; i < 15; i++) {
+    v = Math.max(1.5, v - 38 / 60);
+    animate(rig, 1 / 60, {
+      swinging: false, zipping: false, flip: 0, tilt: 0, hSpeed: v, vx: 0, vy: 0, vz: -v,
+      grounded: true, climbing: false, sprint: false, braking: true, time: 1 + i / 60, steer: 0, charId: 'peter',
+    });
+  }
+  check('true braking stop still engages heel-dig brake', rig._mo.brake, 0.7, 1.0);
 }
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

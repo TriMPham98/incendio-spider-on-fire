@@ -144,6 +144,7 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     saturation: { value: 1.12 },
     speedBlur: { value: 0 }, // 0..1, streaks the edges away from the center
     aspect: { value: 1 },
+    noir: { value: 0 }, // 0..1, pure black-and-white grade for Spider-Man Noir
   },
   vertexShader: FULLSCREEN_VERT,
   fragmentShader: /* glsl */ `
@@ -155,6 +156,7 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     uniform float saturation;
     uniform float speedBlur;
     uniform float aspect;
+    uniform float noir;
     varying vec2 vUv;
 
     // Fitted ACES Filmic tone mapping (matches Three.js ACESFilmicToneMapping)
@@ -199,10 +201,11 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
 
       // Midnight grade: cool blue-black shadows, warm neon highlights
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(luma), col, saturation);
+      vec3 graded = mix(vec3(luma), col, saturation);
       vec3 shadowTint = vec3(0.88, 0.94, 1.12);
       vec3 highTint = vec3(1.06, 1.01, 0.95);
-      col *= mix(shadowTint, highTint, smoothstep(0.04, 1.1, luma));
+      graded *= mix(shadowTint, highTint, smoothstep(0.04, 1.1, luma));
+      col = mix(graded, vec3(luma), noir);
 
       // Gentle vignette
       col *= 1.0 - vignette * smoothstep(0.28, 0.9, dot(d, d) * 2.0);
@@ -379,6 +382,7 @@ export function createPipeline(renderer, scene, camera) {
 
   const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last = performance.now();
+  let noirBlend = 0;
   return {
     get quality() { return adaptive ? 'auto' : ['ultra', 'high', 'medium', 'low'][tier]; },
     setQuality(value) {
@@ -396,12 +400,22 @@ export function createPipeline(renderer, scene, camera) {
       last = performance.now();
     },
     get tier() { return tier; },
-    render(dt, { speedBlur = 0 } = {}) {
+    get noir() { return noirBlend; },
+    render(dt, { speedBlur = 0, noir = false, snapNoir = false } = {}) {
       const now = performance.now();
       const real = (now - last) / 1000;
       last = now;
       if (monitoring) monitor(Math.min(real, 0.25));
       envRuntime.preRender();
+
+      const targetNoir = typeof noir === 'number' ? Math.min(1, Math.max(0, noir)) : (noir ? 1 : 0);
+      if (snapNoir || dt <= 0 || calm?.matches) {
+        noirBlend = targetNoir;
+      } else {
+        const k = 1 - Math.exp(-dt * 12);
+        noirBlend += (targetNoir - noirBlend) * k;
+        if (Math.abs(targetNoir - noirBlend) < 0.002) noirBlend = targetNoir;
+      }
 
       // 1. Render 3D scene into single MSAA HDR target
       renderer.setRenderTarget(sceneRT);
@@ -415,6 +429,7 @@ export function createPipeline(renderer, scene, camera) {
       finalGradeMat.uniforms.bloomStrength.value = t.bloom ? t.bloomStrength : 0;
       finalGradeMat.uniforms.speedBlur.value = calm?.matches || !t.speedBlur ? 0 : speedBlur;
       finalGradeMat.uniforms.aspect.value = w / Math.max(1, h);
+      finalGradeMat.uniforms.noir.value = noirBlend;
       fsMesh.material = finalGradeMat;
       const prevAutoClear = renderer.autoClear;
       renderer.autoClear = false;

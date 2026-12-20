@@ -135,6 +135,7 @@ function updateLooks() {
 // freezes. Real time keeps flowing into `timer` every frame, so resuming never sees a large dt.
 let paused = false;
 let pausedSkin = null;
+let snapNoirNext = true;
 
 function shouldPause() {
   return started && Boolean(menuScreen?.isOpen) && !multiplayer.remotes.size;
@@ -168,7 +169,8 @@ function frame() {
       playerRef.update(0.001);
     }
     reticle.update(0, { visible: false, charId: playerRef.character, lock: false });
-    pipelineRef.render(dt, { speedBlur: 0 }); // real dt keeps adaptive quality measuring
+    pipelineRef.render(dt, { speedBlur: 0, noir: playerRef.character === 'noir', snapNoir: snapNoirNext }); // real dt keeps adaptive quality measuring
+    snapNoirNext = false;
     return;
   }
   const gameDt = hitStop.step(dt);
@@ -205,7 +207,8 @@ function frame() {
     onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting && bossSt === 'dormant');
   }
   setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
-  pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0 });
+  pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0, noir: playerRef.character === 'noir', snapNoir: snapNoirNext });
+  snapNoirNext = false;
 }
 
 function startRenderLoop() {
@@ -223,6 +226,7 @@ function startRenderLoop() {
 function enterGame() {
   if (started) return;
   started = true;
+  snapNoirNext = true;
   startRenderLoop();
   cityAudio?.onEnterGame();
   if (menuScreen?.isOpen) menuScreen.close({ lockPointer: false });
@@ -388,9 +392,10 @@ async function warmUpScene() {
 
   // Render 2 silent frames while the title screen is opaque so the shadow map, wet-street
   // reflector, HalfFloat MSAA target, Bloom mip chain, and GPU textures are resident in VRAM.
-  pipelineRef.render(0, { speedBlur: 0 });
+  const noir = playerRef.character === 'noir';
+  pipelineRef.render(0, { speedBlur: 0, noir, snapNoir: true });
   await yieldFrame();
-  pipelineRef.render(0, { speedBlur: 0 });
+  pipelineRef.render(0, { speedBlur: 0, noir, snapNoir: true });
 }
 
 async function warmUpActiveCharacter() {
@@ -399,7 +404,7 @@ async function warmUpActiveCharacter() {
   if (started) return;
   playerRef.update(0);
   await compileSceneShaders();
-  if (!started) pipelineRef.render(0, { speedBlur: 0 });
+  if (!started) pipelineRef.render(0, { speedBlur: 0, noir: playerRef.character === 'noir', snapNoir: true });
 }
 
 // While idle on the title screen after initial warmup, gently cache the remaining suits one
@@ -498,7 +503,10 @@ async function bootWorld() {
   } catch (err) {
     console.warn('[pipeline] falling back to direct renderer', err);
     pipeline = {
-      render() { renderer.render(scene, camera); },
+      render(dt, { noir = false } = {}) {
+        renderer.domElement.style.filter = noir ? 'grayscale(1)' : '';
+        renderer.render(scene, camera);
+      },
       setSize(nw, nh) { renderer.setSize(nw, nh); },
     };
   }

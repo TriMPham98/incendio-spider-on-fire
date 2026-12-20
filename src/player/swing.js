@@ -108,7 +108,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const getCharId = () => getCharacter?.() || 'incendio';
   let mouseL = false, mouseR = false;
   let prevFire = false, prevZip = false, prevSpace = false;
-  let attached = false, zipping = false, wrapped = false;
+  let attached = false, zipping = false, wrapped = false, leftGround = false;
   let latched = false, fireTime = P.FIRE_TIME, latchAge = 0;
   let zipWebReleased = false, zipDetachPending = false, zipFlightTime = 0;
   const detachVel = new THREE.Vector3();
@@ -387,7 +387,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const minFire = zip ? P.MIN_FIRE_TIME : P.SWING_MIN_FIRE_TIME;
     const maxFire = zip ? P.MAX_FIRE_TIME : P.SWING_MAX_FIRE_TIME;
     fireTime = THREE.MathUtils.clamp(initDist / webSpd, minFire, maxFire);
-    attached = true; zipping = zip; wrapped = false; wrapCount = 0;
+    attached = true; zipping = zip; wrapped = false; wrapCount = 0; leftGround = !ctx.grounded;
     latched = false; latchAge = 0;
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
     zipDown = down; zipFloor = down && downFloor;
@@ -429,7 +429,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       webSplats.unpin(activeSplatId);
       activeSplatId = -1;
     }
-    attached = false; zipping = false; wrapped = false; wrapCount = 0;
+    attached = false; zipping = false; wrapped = false; wrapCount = 0; leftGround = false;
     latched = false; latchAge = 0;
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
     hanging = false; pointLaunchWindow = false;
@@ -887,6 +887,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const brake = !zipping && !wDown && (hanging || !!keys.KeyS);
     const easy = brake && ctx.vel.length() < P.HANG_WALL_SPEED;
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat, brake)) contact = true;
+    if (!ctx.grounded) leftGround = true;
     if (brake && !hanging && age > 0.5 && lat === 0 && ctx.vel.length() < P.HANG_SPEED && ropeDir.y < -P.HANG_ROPE) hanging = true;
 
     // Release the twin webs once the intentional lat-row heave finishes so the hero flies purely ballistically
@@ -968,7 +969,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       && hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST;
 
     // end conditions
-    if (!zipping && age > Math.max(0.25, fireTime + 0.12) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
+    if (!zipping && (leftGround || age > Math.max(0.25, fireTime + 0.12)) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
     if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { fireSpent = true; release(ctx, true); return false; }
     return true;
   }

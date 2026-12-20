@@ -1544,7 +1544,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const v = Math.hypot(vel.x, vel.z);
     if (v < 1) { tumbleT = -1; dodgeActive = false; } // rolled into something
     const rolling = tumbleT >= 0;
-    sliding = !rolling && v > 15 && !hasInput;
+    const alongIn = hasInput && v > 0.5 ? (vel.x * _move.x + vel.z * _move.z) / v : 0;
+    sliding = !rolling && v > 15 && (!hasInput || alongIn < -0.35);
     if (rolling || v > OVERSPEED) {
       // smoothly blend turn authority & traction from sprint speed up to high-speed landing skids
       let dx = vel.x / v, dz = vel.z / v;
@@ -1734,8 +1735,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     // Do not fire an air-jump on the exact same Space press that just detached a swing
     if (wasSwinging && !swing.active && jump) jump = false;
 
-    // the swing already moved the body this frame before handing over to the wall
-    const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing);
+    // the swing already moved the body this frame before handing over to the wall or ground
+    const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing || (grounded && !wasGrounded));
     if (!abilityActive && !handedOver) {
       if (mantleT >= 0) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
@@ -1750,7 +1751,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         const leapt = jump && grounded && perching && leapOffLedge(hasInput);
         if (jump) { perching = false; stillT = 0; }
         const jr = jumpCtrl.updateFree(dt, {
-          pos, vel, grounded, tuck: ctx.tuck,
+          pos, vel, grounded, tuck: ctx.tuck, facing,
+          rightAhead: rig.legR.pivot.rotation.x < rig.legL.pivot.rotation.x,
           jumpPressed: jump && !leapt,
           spaceHeld: !!keys.Space,
           moveDir: _move,
@@ -1944,7 +1946,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     } else if (hSpeed > 0.5) {
       // in the air the heading turns slower when nearly still (top of an arc), so the
       // body does not snap round when horizontal velocity briefly reverses
-      const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8);
+      // Keep the takeoff heading through a reverse tuck. Turn to meet travel on opening.
+      const turn = jumpCtrl.reversing ? THREE.MathUtils.smoothstep(jumpCtrl.progress, 0.66, 0.94) : 1;
+      const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8) * turn;
       facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * rate));
     }
     pointing = pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
@@ -2037,8 +2041,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const jumpState = jumpCtrl.getJumpState();
     const wallYawNow = Math.atan2(-wallN.x, -wallN.z);
     const wallWrapVal = climbing && wrapT >= 0 ? Math.sin(Math.PI * wrapU) * Math.sign(wrapTurn) : 0;
+    const groundBraking = grounded && !swinging && !climbing && !wallRun
+      && (!hasInput || (hSpeed > 0.5 && (vel.x * _move.x + vel.z * _move.z) / hSpeed < -0.35));
     animate(rig, dt, { recoil, recoilSide,
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
+      braking: groundBraking,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
@@ -2083,7 +2090,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (!swinging && !combat.active) {
       if (climbing) gaitMode = 'climb';
       else if (wallRun) gaitMode = 'wallrun';
-      else if (grounded && moveId === MOVE.NONE && hSpeed > 0.5) gaitMode = 'run';
+      else if (grounded && moveId === MOVE.NONE && hSpeed > 0.5 && (rig._mo?.brake ?? 0) < 0.5) gaitMode = 'run';
     }
     footfalls.update(gaitMode, runSpeed, skin.wanted || 'incendio');
     skin.update(dt);

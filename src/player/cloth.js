@@ -126,7 +126,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
   // Cloth pools on the stone and falls down behind it. Its front edge stops at the lip: a chain is
   // too coarse to fold round the corner and would cut through it.
   function offLedge({ p, base }, top, ledge) {
-    if (ledge.corner && Math.abs(p.x * ledge.dir.z - p.z * ledge.dir.x - ledge.tipSide) > ledge.front - p.dot(ledge.dir) + 0.02) return; // out past a side face
+    if (ledge.corner && Math.abs(p.x * ledge.dir.z - p.z * ledge.dir.x - ledge.tipSide) > ledge.front - p.dot(ledge.dir) + 0.14) return; // out past a side face
     if (p.y < top + 0.25) p.addScaledVector(ledge.dir, Math.min(0, ledge.front - 0.02 - p.dot(ledge.dir)));
     if (ledge.corner) {
       // Two parapets meet here, and the lower roof only starts in the crook between them. Cloth lies over both
@@ -159,7 +159,11 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         _c.addScaledVector(_d.copy(share).sub(_c), cfg.settle).multiplyScalar(1 - cfg.drag);
         s.p.add(_c);
         s.p.y -= cfg.gravity * STEP * STEP;
-        if (ledge) s.p.add(wind);
+        if (ledge) {
+          s.p.add(wind);
+          // When the hips drop, sweep the tails behind the boots before they buckle.
+          if (cfg.sheet && share.y < 0) s.p.addScaledVector(ledge.dir, Math.max(-0.025 * S, share.y * 0.45));
+        }
         s.p.lerp(_c.copy(s.base).addScaledVector(axis, len), s.stiff);
         constrain(s, axis, rq, len);
       });
@@ -212,6 +216,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null; ledge: see ledge.js. */
     update(dt, S, floor, wall = null, ledge = null) {
       if (!list.length) return;
+      const clearance = floor + LIE * S;
       const top = list[0][0].bone.parent;
       top.updateWorldMatrix(true, false);
       for (const ch of list) { ch.forEach((s) => s.bone.quaternion.copy(s.bind)); ch[0].bone.updateMatrixWorld(true); }
@@ -235,6 +240,18 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       for (const ch of list) {
         walk(ch, S, (s, axis, rq, len) => {
           constrain(s, axis, rq, len);
+          // Restoring bone lengths can push the hem back through the stone,
+          // particularly as the hips descend. Resolve against the final parent
+          // position, including render frames between fixed simulation steps.
+          if (cfg.sheet && ledge && s.p.y < clearance) {
+            for (let i = 0; i < 4; i++) {
+              _c.copy(s.p);
+              offLedge(s, clearance, ledge);
+              if (_c.distanceToSquared(s.p) < 1e-10) break;
+              _b.copy(s.p).sub(s.base).setLength(len);
+              s.p.copy(s.base).add(_b);
+            }
+          }
           _b.copy(s.p).sub(s.base).normalize();
           _q.setFromUnitVectors(axis, _b).multiply(rq);
           quat(s.bone.parent, s.tmp ??= new THREE.Quaternion());
