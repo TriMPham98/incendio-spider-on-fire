@@ -26,7 +26,7 @@ for (const fps of [15, 30, 60]) checkTraffic(fps);
 
 function checkTraffic(fps) {
   const cars = city.trafficCars.map(car => ({ ...car }));
-  let stops = 0, departures = 0;
+  let stops = 0, departures = 0, longestWait = 0, travel = 0, boxStops = 0;
   for (let frame = 1; frame <= fps * 360; frame++) {
     const t = frame / fps + 1/60;
     assert(phase('x', t) === 2 || phase('z', t) === 2);
@@ -35,7 +35,11 @@ function checkTraffic(fps) {
       if (!c.moving) continue;
       const gap = (cars[c.leader].coord - c.coord) * c.dir;
       assert((gap + 400) % 400 >= 6.49);
+      travel += c.speed / fps;
+      c.held = c.speed < 0.5 ? (c.held ?? 0) + 1 / fps : 0;
+      longestWait = Math.max(longestWait, c.held);
       if (c.speed === 0 && !c.stopped) {
+        if (WORLD.streets.some(s => Math.abs(s - c.coord) < 9)) boxStops++;
         c.stopped = true;
         stops++;
       }
@@ -56,6 +60,11 @@ function checkTraffic(fps) {
       }
     }
   }
+  // Uneven traffic: nobody shares a pace, and bunches leave open road behind them.
+  const gaps = cars.filter(c => c.moving).map(c => ((cars[c.leader].coord - c.coord) * c.dir + 400) % 400);
+  assert(Math.min(...gaps) < 10 && Math.max(...gaps) > 50, 'evenly spaced traffic');
+  assert(longestWait < 120, 'gridlock');
+  console.log({ moving: gaps.length, longestWait: Math.round(longestWait), meanSpeed: +(travel / (gaps.length * 360)).toFixed(2), boxStops });
   assert(stops > 100 && departures > 100);
   console.log({ fps, stops, departures });
 }

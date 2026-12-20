@@ -1,5 +1,5 @@
 import { addInteriors } from './city/interiors.js';
-import { drive } from './city/traffic.js';
+import { drive, laneCars, laneDrift, settle } from './city/traffic.js';
 import { streetVents } from './city/vents.js';
 import { dressStreets } from './city/streets.js';
 import { lightPools } from './city/finishes.js';
@@ -669,38 +669,29 @@ export function createCity(scene) {
   // High ratio of iconic NYC Yellow Cabs mixed with Manhattan black cars & white delivery SUVs
   const CAB_PALETTE = [0xf7b801, 0xf7b801, 0xf7b801, 0xf2ad00, 0xf7b801, 0x181b20, 0x20252d, 0xdedfe3, 0x26384d];
   const trafficCars = [];
-  const addLaneCars = (axis, fixed, minC, maxC, dir, count, speedBase) => {
-    const first = trafficCars.length;
-    const span = maxC - minC;
-    for (let i = 0; i < count; i++) {
-      const color = pick(rng, CAB_PALETTE);
-      trafficCars.push({
-        axis,
-        fixed,
-        coord: minC + (i / count) * span,
-        minC,
-        maxC,
-        dir,
-        speed: speedBase,
-        cruise: speedBase + (i % 3) * 0.42,
-        leader: first + (i + dir + count) % count,
-        color,
-        isTaxi: color === 0xf7b801 || color === 0xf2ad00,
-        moving: true,
-      });
-    }
-  };
-  for (const c of WORLD.streets)
+  const lane = (options) => laneCars(trafficCars, rng, { ...options, count: 14 + Math.floor(rng() * 8) });
+  for (const street of WORLD.streets)
     for (const dir of [-1, 1]) {
-      addLaneCars('z', c - dir * 3, -200, 200, dir, 8, 8);
-      addLaneCars('x', c + dir * 3, -175, 225, dir, 8, 8);
-      for (const x of [-121, -86, -19, 18, 80, 111]) {
-        const z = c + dir * 8;
-        trafficCars.push({ axis: 'x', fixed: z, coord: x, dir, color: pick(rng, CAB_PALETTE), moving: false });
+      lane({ axis: 'z', street, side: -dir * 3, minC: -200, maxC: 200, dir });
+      lane({ axis: 'x', street, side: dir * 3, minC: -175, maxC: 225, dir });
+      // Nudge the parked cars apart, away from the steam vents at x -16 and 28.
+      for (const spot of [-121, -86, -20.5, 19.5, 80, 111]) {
+        const x = spot + (rng() - 0.5) * 3;
+        const z = street + dir * (8 + rng() * 0.2);
+        trafficCars.push({ axis: 'x', fixed: z, coord: x, dir, moving: false });
         collider(x, 0, z, 4.4, 1.26, 1.85);
         tagSurface(colliders.length - 1, { surface: 'metal' });
       }
     }
+  settle(trafficCars);
+  for (const car of trafficCars) {
+    car.color = pick(rng, CAB_PALETTE);
+    car.isTaxi = car.moving && (car.color === 0xf7b801 || car.color === 0xf2ad00);
+    // About a third of the private cars are taller SUVs on the same body. Parked cars match their colliders.
+    const suv = car.moving && !car.isTaxi && rng() < 0.35;
+    const size = car.moving ? 0.97 + rng() * 0.05 : 1;
+    car.size = suv ? [1.04, 1.18, 1.06] : [size, size, size];
+  }
   const carMesh = new THREE.InstancedMesh(carGeo, carMat, trafficCars.length);
   carMesh.castShadow = false;
   carMesh.receiveShadow = true;
@@ -754,13 +745,14 @@ export function createCity(scene) {
         c.hidden = tier >= 2 && i % (tier === 3 ? 4 : 2) !== 0;
       }
       if (c.axis === 'z') {
-        _p.set(c.fixed, 0.02, c.coord);
+        _p.set(c.fixed + laneDrift(c), 0.02, c.coord);
         _q.copy(c.dir > 0 ? _qPosZ : _qNegZ);
       } else {
-        _p.set(c.coord, 0.02, c.fixed);
+        _p.set(c.coord, 0.02, c.moving ? c.fixed + laneDrift(c) : c.fixed);
         _q.copy(c.dir > 0 ? _qPosX : _qNegX);
       }
-      _s.setScalar(c.hidden ? 0 : 1);
+      if (c.hidden) _s.setScalar(0);
+      else _s.fromArray(c.size);
       _m.compose(_p, _q, _s);
       carMesh.setMatrixAt(i, _m);
       brakeLights.setColorAt(i, _col.setScalar(c.braking ? 5 : c.moving ? 0.95 : 0.08));
