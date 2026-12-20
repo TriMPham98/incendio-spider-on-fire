@@ -151,6 +151,23 @@ function coatOnParapets(rig, root, skin, meshes) {
     return at.length ? [{ mesh, at }] : [];
   });
   assert.ok(coat.length, 'noir has a coat');
+  // his boots, and the coat's triangles, to see whether a heel stands out through it
+  const { mesh: body, at: cloth } = coat[0], { skinIndex, skinWeight, position } = body.geometry.attributes;
+  const index = body.geometry.index, isCloth = new Set(cloth), tris = [], boots = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const tri = [0, 1, 2].map(k => index.getX(t + k));
+    if (tri.every(v => isCloth.has(v))) tris.push(tri);
+  }
+  const ankles = ['L', 'R'].map(s => ['shin', 'foot'].map(n => body.skeleton.bones.find(b => b.name === n + s)));
+  for (let i = 0; i < position.count; i += 4) {
+    ankles.forEach((leg, side) => {
+      let w = 0;
+      for (let k = 0; k < 4; k++) if (leg.includes(body.skeleton.bones[skinIndex.getComponent(i, k)])) w += skinWeight.getComponent(i, k);
+      if (w > 0.9) boots.push([i, side]);
+    });
+  }
+  assert.ok(tris.length && boots.length, 'noir has boots under his coat');
+  const place = v => body.localToWorld(body.getVertexPosition(v, new THREE.Vector3()));
   for (const [x, z] of [[0, 1], [1, 1], [1, -1], [-1, -1], [-1, 1]]) {
     // the rims of a roof whose edges are 0.2 m out from the hero toward x and z, butted together like city.js has them
     const span = (s, from, to) => (s < 0 ? [-to, -from] : [from, to]);
@@ -176,6 +193,16 @@ function coatOnParapets(rig, root, skin, meshes) {
     assert.equal(rig.contact.lip.corner, x !== 0);
     console.log(`    coat in the parapet toward ${x},${z}: ${(worst * 100).toFixed(1)} cm`);
     assert.ok(worst < 0.03, `noir's coat is ${(worst * 100).toFixed(1)} cm into the parapet toward ${x},${z}`);
+    const at = new Map(cloth.map(v => [v, place(v)])), ray = new THREE.Ray(), hit = new THREE.Vector3();
+    const from = ankles.map(([shin, foot]) => shin.getWorldPosition(new THREE.Vector3()).lerp(foot.getWorldPosition(p), 0.85));
+    let out = 0;
+    for (const [v, side] of boots) {
+      const to = place(v), reach = to.distanceTo(from[side]);
+      ray.set(from[side], to.sub(from[side]).normalize());
+      for (const [a, b, c] of tris) if (ray.intersectTriangle(at.get(a), at.get(b), at.get(c), false, hit)) out = Math.max(out, reach - hit.distanceTo(from[side]));
+    }
+    console.log(`    boots through the coat toward ${x},${z}: ${(out * 100).toFixed(1)} cm`);
+    assert.ok(out < 0.02, `noir's boots are ${(out * 100).toFixed(1)} cm through his coat toward ${x},${z}`);
   }
 }
 

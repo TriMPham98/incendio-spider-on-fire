@@ -135,6 +135,23 @@ export function addFingerBones(scene) {
       return { pts, first, knuckles, dist: overSkin(skin, tip) };
     });
 
+    // The sleeve, its lining and the end of the glove inside it belong to the forearm. Half of the lining
+    // used to turn with the hand, and a bent wrist swung it out through the side of the cuff.
+    const forearm = bones.findIndex((b) => b.name === `forearm${side}`);
+    const wrist = new THREE.Vector3().setFromMatrixPosition(inverses[hand].clone().invert());
+    const up = new THREE.Vector3().setFromMatrixPosition(inverses[forearm].clone().invert()).sub(wrist).normalize();
+    const upperArm = bones.findIndex((b) => b.name === `upper_arm${side}`);
+    for (let i = 0; i < J0.count; i++) {
+      const on = (bone) => [0, 1, 2, 3].reduce((sum, k) => sum + (J[i * 4 + k] === bone ? W[i * 4 + k] : 0), 0);
+      const held = on(hand), point = skin.of[i], at = _a.subVectors(skin.pts[point], wrist);
+      if (!held || at.length() > 1) continue; // the belt's ties are weighted to the hands as well
+      const glove = fingers[0].dist.has(point);
+      const sleeved = glove ? THREE.MathUtils.smoothstep(at.dot(up), 0, 0.2) : 1;
+      if (!sleeved) continue;
+      const w = [held * (1 - sleeved), on(upperArm) * (1 - sleeved * Math.min(1, held * 3))];
+      [hand, upperArm, forearm, 0].forEach((bone, k) => { J[i * 4 + k] = bone; W[i * 4 + k] = w[k] ?? (k === 2 ? 1 - w[0] - w[1] : 0); });
+    }
+
     for (let i = 0; i < J0.count; i++) {
       const point = skin.of[i];
       if (!fingers[0].dist.has(point)) continue; // the sleeve and everything else
