@@ -722,6 +722,28 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     check('web-clip: overhanging roof parapet auto-anchor never clips parapet (m)', worstClip, 0, 0.05);
   }
 
+  // Close under a cornice, the rope bends over the roof edge above the hero, not at the far corner of the roof.
+  {
+    const box = (...v) => new THREE.Box3(new THREE.Vector3(...v.slice(0, 3)), new THREE.Vector3(...v.slice(3)));
+    const grid = createColliderGrid([
+      box(-18, 0, -36, 18, 48, 0), box(-18.2, 47.6, -0.2, 18.2, 48, 0.2), // roof and its overhanging cornice
+      box(-40, 69, -60, 10, 70, -44), // the anchor, across the roof
+    ]);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const pos = new THREE.Vector3(4, 58, 0.45), vel = new THREE.Vector3(0, 0, -18);
+    const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'miles');
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody: () => false, meetWall: () => false,
+    };
+    swing.update(ctx, 0);
+    pos.y = 46.12; // the line now rises into the underside of the cornice
+    swing.update(ctx, 1 / 60);
+    check('web bends over the cornice', bool(swing.wrapped), 1, 1);
+    check('  beside the hero, not at a roof corner (m)', Math.abs(swing.anchor.x - pos.x), 0, 2);
+  }
+
   // 4) Combat Web Pull (R) behind a wall: clamps to wall surface instead of pulling through the wall.
   {
     const wall = new THREE.Box3(new THREE.Vector3(-20, 0, -12), new THREE.Vector3(20, 30, -8));

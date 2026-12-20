@@ -684,8 +684,6 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const sideY = THREE.MathUtils.clamp(lastBlockY, hb.min.y + 0.6, hb.max.y + 0.18);
     const roofY = hb.max.y + 0.18;
     const tryBoth = Math.abs(roofY - sideY) > 1.2;
-    const hitX = lastBlockPt.x, hitZ = lastBlockPt.z;
-    const hitNx = lastBlockN.x, hitNz = lastBlockN.z;
     let bestCost = Infinity, bx = 0, by = 0, bz = 0;
 
     const tryCand = (cx, cy, cz) => {
@@ -709,20 +707,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         (k & 2) ? hb.max.z + 0.14 : hb.min.z - 0.14,
       );
     }
-    // Horizontal roof-edge wrap points right above the hit face (avoids snapping sideways across wide roofs)
-    if (Math.abs(hitNx) > 0.5) {
-      tryCand(
-        hitNx > 0 ? hb.max.x + 0.14 : hb.min.x - 0.14,
-        roofY,
-        THREE.MathUtils.clamp(hitZ, hb.min.z - 0.14, hb.max.z + 0.14),
-      );
-    }
-    if (Math.abs(hitNz) > 0.5) {
-      tryCand(
-        THREE.MathUtils.clamp(hitX, hb.min.x - 0.14, hb.max.x + 0.14),
-        roofY,
-        hitNz > 0 ? hb.max.z + 0.14 : hb.min.z - 0.14,
-      );
+    // Roof edges: bend where a taut line would cross them. Tried on every side, not just the face that
+    // was hit, because a line rising past an overhanging cornice hits its underside.
+    for (let k = 0; k < 4; k++) {
+      const alongZ = (k & 2) === 0;
+      const ex = (k & 1) ? hb.max.x + 0.14 : hb.min.x - 0.14;
+      const ez = (k & 1) ? hb.max.z + 0.14 : hb.min.z - 0.14;
+      const a = alongZ ? Math.hypot(from.x - ex, from.y - roofY) : Math.hypot(from.z - ez, from.y - roofY);
+      const b = alongZ ? Math.hypot(to.x - ex, to.y - roofY) : Math.hypot(to.z - ez, to.y - roofY);
+      const f = a / (a + b || 1);
+      if (alongZ) tryCand(ex, roofY, THREE.MathUtils.clamp(from.z + (to.z - from.z) * f, hb.min.z - 0.14, hb.max.z + 0.14));
+      else tryCand(THREE.MathUtils.clamp(from.x + (to.x - from.x) * f, hb.min.x - 0.14, hb.max.x + 0.14), roofY, ez);
     }
     if (bestCost === Infinity) return false;
     out.set(bx, by, bz);
@@ -742,6 +737,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (wrapCount >= MAX_WRAPS || zipDown) return false;
       if (!findWrapCorner(hand, anchor, hb, toBox, _vc, wrapCount === 0, 0.25)) return false;
       const seg = _vc.distanceTo(anchor);
+      // Checked every frame, so a real bend barely lengthens the rope. A long way round would make it jump
+      // sideways to a far corner and hang there in the air: let go instead.
+      if (hand.distanceTo(_vc) + seg > hand.distanceTo(anchor) * 1.1 + 1) return false;
       wraps[wrapCount].copy(_vc);
       wrapSegLen[wrapCount] = seg;
       wrapCount++;
