@@ -14,8 +14,9 @@ import {
 
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
-//   LMB / E  : fire tether (hop first on the ground). Hold to swing. One press is one swing: a line
+//   LMB / E  : fire tether. Hold to swing. One press is one swing: a line
 //             that snags, tops out or lands is over, and holding on never fires the next one.
+//             On the ground a quick tap is a melee hit (see takeTap); holding past TAP_TIME hops, then fires.
 //   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
 //             Look down and it goes to the exact point under the crosshair: roof, street or wall.
@@ -87,6 +88,8 @@ export const SWING = {
   ZIP_DOWN_MIN: 6,        // m, closest downward target
   // launch / release
   HOP_V: 7.5,
+  TAP_TIME: 0.14,         // s: a ground press let go sooner is a melee tap, held longer it hops into a swing
+  MIN_PULL: 0.15,         // s a caught swing line pulls for, however early the button is let go
   RELEASE_UP: 1.7,
   RELEASE_FWD: 1.7,
   SLING: 0.06,            // extra speed multiplier at full tension, 40 m/s and perfect timing
@@ -110,12 +113,16 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
   const getCharId = () => getCharacter?.() || 'incendio';
   let mouseL = false, mouseR = false;
+  let clickL = false; // a click shorter than a frame still counts as one frame of holding
   let prevFire = false, prevZip = false, prevSpace = false;
   let attached = false, zipping = false, wrapped = false, leftGround = false;
   let latched = false, fireTime = P.FIRE_TIME, latchAge = 0;
   let zipWebReleased = false, zipDetachPending = false, zipFlightTime = 0;
   const detachVel = new THREE.Vector3();
   const _launchVel = new THREE.Vector3();
+  let groundPress = -1;   // s the current ground press has been held, -1 when there is none to resolve
+  let tapped = false;     // a ground tap combat has not picked up yet
+  let hopCommit = false;  // hopped: the web follows even if the button is let go first
   let hopWait = 0, attemptCd = 0, previewTimer = 0;
   let L = 0, age = 0, extend = 0, time = 0, tension = 0;
   let attachCount = 0, latchCount = 0, flipCount = 0, releaseCount = 0, lastReleaseSpeed = 0;
@@ -175,7 +182,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // ---------------------------------------------------------------- input
   window.addEventListener('mousedown', (e) => {
     if (document.pointerLockElement !== domElement) return;
-    if (e.button === 0) mouseL = true;
+    if (e.button === 0) mouseL = clickL = true;
     if (e.button === 2) mouseR = true;
   });
   window.addEventListener('mouseup', (e) => {
@@ -184,9 +191,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   });
   domElement.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement !== domElement) { mouseL = false; mouseR = false; }
+    if (document.pointerLockElement !== domElement) { mouseL = clickL = false; mouseR = false; }
   });
-  window.addEventListener('blur', () => { mouseL = false; mouseR = false; });
+  window.addEventListener('blur', () => { mouseL = clickL = false; mouseR = false; });
 
   // ---------------------------------------------------------------- visuals
   const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
@@ -1019,11 +1026,14 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   // Returns true while the tether drives movement.
   function update(ctx, dt) {
     const keys = ctx.keys;
-    const fireHeld = !!(keys.KeyE || mouseL);
+    const fireHeld = !!(keys.KeyE || mouseL || clickL);
+    clickL = false;
+    tapped = false;
     const zip = !!(keys.KeyQ || mouseR);
     const firePressed = fireHeld && !prevFire;
     if (!fireHeld) fireSpent = false;
-    const fire = fireHeld && !fireSpent; // a press whose swing already ended counts as let go
+    if (zip || (ctx.grounded && hopWait <= 0)) hopCommit = false;
+    const fire = (fireHeld && !fireSpent) || hopCommit; // a press whose swing already ended counts as let go
     const zipPressed = zip && !prevZip;
     prevFire = fireHeld; prevZip = zip;
     const spacePressed = !!keys.Space && !prevSpace;
@@ -1040,16 +1050,29 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
       if (!fire && !zip) { needRepress = false; missArmed = false; }
       if (firePressed || zipPressed) missArmed = true;
+      if (zip || !ctx.grounded || ctx.climbing) groundPress = -1;
+      else if (firePressed) groundPress = 0;
+      else if (groundPress >= 0) {
+        if (fireHeld) groundPress += dt;
+        else { tapped = groundPress < P.TAP_TIME; groundPress = -1; }
+      }
       if ((fire || zip) && !needRepress) {
         if (fire && !zip && ctx.grounded && !ctx.climbing) {
-          if (firePressed) {
-            if (!resources || resources.canSwing()) {
-              ctx.vel.y = P.HOP_V;
-              hopWait = 0.12;
-            } else if (resources.reloading) {
+          if (groundPress >= P.TAP_TIME) {
+            if (resources?.reloading) {
+              groundPress = -1;
               resources.trySpendSwing(handSide());
               missArmed = false;
-            }
+            } else if (!pickAnchor(ctx, _e)) { // nothing to swing from: stay on the ground
+              groundPress = -1;
+              missArmed = false;
+              audio?.miss?.(getCharId(), { side: handSide() });
+            } else if (!resources || resources.canSwing()) {
+              groundPress = -1;
+              ctx.vel.y = P.HOP_V;
+              hopWait = 0.12;
+              hopCommit = true;
+            } // else still in the re-fire beat: hop as soon as it ends
           }
         } else if (hopWait <= 0 && attemptCd <= 0) {
           if (zip && spireOK) {
@@ -1074,10 +1097,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
               attach(ctx, _e, previewBox, zip);
             } else {
               if (resources?.reloading || zip) attemptCd = 0.18;
+              hopCommit = false;
               missArmed = false;
             }
           } else {
             attemptCd = 0.15;
+            hopCommit = false;
             if (missArmed) { missArmed = false; audio?.miss?.(getCharId(), { side: handSide() }); }
           }
         }
@@ -1085,7 +1110,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (!attached) return false;
     }
 
-    if (spacePressed || (spireZipCommitted ? firePressed : (!fire && !zip))) {
+    hopCommit = false;
+    // a web already paid for always catches and tugs, so a quick click is never wasted
+    const pulling = !zipping && (!latched || latchAge < P.MIN_PULL);
+    if (spacePressed || (spireZipCommitted ? firePressed : (!fire && !zip && !pulling))) {
       let isLaunch = false;
       if (spacePressed) {
         needRepress = true; // no re-grab until fire is pressed again
@@ -1523,6 +1551,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     /** Track the buttons while another move owns the body (mantling), without firing. */
     idle(ctx) {
       const keys = ctx.keys;
+      clickL = tapped = hopCommit = false;
+      groundPress = -1;
       prevFire = !!(keys.KeyE || mouseL);
       prevZip = !!(keys.KeyQ || mouseR);
       prevSpace = !!keys.Space;
@@ -1538,6 +1568,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       release(ctx, false);
       needRepress = true;
     },
+    /** True once for a quick LMB / E tap on the ground: combat turns it into a melee hit. */
+    takeTap() { const t = tapped; tapped = false; return t; },
     get active() { return attached; },
     get zipping() { return attached && zipping; },
     get tension() { return tension; },

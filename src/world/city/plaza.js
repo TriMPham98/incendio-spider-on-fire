@@ -46,7 +46,8 @@ export function makeSign(scene, { box, collider }, text, x, y, z, nx, nz) {
   // u runs along the wall, v out of it; bottom is measured from the middle of the sign.
   const panel = (u, bottom, v, pw, ph, pd, color, lit) =>
     box(x + nz * u + nx * v, y + bottom, z - nx * u + nz * v, nx ? pd : pw, ph, nx ? pw : pd, color, lit);
-  panel(0, -h / 2 + 0.02, (depth - 0.02) / 2, w - 0.04, h - 0.04, depth - 0.02, 0x161b26);
+  // The cabinet stops well behind the screen so the two stay apart from across the city
+  panel(0, -h / 2 + 0.02, (depth - 0.1) / 2, w - 0.04, h - 0.04, depth - 0.1, 0x161b26);
   // The glowing rim stands just proud of the screen and wraps the cabinet's front edge.
   const rimD = 0.24,
     rimV = depth + lip - rimD / 2;
@@ -86,7 +87,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
     for (const z of [-27, -9, 9, 28]) {
       const x = s * 32;
       solid(x, 0.18, z, 8, 0.36, 11, 0xb5ad96);
-      box(x, 0.54, z, 7.5, 0.13, 10.5, 0x326044);
+      box(x, 0.54, z, 7.5, 0.1, 10.5, 0x326044); // soil, a little below the lawn
       plantings.tree(x, 0.67, z, rng);
       for (const sign of sides) {
         box(x + sign * 3.85, 0.54, z, 0.28, 0.27, 11, 0xb2a998);
@@ -121,7 +122,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
         geo(feather.translate(x + d * (1.1 - i * 0.08), 5.04 - i * 0.24, 20.72 - i * 0.035), 0xede0c7);
       }
     }
-    for (const y of [0.18, 1.97]) box(x, y, 21, 2.6, 0.22, 2.6, 0xe3d7bf);
+    for (const [y, h] of [[0.18, 0.22], [1.97, 0.25]]) box(x, y, 21, 2.6, h, 2.6, 0xe3d7bf);
     geo(new THREE.TorusGeometry(0.59, 0.046, 6, 32).translate(x, 5.06, 20.74), 0xfec568, true);
     pool(x, 0.2, 22.3, 5, 5, 0xffae54, 0.26);
   }

@@ -62,6 +62,10 @@ const bool = (b) => (b ? 1 : 0);
   swing.update(ctx, 1 / 60);
   check('letting go early still waits out the commit time (s)', res.swingRefireCd, SWING_COMMIT - 0.21, SWING_COMMIT - 0.19);
 
+  // The line tugs briefly before it lets go
+  for (let i = 0; i < 20 && swing.active; i++) swing.update(ctx, 1 / 60);
+  check('early release ends the swing after its tug', bool(swing.active), 0, 0);
+
   // Immediately try to re-fire LMB -> must be blocked during re-fire beat!
   ctx.keys.KeyE = true;
   swing.update(ctx, 1 / 60);

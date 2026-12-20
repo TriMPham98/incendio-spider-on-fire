@@ -38,6 +38,7 @@ export function createCombat({
   resources = null,
   cancelSwing,
   isSwinging,
+  takeMeleeTap,
   onShake,
   onFovKick,
   onCombatHud,
@@ -585,7 +586,8 @@ export function createCombat({
     const fNow = !!keys.KeyF;
     const rNow = !!keys.KeyR;
     const cNow = !!keys.KeyC;
-    const fPressed = fNow && !prevF;
+    const tapped = Boolean(takeMeleeTap?.());
+    const fPressed = (fNow && !prevF) || tapped;
     const rPressed = rNow && !prevR;
     const cPressed = cNow && !prevC;
     prevF = fNow; prevR = rNow; prevC = cNow;

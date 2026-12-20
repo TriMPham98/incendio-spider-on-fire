@@ -299,14 +299,11 @@ export function createJump({
     _burstPos.set(pos.x, pos.y + 0.08, pos.z);
     if (isCharged) {
       vfx.dustBurst?.(_burstPos, null, 0.75 + 0.75 * charge, 'land');
-      vfx.jumpBurst?.(_burstPos, charId, charge >= 0.72 ? 'air' : 'chain', vel);
-      if (charge >= 0.68) vfx.slipstreamBurst?.(pos, vel, charId, 0.55 + 0.45 * charge);
       audio.jump?.(charId, 'charge', { charge });
       onFovKick?.(profile.fovKickGround + 4.8 * charge);
       onShake?.(0.03 + 0.065 * charge);
     } else if (chain >= 1) {
       vfx.dustBurst?.(_burstPos, null, 0.55 + 0.12 * chain, 'land');
-      vfx.jumpBurst?.(_burstPos, charId, 'chain', vel);
       audio.jump?.(charId, 'chain', { chainLevel: chain });
       onFovKick?.(profile.fovKickGround + chain * 1.15);
       onShake?.(0.025 + 0.01 * chain);
@@ -343,8 +340,6 @@ export function createJump({
     calloutText = 'Point Launch!';
     calloutTimer = 0.95;
 
-    _burstPos.set(pos.x, pos.y + 0.25, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'air', vel);
     audio.vault?.(charId);
     audio.jump?.(charId, 'air');
     onFovKick?.(9.5);
@@ -442,8 +437,6 @@ export function createJump({
     sameWallUsed = false;
 
     startTrick(profile.springTrick);
-    _burstPos.set(pos.x, pos.y + 0.25, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'boost', vel);
     audio.jump?.(charId, 'wall');
     onFovKick?.(profile.fovKickAir);
     onShake?.(profile.shakeAir);
@@ -596,12 +589,7 @@ export function createJump({
       calloutText = `${profile.airLabel} · Slingshot`;
       calloutTimer = 0.85;
     }
-    _burstPos.set(pos.x, pos.y + 0.3, pos.z);
-    vfx.jumpBurst?.(_burstPos, charId, 'air', vel);
-    if (env?.kind === 'ground') {
-      vfx.dustBurst?.(env.a, env.nA, 0.95, 'land');
-      vfx.triggerShockwave?.(env.a, charId, 2.8, 0.42, false);
-    }
+    if (env?.kind === 'ground') vfx.dustBurst?.(env.a, env.nA, 0.95, 'land');
     audio.jump?.(charId, 'air', { envKind: env?.kind ?? 'none', envAnchor: env?.a ?? null });
     onFovKick?.(profile.fovKickAir + (env?.kind === 'slingshot' ? 1.8 : env?.kind === 'web' ? 0.9 : 0));
     onShake?.(profile.shakeAir + (env?.kind === 'slingshot' ? 0.025 : 0));

@@ -100,7 +100,7 @@ export function dressStreets(scene, { box, geo, pool, collider }) {
     function panel(u, y, v, w, h, d, col, lit = false) {
       box(x + nz * u + nx * v, y, z - nx * u + nz * v, nx ? d : w, h, nx ? w : d, col, lit);
     }
-    panel(0, 3.96, 0.17, 12, 1.24, 0.38, iron);
+    panel(0, 3.96, 0.18, 12, 1.24, 0.36, iron);
     labels.place(index, x + nx * 0.38, 4.57, z + nz * 0.38, FASCIA.w, FASCIA.h, angle);
     panel(0, 3.64, 0.84, 12, 0.23, 1.7, awning);
     panel(0, 3.37, 1.64, 12, 0.45, 0.13, awning);

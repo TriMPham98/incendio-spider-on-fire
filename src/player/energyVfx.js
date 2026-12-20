@@ -3,18 +3,15 @@ import { getCharacterStyle } from './attackData.js';
 
 // ===========================================================================
 // Animated per-hero energy: Miles venom lightning, Gwen silk ribbons, Noir ink,
-// Peter web strands, Incendio flame. One shader body, four shapes:
+// Peter web strands, Incendio flame. One shader body, three shapes:
 //   RIBBON  melee slash trails and spin bands (uv.x along the strike)
 //   DISC    ground shockwaves, and camera-facing impact flashes (BILLBOARD)
-//   PLUME   strands thrown from the feet on a jump (billboarded in the vertex shader)
 //   DOME    area-special shell
 // Output is premultiplied: rgb alone adds light, alpha darkens. That lets ink and
 // dark tails show up without switching blend modes.
 // ===========================================================================
 
 const STYLE_INDEX = { miles: 0, gwen: 1, noir: 2, peter: 3, incendio: 4 };
-const PLUME_STRANDS = 9;
-const PLUME_SEGS = 18;
 
 const VERT = /* glsl */ `
   uniform int uStyle;
@@ -24,41 +21,13 @@ const VERT = /* glsl */ `
   varying vec3 vPos;
   varying vec3 vN;
   varying vec3 vView;
-  varying float vStrand;
-
-  #ifdef PLUME
-  attribute vec4 aStrand; // angle, spread, length, id
-  attribute vec2 aAlong;  // t, side
-  vec3 strandAt(float t) {
-    float ang = aStrand.x + uSeed;
-    float spread = aStrand.y;
-    float len = aStrand.z;
-    if (uStyle == 1) { ang += t * 4.2; spread *= 0.8; }             // silk winds round the launch line
-    if (uStyle == 2) { ang += sin(t * 3.0 + aStrand.w) * 0.5; spread *= 1.35; len *= 0.8; }
-    if (uStyle == 4) { ang += sin(t * 7.0 - uTime * 9.0 + aStrand.w * 2.0) * 0.22; }
-    float out_ = 0.1 + spread * pow(t, 0.75);
-    return vec3(cos(ang) * out_, -len * t, sin(ang) * out_);
-  }
-  #endif
 
   void main() {
     vUv = uv;
     vPos = position;
     vN = normalize(normalMatrix * normal);
-    vStrand = 0.0;
     vec4 mv;
-    #if defined(PLUME)
-      float t = aAlong.x;
-      vec4 a = modelViewMatrix * vec4(strandAt(t), 1.0);
-      vec4 b = modelViewMatrix * vec4(strandAt(t + 0.03), 1.0);
-      vec3 side = normalize(cross(b.xyz - a.xyz, a.xyz) + vec3(1e-5, 0.0, 0.0));
-      float scale = length(modelMatrix[0].xyz);
-      float width = uStyle == 2 ? 0.2 : uStyle == 4 ? 0.17 : 0.13;
-      a.xyz += side * aAlong.y * width * scale * (0.55 + 0.45 * sin(3.14159 * min(1.0, t + 0.2)));
-      mv = a;
-      vUv = vec2(t, aAlong.y * 0.5 + 0.5);
-      vStrand = aStrand.w;
-    #elif defined(BILLBOARD)
+    #ifdef BILLBOARD
       mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
       float s = length(modelMatrix[0].xyz);
       mv.xy += position.xz * s;
@@ -89,7 +58,6 @@ const FRAG = /* glsl */ `
   varying vec3 vPos;
   varying vec3 vN;
   varying vec3 vView;
-  varying float vStrand;
 
   const float TAU = 6.2831853;
 
@@ -114,11 +82,11 @@ const FRAG = /* glsl */ `
   float halo(float d, float w) { return w / (abs(d) + w); }
 
   // core = white-hot, glow = hero color, ink = darkening. x along, y across (-1..1).
-  vec3 strip(float x, float y, float id) {
+  vec3 strip(float x, float y) {
     float core = 0.0, glow = 0.0, ink = 0.0;
     float edge = 1.0 - smoothstep(0.7, 1.0, abs(y));
     if (uStyle == 0) {
-      float beat = floor(uTime * 22.0) * 13.0 + id * 31.0;
+      float beat = floor(uTime * 22.0) * 13.0;
       float d = y - jag(x * 9.0, 997.0, beat) * 0.5;
       float e = y - jag(x * 14.0, 997.0, beat + 57.0) * 0.8;
       core = line(d, 0.15) + line(e, 0.07) * 0.6;
@@ -126,23 +94,23 @@ const FRAG = /* glsl */ `
     } else if (uStyle == 1) {
       for (int i = 0; i < 4; i++) {
         float k = float(i);
-        float c = sin(x * (7.0 + k) - uTime * 7.0 + k * 1.7 + id) * (0.28 + 0.14 * k);
+        float c = sin(x * (7.0 + k) - uTime * 7.0 + k * 1.7) * (0.28 + 0.14 * k);
         core += line(y - c, 0.055) * 0.75;
         glow += halo(y - c, 0.05) * 0.3;
       }
       glow += (0.5 + 0.5 * sin(x * 9.0 - uTime * 7.0 + y * 3.0)) * 0.28;
     } else if (uStyle == 2) {
-      float n = fbm(vec2(x * 5.0 - uTime * 2.2 + id * 5.0, y * 1.6 + id)) + (1.0 - abs(y)) * 0.45;
+      float n = fbm(vec2(x * 5.0 - uTime * 2.2, y * 1.6)) + (1.0 - abs(y)) * 0.45;
       ink = smoothstep(0.6, 0.78, n);
       core = smoothstep(0.54, 0.6, n) * (1.0 - smoothstep(0.62, 0.72, n)) * 0.6;
       glow = core * 0.5;
     } else if (uStyle == 3) {
-      float sway = sin(x * 8.0 - uTime * 10.0 + id) * 0.08;
+      float sway = sin(x * 8.0 - uTime * 10.0) * 0.08;
       float cell = fract(x * 11.0 + y * y * 0.35) - 0.5; // cross threads sag between the long ones
       core = line(y - sway, 0.07) + line(abs(y) - 0.68 - sway, 0.07) + line(cell, 0.1) * step(abs(y), 0.7) * 0.7;
       glow = halo(abs(y) - 0.68, 0.1) * 0.55 + halo(y, 0.1) * 0.35;
     } else {
-      float n = fbm(vec2(x * 6.0 - uTime * 5.0 + id * 3.0, y * 2.2 - uTime * 1.5));
+      float n = fbm(vec2(x * 6.0 - uTime * 5.0, y * 2.2 - uTime * 1.5));
       float heat = (1.0 - abs(y)) * 0.75 + n * 0.85 - 0.35;
       core = smoothstep(0.55, 0.8, heat);
       glow = smoothstep(0.16, 0.5, heat) * 1.1;
@@ -211,29 +179,19 @@ const FRAG = /* glsl */ `
     float shift = 0.0; // 0 at the leading edge, 1 in the tail
     float fade = 1.0;
 
-    #if defined(RIBBON) || defined(PLUME)
+    #ifdef RIBBON
       float y = vUv.y * 2.0 - 1.0;
       float x = uDir > 0.0 ? vUv.x : 1.0 - vUv.x;
-      #ifdef PLUME
-        float head = (1.0 - pow(1.0 - uProgress, 2.2)) * 1.5;
-        float lag = head - x;
-        float tail = 0.95;
-        fade = smoothstep(0.0, 0.1, x) * (1.0 - smoothstep(0.5, 1.0, uProgress));
-      #else
-        float head = uWrap > 0.5 ? uProgress * 1.6 : (1.0 - pow(1.0 - uProgress, 1.7)) * 1.55;
-        float lag = uWrap > 0.5 ? fract(head - x) : head - x;
-        float tail = uWrap > 0.5 ? 0.95 : 0.7;
-      #endif
+      float head = uWrap > 0.5 ? uProgress * 1.6 : (1.0 - pow(1.0 - uProgress, 1.7)) * 1.55;
+      float lag = uWrap > 0.5 ? fract(head - x) : head - x;
+      float tail = uWrap > 0.5 ? 0.95 : 0.7;
       float k = clamp(lag / tail, 0.0, 1.0);
       shift = k;
       float env = smoothstep(0.0, 0.035, lag) * (1.0 - k);
       // Pointed at the leading tip, narrowing again behind it
       y /= mix(1.0, 0.45, k) * sqrt(smoothstep(0.0, 0.16, lag) + 0.002);
-      #ifdef PLUME
-        y /= sqrt(smoothstep(0.0, 0.25, 1.0 - x) + 0.002);
-      #endif
       if (env <= 0.003 || abs(y) > 1.0) discard;
-      e = strip(x * uTile, y, vStrand);
+      e = strip(x * uTile, y);
       float lead = exp(-lag * 16.0) * (1.0 - y * y);
       e.x += lead * (uStyle == 2 ? 0.25 : 0.7);
       e.z += k * (1.0 - abs(y)) * uDark;
@@ -365,38 +323,6 @@ function spinGeometry() {
   });
 }
 
-function plumeGeometry() {
-  const n = PLUME_STRANDS * (PLUME_SEGS + 1) * 2;
-  const strand = new Float32Array(n * 4);
-  const along = new Float32Array(n * 2);
-  const idx = [];
-  let v = 0;
-  for (let s = 0; s < PLUME_STRANDS; s++) {
-    // Uneven lengths and spreads, fixed here; uSeed turns the whole set per burst
-    const ang = (s / PLUME_STRANDS) * Math.PI * 2 + Math.sin(s * 5.1) * 0.3;
-    const spread = 0.28 + 0.3 * Math.abs(Math.sin(s * 2.3 + 0.4));
-    const len = 0.62 + 0.38 * Math.abs(Math.cos(s * 1.9));
-    for (let i = 0; i <= PLUME_SEGS; i++) {
-      for (const side of [-1, 1]) {
-        strand.set([ang, spread, len, s], v * 4);
-        along.set([i / PLUME_SEGS, side], v * 2);
-        v++;
-      }
-      if (i < PLUME_SEGS) {
-        const a = v - 2;
-        idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-      }
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-  g.setAttribute('aStrand', new THREE.BufferAttribute(strand, 4));
-  g.setAttribute('aAlong', new THREE.BufferAttribute(along, 2));
-  g.setIndex(idx);
-  return g;
-}
-
-const _up = new THREE.Vector3(0, 1, 0);
 const _white = new THREE.Color(0xffffff);
 const _tmp = new THREE.Color();
 
@@ -405,13 +331,12 @@ export function createEnergyVfx(scene) {
   const geos = {
     slash: slashGeometry(),
     spin: spinGeometry(),
-    plume: plumeGeometry(),
     dome: new THREE.SphereGeometry(1, 32, 20),
     disc: discGeo,
     flash: discGeo,
   };
   const defines = {
-    slash: { RIBBON: 1 }, spin: { RIBBON: 1 }, plume: { PLUME: 1 },
+    slash: { RIBBON: 1 }, spin: { RIBBON: 1 },
     dome: { DOME: 1 }, disc: { DISC: 1 }, flash: { DISC: 1, BILLBOARD: 1 },
   };
   const all = [];
@@ -422,7 +347,7 @@ export function createEnergyVfx(scene) {
     mesh.visible = false;
     mesh.renderOrder = 3;
     // The vertex shader moves these away from their stored bounds
-    if (shape === 'plume' || shape === 'flash') mesh.frustumCulled = false;
+    if (shape === 'flash') mesh.frustumCulled = false;
     scene.add(mesh);
     all.push(mesh);
     return { mesh, u: mesh.material.uniforms, age: 1, dur: 0 };
@@ -433,24 +358,17 @@ export function createEnergyVfx(scene) {
   // Timed shapes stay where they were spawned
   const pools = {
     disc: [make('disc'), make('disc')],
-    plume: [make('plume'), make('plume'), make('plume')],
     flash: [make('flash'), make('flash'), make('flash'), make('flash')],
   };
-  const cursor = { disc: 0, plume: 0, flash: 0 };
+  const cursor = { disc: 0, flash: 0 };
 
-  function paint(u, charId, jump = false) {
+  function paint(u, charId) {
     const st = getCharacterStyle(charId);
     u.uStyle.value = STYLE_INDEX[st.id];
     u.uA.value.setHex(st.primaryHex);
     u.uB.value.setHex(st.id === 'noir' ? st.accentHex : st.secondaryHex);
     u.uInk.value.setHex(0x08080c);
     u.uDark.value = st.id === 'noir' ? 0.5 : 0.28;
-    if (jump && st.id === 'miles') {
-      // Miles jumps in suit crimson and black; gold and cyan stay with his attacks
-      u.uA.value.setHex(st.accentHex);
-      u.uB.value.setHex(0x5a0810);
-      u.uDark.value = 0.75;
-    }
     u.uHot.value.copy(u.uA.value).lerp(_white, 0.6);
     if (st.id === 'incendio') {
       // Fire leads yellow and cools through orange to red
@@ -460,9 +378,9 @@ export function createEnergyVfx(scene) {
     }
   }
 
-  function spawn(kind, origin, charId, size, dur, jump) {
+  function spawn(kind, origin, charId, size, dur) {
     const e = pools[kind][cursor[kind]++ % pools[kind].length];
-    paint(e.u, charId, jump);
+    paint(e.u, charId);
     e.u.uSeed.value = Math.random() * 10;
     e.u.uProgress.value = 0;
     e.age = 0;
@@ -476,16 +394,11 @@ export function createEnergyVfx(scene) {
   return {
     /** Wave spreading along the ground. */
     groundWave(origin, charId, radius, dur) {
-      spawn('disc', origin, charId, radius, dur, false);
-    },
-    /** Strands thrown out opposite to `launch` (unit vector). */
-    plume(origin, charId, launch, size, dur) {
-      const e = spawn('plume', origin, charId, size, dur, true);
-      e.mesh.quaternion.setFromUnitVectors(_up, launch);
+      spawn('disc', origin, charId, radius, dur);
     },
     /** Short camera-facing flash where a blow lands. */
     flash(origin, charId, size, dur) {
-      spawn('flash', origin, charId, size, dur, false);
+      spawn('flash', origin, charId, size, dur);
     },
     /** Show a held shape this frame; returns its mesh to be placed. */
     hold(kind, slot, charId, progress, { opacity = 1, dir = 1, tile = 1 } = {}) {
@@ -501,8 +414,7 @@ export function createEnergyVfx(scene) {
       mesh.visible = true;
       return mesh;
     },
-    /** `move` is how far the hero travelled this frame. */
-    update(dt, move) {
+    update(dt) {
       time += dt;
       for (const kind in held) for (const e of held[kind]) e.mesh.visible = false;
       for (const kind in pools) {
@@ -512,9 +424,6 @@ export function createEnergyVfx(scene) {
           if (e.age >= e.dur) { e.mesh.visible = false; continue; }
           e.u.uProgress.value = e.age / e.dur;
           e.u.uTime.value = time;
-          // Jump strands are dragged along at first, then left behind; otherwise a fast
-          // leap leaves them below the screen before they can be seen
-          if (kind === 'plume') e.mesh.position.addScaledVector(move, 1 - 0.4 * (e.age / e.dur));
         }
       }
     },

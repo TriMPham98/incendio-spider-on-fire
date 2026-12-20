@@ -339,6 +339,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     resources,
     cancelSwing: () => swing.cancel(ctx),
     isSwinging: () => swing.active,
+    takeMeleeTap: () => swing.takeTap(),
     onShake: (amt) => { shake = Math.max(shake, amt); },
     onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
     onCombatHud: (state) => {
@@ -1098,7 +1099,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (ok) {
       resources.onPointLaunch();
       releaseLag = 1.0;
-      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
       onTimePulse?.(0.042, 0.38);
     }
     return ok;
@@ -1588,7 +1588,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     attackVfx.dustBurst(pos, _dustDir, isLandingSave ? 1.05 : 0.7, 'roll');
     fovKick = Math.max(fovKick, isLandingSave ? 5.8 : 4.2);
     shake = Math.max(shake, isLandingSave ? 0.06 : 0.035);
-    if (isLandingSave) attackVfx.jumpBurst?.(pos, skin.wanted, 'chain', vel);
     resources.onDodge(isLandingSave);
   }
 
@@ -2018,7 +2017,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       fovKick = Math.max(fovKick, 7.5);
       shake = Math.max(shake, 0.075);
       releaseLag = Math.max(releaseLag, 0.9);
-      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 0.85);
       onTimePulse?.(0.032, 0.50);
     }
     if (swing.heavyCatchCount !== seenHeavyCatch) {
@@ -2032,8 +2030,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       fovKick = Math.max(fovKick, 9);
       shake = Math.max(shake, 0.08);
       releaseLag = Math.max(releaseLag, 1.0);
-      attackVfx.jumpBurst?.(pos, skin.wanted, 'chain', vel);
-      attackVfx.slipstreamBurst(pos, vel, skin.wanted, 1.0);
       onTimePulse?.(0.038, 0.42);
     }
     const plWin = Boolean(swing.pointLaunchWindow);

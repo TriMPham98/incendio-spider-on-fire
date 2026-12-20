@@ -128,10 +128,10 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     // Twin bell towers, openwork crowns and crocketed corner pinnacles.
     const x = s * 11.6;
     masonry(x, 1.38, 12, 7.6, 36.62, 8, pearl);
-    for (const y of [2, 10, 21, 23, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
+    for (const y of [2, 10.03, 21, 23.03, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
     for (const dx of [-3.5, 3.5])
       for (const z of [8, 16]) {
-        solid(x + dx, 1.38, z, 1, 38, 1, ivory);
+        solid(x + dx, 1.36, z, 1, 38.02, 1, ivory);
         pinnacle(x + dx, 39, z, 0.84, 5, true);
       }
     for (let i = 0; i < 4; i++) {
@@ -201,7 +201,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       geo(new THREE.TubeGeometry(rib, 12, 0.29, 6), ivory);
     }
     // Pitched copper roof. Its collider steps track the top face and are low enough to walk up.
-    beam([0, 32, -7], [15 * s, 23, -7], 0.55, slate, 44);
+    beam([0, 32, -7.05], [15 * s, 23, -7.05], 0.55, slate, 43.7); // ends inside both gables
     // Standing seams follow the copper pitch. Keep the metal below the
     // traversal tolerance so the existing stairs remain the walkable surface.
     for (let i = 0; i < 35; i++) {
@@ -233,11 +233,14 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       solid(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
     }
   }
-  masonry(0, 23, -7, 30, 0.4, 44, trim);
-  for (const z of [-29, 14.5]) {
+  // Drawn just inside the walls, gables and roof, which would otherwise share its faces
+  stonework.stone(0, 23, -7.02, 29.9, 0.42, 43.86, trim);
+  collider(0, 23, -7, 30, 0.4, 44);
+  // The back gable stands proud of the wall below it and the roof slab that ends at the same place
+  for (const z of [-29.06, 14.5]) {
     const gable = new THREE.Shape();
-    gable.moveTo(-15, 23);
-    gable.lineTo(15, 23);
+    gable.moveTo(-15, 22.98);
+    gable.lineTo(15, 22.98);
     gable.lineTo(0, 32);
     gable.closePath();
     geo(new THREE.ExtrudeGeometry(gable, { depth: 0.45, bevelEnabled: false }).translate(0, 0, z), ivory);
@@ -294,7 +297,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     for (const dx of [-2.78, 0, 2.78]) {
       const x = s * 11.6 + dx;
       solid(x, 2, 16.2, 0.28, 35, 0.38, ivory);
-      for (const y of [2, 9.8, 21, 23, 35.7, 37.4]) box(x, y, 16.36, 0.61, 0.36, 0.56, trim);
+      for (const y of [1.97, 9.8, 20.97, 22.97, 35.7, 37.4]) box(x, y, 16.36, 0.61, 0.36, 0.56, trim);
     }
     for (const y of [2.6, 10.5, 22.5, 36.5]) {
       box(s * 11.6, y, 12, 8.5, 0.14, 8.9, trim);

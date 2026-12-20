@@ -121,7 +121,8 @@
   padding: clamp(60px, 9vh, 84px) clamp(16px, 3vw, 48px) clamp(14px, 4vh, 40px) clamp(20px, 2.4vw, 36px);
   scrollbar-width: thin; scrollbar-color: var(--text-dim) transparent;
 }
-.menu-section { width: 100%; margin: auto 0 auto auto; }
+#game-menu:not(.title-mode) .menu-pane { cursor: pointer; } /* the game behind it: click to resume */
+.menu-section { width: 100%; margin: auto 0 auto auto; cursor: default; }
 #menu-sec-settings { max-width: 600px; }
 #menu-sec-suit { max-width: 470px; }
 #menu-sec-controls { max-width: 1060px; }

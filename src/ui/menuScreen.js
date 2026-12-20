@@ -335,6 +335,24 @@ export function createMenuScreen({
     close({ lockPointer: true });
   }
 
+  // Clicking the game showing behind the pause menu resumes it. The press has to start there too:
+  // letting go of a slider drag over the game also ends in a click on this background.
+  let pressedGame = false;
+  function isGameArea(e) {
+    if (currentMode !== 'game' || e.button !== 0) return false;
+    if (e.target === pane) return e.offsetX < pane.clientWidth; // not its scrollbar
+    return e.target === menuEl || e.target === pane?.parentElement;
+  }
+
+  function onMenuPointerDown(e) {
+    pressedGame = isGameArea(e);
+  }
+
+  function onMenuClick(e) {
+    if (isOpen && pressedGame && isGameArea(e)) close({ lockPointer: true });
+    pressedGame = false;
+  }
+
   function onRespawnClick() {
     onRespawn?.();
     close({ lockPointer: true });
@@ -459,6 +477,8 @@ export function createMenuScreen({
 
   menuEl.addEventListener('input', onRangeInput);
   menuEl.addEventListener('keydown', onMenuKeyDown);
+  menuEl.addEventListener('pointerdown', onMenuPointerDown);
+  menuEl.addEventListener('click', onMenuClick);
   rail?.addEventListener('click', onSectionClick);
   closeBtn?.addEventListener('click', onCloseClick);
   backTitleBtn?.addEventListener('click', onCloseClick);
@@ -485,6 +505,8 @@ export function createMenuScreen({
     menuEl.removeEventListener('input', onRangeInput);
     fullscreen.destroy();
     menuEl.removeEventListener('keydown', onMenuKeyDown);
+    menuEl.removeEventListener('pointerdown', onMenuPointerDown);
+    menuEl.removeEventListener('click', onMenuClick);
     rail?.removeEventListener('click', onSectionClick);
     closeBtn?.removeEventListener('click', onCloseClick);
     backTitleBtn?.removeEventListener('click', onCloseClick);

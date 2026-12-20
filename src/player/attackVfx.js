@@ -15,10 +15,10 @@ import {
 
 // ===========================================================================
 // Per-character 3D combat VFX & grounded traversal contact VFX:
-//   - Animated per-hero slash trails, spin bands, ground waves, jump plumes and
+//   - Animated per-hero slash trails, spin bands, ground waves and
 //     impact flashes (energyVfx.js). Only slams, spins and area specials get a ring.
 //   - Realistic braided 3D Web Sling & Pull silk strands + silk snare wrap
-//   - Pooled character-themed spark/silk/ink/slipstream particle bursts
+//   - Pooled character-themed spark/silk/ink particle bursts
 //   - Pooled matte concrete/asphalt dust & grit particles (NormalBlending)
 // Zero per-frame allocations on the hot path.
 // ===========================================================================
@@ -107,7 +107,7 @@ export function createAttackVfx(scene, grid = null) {
   snareGroup.visible = false;
   scene.add(snareGroup);
 
-  // ---- Pooled impact / combat / slipstream particles
+  // ---- Pooled impact / combat particles
   const pPos = new Float32Array(MAX_PARTICLES * 3);
   const pCol = new Float32Array(MAX_PARTICLES * 3);
   const pVel = new Float32Array(MAX_PARTICLES * 3);
@@ -203,7 +203,6 @@ export function createAttackVfx(scene, grid = null) {
   const _rootVel = new THREE.Vector3();
   const _move = new THREE.Vector3();
   const _lastGround = new THREE.Vector3(0, -1000, 0);
-  const _launch = new THREE.Vector3();
   const _nrm = new THREE.Vector3();
   const _tanU = new THREE.Vector3();
   const _tanV = new THREE.Vector3();
@@ -413,54 +412,6 @@ export function createAttackVfx(scene, grid = null) {
     }
   }
 
-  function slipstreamBurst(origin, vel, charId, strength = 1) {
-    if (!origin) return;
-    const st = getCharacterStyle(charId);
-    const s = Math.min(1.8, Math.max(0.3, strength));
-    // Trail direction is -vel (or fallback straight down if stationary)
-    if (vel) {
-      _dir.copy(vel);
-      if (_dir.lengthSq() < 1e-4) _dir.set(0, 1, 0);
-      else _dir.normalize();
-    } else {
-      _dir.set(0, 1, 0);
-    }
-    _dir.negate();
-    buildBasis(_dir);
-
-    const count = Math.min(18, Math.max(12, Math.round(11 + 5 * Math.min(1.4, s))));
-    const baseSp = 3.2 + 3.0 * Math.min(1.3, s);
-    for (let k = 0; k < count; k++) {
-      const i = pCursor++ % MAX_PARTICLES;
-      const ang = (k / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
-      const rad = 0.16 + Math.random() * 0.42;
-      const cu = Math.cos(ang);
-      const cv = Math.sin(ang);
-      pPos[i * 3] = origin.x + (_tanU.x * cu + _tanV.x * cv) * rad + _dir.x * (Math.random() * 0.25);
-      pPos[i * 3 + 1] = origin.y + (_tanU.y * cu + _tanV.y * cv) * rad + _dir.y * (Math.random() * 0.25);
-      pPos[i * 3 + 2] = origin.z + (_tanU.z * cu + _tanV.z * cv) * rad + _dir.z * (Math.random() * 0.25);
-
-      const trailSp = baseSp * (0.55 + Math.random() * 0.75);
-      const flare = (0.35 + Math.random() * 0.55) * (0.8 + 0.2 * s);
-      pVel[i * 3] = _dir.x * trailSp + (_tanU.x * cu + _tanV.x * cv) * flare;
-      pVel[i * 3 + 1] = _dir.y * trailSp + (_tanU.y * cu + _tanV.y * cv) * flare;
-      pVel[i * 3 + 2] = _dir.z * trailSp + (_tanU.z * cu + _tanV.z * cv) * flare;
-
-      const life = 0.16 + Math.random() * 0.14;
-      pLife[i] = life;
-      pMax[i] = life;
-      pGrav[i] = 1.6;
-      pDrag[i] = 4.2;
-
-      // Blend character tint toward crisp silk/air white so it reads as kinetic air, not sparks
-      const src = (k & 1) ? st.particleAltRgb : st.particleRgb;
-      const mixW = (k % 3 === 0) ? 0.65 : 0.35;
-      pRgb[i * 3] = (src[0] * (1 - mixW) + 0.92 * mixW) * 0.85;
-      pRgb[i * 3 + 1] = (src[1] * (1 - mixW) + 0.94 * mixW) * 0.85;
-      pRgb[i * 3 + 2] = (src[2] * (1 - mixW) + 0.98 * mixW) * 0.85;
-    }
-  }
-
   /** Ground slam: a wave that spreads along the floor from `origin`. */
   function triggerShockwave(origin, charId, maxRadius = 3.5, duration = 0.5, emitParticles = true) {
     energy.groundWave(origin, charId, maxRadius * 1.1, duration);
@@ -470,22 +421,6 @@ export function createAttackVfx(scene, grid = null) {
   /** A blow landing on a body or a wall. */
   function impact(origin, charId, size = 0.9) {
     energy.flash(origin, charId, size, 0.14 + size * 0.08);
-  }
-
-  /** Strands kicked out of the feet, away from where the hero is heading. No sparks on any jump. */
-  function jumpBurst(origin, charId, kind = 'ground', vel = null) {
-    if (kind === 'ground') return;
-    _launch.copy(vel ?? _wUp);
-    if (kind === 'chain') {
-      // Pushing off a surface: stream back along it instead of down through it
-      _launch.y = 0;
-      if (_launch.lengthSq() < 1) _launch.set(0, -1, 0); // standing: the floor hides anything thrown down
-      else _launch.normalize().setY(-0.22);
-    }
-    if (_launch.lengthSq() < 1e-4) _launch.copy(_wUp);
-    _launch.normalize();
-    if (kind === 'air' || kind === 'charge') energy.plume(origin, charId, _launch, 2.3, 0.42);
-    else energy.plume(origin, charId, _launch, 1.5, 0.3);
   }
 
   function renderWebStrand(slot, handObj, target, style, u, pullPeak, sideSign) {
@@ -650,7 +585,7 @@ export function createAttackVfx(scene, grid = null) {
     _move.subVectors(rootPos, _prevRoot);
     if (_move.lengthSq() > 16) _move.set(0, 0, 0); // respawn or teleport
     _prevRoot.copy(rootPos);
-    energy.update(dt, _move);
+    energy.update(dt);
     if (dt > 0) _rootVel.copy(_move).divideScalar(dt);
     if (grounded) _lastGround.copy(rootPos);
     pullSplats.update(dt);
@@ -868,7 +803,7 @@ export function createAttackVfx(scene, grid = null) {
       lastBurstKey = '';
     }
 
-    // 2b. Active jump trick VFX (plume on remote air/chain trick start + environmental web-snap / slingshot strands!)
+    // 2b. Active jump trick VFX (dust on a remote push-off + environmental web-snap / slingshot strands!)
     const jumpSpec = jump ? getJumpTrick(jump.id) : null;
     if (jumpSpec) {
       const jKey = `${jump.id}:${jump.seq ?? 0}`;
@@ -876,14 +811,7 @@ export function createAttackVfx(scene, grid = null) {
       const env = jump.env;
       if (jKey !== lastJumpBurstKey) {
         lastJumpBurstKey = jKey;
-        if (jump.remote) {
-          _p.set(rootPos.x, rootPos.y + 0.25, rootPos.z);
-          jumpBurst(_p, jStyle.id, jumpSpec.kind, _rootVel);
-          if (env?.kind === 'ground') {
-            dustBurst(env.a, env.nA, 0.95, 'land');
-            triggerShockwave(env.a, jStyle.id, 2.8, 0.42, false);
-          }
-        }
+        if (jump.remote && env?.kind === 'ground') dustBurst(env.a, env.nA, 0.95, 'land');
       }
       if (!atkSpec && env && gauntlets && (env.kind === 'web' || env.kind === 'slingshot')) {
         const ju = Math.min(1, Math.max(0, jump.u ?? 0));
@@ -940,5 +868,5 @@ export function createAttackVfx(scene, grid = null) {
     dustGeo.dispose(); dustMat.dispose();
   }
 
-  return { update, burst, dustBurst, slipstreamBurst, triggerShockwave, impact, jumpBurst, dispose };
+  return { update, burst, dustBurst, triggerShockwave, impact, dispose };
 }
