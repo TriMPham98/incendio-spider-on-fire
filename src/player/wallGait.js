@@ -163,13 +163,15 @@ export function createWallGait() {
       upR.set(-right.x * sr, cr, -right.z * sr);
       const sc = opts?.scale ?? 1;
       // going sideways both hands and feet widen cleanly so the trailing limb closes up without crossing its partner
-      const across01 = moving ? Math.abs(side * cr + up * sr) / speed : 0;
+      // (kept through a stop, so the holds it was resting on do not drift out of reach)
+      const across01 = moving ? Math.abs(side * cr + up * sr) / speed : spread;
       spread += (across01 - spread) * (1 - Math.exp(-dt * (across01 > spread ? 14 : 6)));
       for (const l of limbs) {
         const base = l.isHand ? (opts?.handX ?? Math.abs(l.x)) : (opts?.footX ?? Math.abs(l.x));
         const wide = l.isHand ? SIDE_HAND : SIDE_FOOT;
         const bx = (base + (Math.max(base, wide) - base) * spread) * l.side * sc;
-        const by = (l.isHand ? (opts?.handY ?? l.y) : (opts?.footY ?? l.y));
+        // and the hands reach higher, so the one the body closes on never folds up under its own shoulder
+        const by = (l.isHand ? (opts?.handY ?? l.y) + 0.24 * spread * spread : (opts?.footY ?? l.y));
         const y = (by - CENTRE) * sc;
         l.home.copy(root).addScaledVector(rightR, bx).addScaledVector(upR, y);
         l.home.y += CENTRE;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
-import { animate, buildHero, MOVE, BAR_SWEEP } from '../src/player/hero.js';
+import { animate, buildHero, MOVE, BAR_RADIUS, BAR_SWEEP } from '../src/player/hero.js';
 import { getAttack } from '../src/player/attackData.js';
 import { createCharacterSkin } from '../src/player/characterRig.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
@@ -241,6 +241,7 @@ function checkTransitions(rig, root, skin, feet, charId, fps) {
       });
     }
   }
+  rig.group.rotation.y = 0; // the parapet check leaves the hero facing a corner, which no bar is caught from
   play('run', 1.3, () => ({ grounded: true }));
   for (const move of [MOVE.VAULT, MOVE.POLE_L, MOVE.POLE_R, MOVE.BAR]) {
     const grip = root.position.clone();
@@ -249,8 +250,8 @@ function checkTransitions(rig, root, skin, feet, charId, fps) {
     if (move === MOVE.BAR) {
       play('bar reach', 0.4, () => ({ move, moveU: 0, street: { grip, weight: 1 } }));
       play('bar spin', 1, t => {
-        root.position.y = grip.y - 1 - 1.02 * Math.cos(t * BAR_SWEEP);
-        root.position.z = grip.z + 1.02 * Math.sin(t * BAR_SWEEP);
+        root.position.y = grip.y - 1 - BAR_RADIUS * Math.cos(t * BAR_SWEEP);
+        root.position.z = grip.z + BAR_RADIUS * Math.sin(t * BAR_SWEEP);
         return { move, moveU: t, street: { grip, weight: 1 } };
       });
       root.position.set(0, 0, grip.z);

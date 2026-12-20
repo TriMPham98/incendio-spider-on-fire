@@ -165,6 +165,7 @@ const TAU = Math.PI * 2;
 
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
 export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
+export const BAR_RADIUS = 1.2; // m from the bar to the middle of the body
 export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16 };
 export const ROLL_TIME = 0.55;
 

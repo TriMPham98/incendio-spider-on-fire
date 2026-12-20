@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createHand } from './handPoses.js';
+import { addTwistBones, limitArm, limitWrist, spreadRoll } from './armJoints.js';
 import { createBodyContacts } from './bodyContacts.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
 import { addFingerBones } from './fingerBones.js';
@@ -122,6 +123,7 @@ const RIGS = {
       url: `${BASE}models/gwen.glb`,
       height: 1.78,
       armSplay: 0.2,
+      paintedTurn: [0, 0.73], // rad, model right and left: her left arm was painted already rolled
       hips: 'Bip001 Pelvis', head: 'Bip001 Head', armL: n.upperArmL, armR: n.upperArmR,
       limbs: limbs(n), ends: ends(n),
       spine: [
@@ -316,6 +318,20 @@ function relQuat(node, top, out) {
   return out;
 }
 
+// Twist helpers already in a model only ride along rigidly, so their skin goes to the shared twist bones.
+function prepareArms(scene, cfg) {
+  const bones = [];
+  scene.traverse((o) => { if (o.isBone) bones.push(o); });
+  addTwistBones(scene, [[2, 3, 1], [0, 1, 0]].map(([upper, lower, end]) => {
+    const arm = {
+      upper: findBone(bones, cfg.limbs[upper][0]), lower: findBone(bones, cfg.limbs[lower][0]), end: findBone(bones, cfg.ends[end][0]),
+      helpers: { upper: [], lower: [] },
+    };
+    arm.upper.parent.traverse((b) => { if (/twist/i.test(b.name)) arm.helpers[/fore/i.test(b.name) ? 'lower' : 'upper'].push(b); });
+    return arm;
+  }));
+}
+
 const sources = new Map(); // id -> Promise<THREE.Object3D> (pruned scene, never added to a scene)
 
 function loadSource(id) {
@@ -333,6 +349,7 @@ function loadSource(id) {
       for (const o of drop) o.removeFromParent();
       scene.updateMatrixWorld(true);
       cfg.prepare?.(scene);
+      if (cfg !== RIGS.kingpin) prepareArms(scene, cfg);
       return scene;
     });
     p.catch(() => sources.delete(id)); // allow a retry
@@ -423,6 +440,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
     set,
     whenReady: () => pending,
     get id() { return currentId; },
+    get arms() { return current?.arms ?? []; }, // [model right, model left] for armJoints.js
     get wanted() { return wanted; },
     update(dt = 1 / 60, distance = 0) { current?.update(dt, distance); },
     dispose() { token++; detach(); },
@@ -542,6 +560,7 @@ function attach(rig, model, cfg) {
 
   // ---- collarbones: lift past shoulder height and roll forward with the reach, so raised
   // arms do not hinge on a frozen shoulder. The arm bones keep their own model-space rotation.
+  const collarLift = (armUp) => Math.max(0, armUp + 0.45) * 0.39;
   for (const [side, arm, out] of [['L', rig.armR, 1], ['R', rig.armL, -1]]) {
     const bone = findBone(bones, cfg.clavicles[side]);
     if (!bone) continue;
@@ -550,7 +569,7 @@ function attach(rig, model, cfg) {
       rest,
       get: (q) => {
         _a.set(0, -1, 0).applyQuaternion(arm.pivot.quaternion); // where the upper arm points
-        const lift = Math.max(0, _a.y + 0.45) * 0.39 + rig.breath * 0.022;
+        const lift = collarLift(_a.y) + rig.breath * 0.022;
         relQuat(rig.torso, g, q);
         return q.multiply(_q2.setFromEuler(_e.set(0, -out * _a.z * 0.3, out * lift)));
       },
@@ -611,6 +630,11 @@ function attach(rig, model, cfg) {
   for (const arm of arms) {
     arm.lowerPainted = (paintedPose(arm.lower, skinnedMeshes) ?? arm.lower.quaternion.clone()).invert();
     arm.endPainted = (paintedPose(arm.end, skinnedMeshes) ?? arm.end.quaternion.clone()).invert();
+    arm.upperPainted = (paintedPose(arm.upper, skinnedMeshes) ?? arm.upper.quaternion.clone()).invert();
+    arm.upperAlong = arm.lower.position.clone().normalize();
+    arm.paintedTurn = cfg.paintedTurn?.[arms.indexOf(arm)] ?? 0;
+    arm.upperTwist = arm.upper.children.find((b) => b.name === `${arm.upper.name}Roll`);
+    arm.lowerTwist = arm.lower.children.find((b) => b.name === `${arm.lower.name}Roll`);
   }
   // Calibrate each hinge in its own Blender bone frame. The retargeted
   // neutral pose bends around model X, including rigs with rolled bones.
@@ -746,10 +770,40 @@ function attach(rig, model, cfg) {
     mine.multiplyQuaternions(parentQ, bone.quaternion);
     for (const c of bone.children) if (c.isBone) apply(c, mine);
   }
+  // The collarbones above follow the box rig's arms. Once a hand has been put on a wall, a web or a bar, they follow
+  // the arm that is really there: a raised arm on a low collarbone pinches the skin over the shoulder to a neck.
+  const collars = box2side.map((s, i) => ({ bone: findBone(bones, cfg.clavicles[s]), arm: arms[i], box: i === 0 ? rig.armL : rig.armR, out: i === 0 ? -1 : 1, extra: 0 }))
+    .filter(({ bone, arm }) => bone && bone === arm.upper.parent);
+  const chestQ = new THREE.Quaternion(), wristP = new THREE.Vector3(), wristQ = new THREE.Quaternion();
+  function liftCollars(dt) {
+    relQuat(rig.torso, g, chestQ).premultiply(g.getWorldQuaternion(_q));
+    for (const c of collars) {
+      const { bone, arm, box, out } = c;
+      arm.lower.getWorldPosition(_a).sub(arm.upper.getWorldPosition(_b)).normalize().applyQuaternion(_q.copy(chestQ).invert());
+      const extra = collarLift(_a.y) - collarLift(_b.set(0, -1, 0).applyQuaternion(box.pivot.quaternion).y);
+      c.extra += THREE.MathUtils.clamp(extra - c.extra, -8 * dt, 8 * dt);
+      if (Math.abs(c.extra) < 1e-3) continue;
+      arm.end.getWorldPosition(wristP); arm.end.getWorldQuaternion(wristQ);
+      _q.setFromAxisAngle(_a.set(0, 0, 1).applyQuaternion(chestQ), out * c.extra).multiply(bone.getWorldQuaternion(_qf));
+      bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);
+      bone.updateMatrixWorld(true);
+      contacts.reachAgain(arm, wristP, wristQ);
+    }
+  }
+  const twisted = arms.filter((arm) => arm.upperTwist && arm.lowerTwist);
+  // The blend passes through bends no wrist has; take those out without turning the hand faster than the blend may.
+  function settleWrist(arm, dt) {
+    limitWrist(arm);
+    const q = arm.end.quaternion, most = 24.5 * dt;
+    if (arm.shown && arm.shown.angleTo(q) > most) q.copy(arm.shown.rotateTowards(q, most));
+    (arm.shown ??= new THREE.Quaternion()).copy(q);
+    arm.end.updateMatrixWorld(true);
+  }
   let twosAcc = 0;
   let twosInitialized = false;
   return {
     holder,
+    arms: twisted,
     dispose() { suit?.dispose(); },
     update(dt, distance) {
       // Optional Spider-Verse "Animated on Twos" (12fps character pose stepping while camera/city stay 60fps)
@@ -774,7 +828,10 @@ function attach(rig, model, cfg) {
         .applyQuaternion(toRootParent).divideScalar(parentWorldScale.y);
       bobRoot.bone.position.copy(hipRest).add(hipOffset);
       contacts.update(dt);
+      liftCollars(dt);
+      for (const arm of twisted) limitArm(arm);
       blendContacts(dt);
+      for (const arm of twisted) { settleWrist(arm, dt); spreadRoll(arm); }
       contacts.clearFloor();
       for (const { bone, leader, offset } of loose) {
         leader.getWorldQuaternion(_q).multiply(offset);

@@ -1,5 +1,5 @@
 import { Box3, Vector3, MathUtils } from 'three';
-import { BAR_SWEEP, MOVE } from './hero.js';
+import { BAR_RADIUS, BAR_SWEEP, MOVE } from './hero.js';
 import { GRAVITY } from './physics.js';
 
 // The collision solver owns position. Even during a hand-supported move, an
@@ -211,7 +211,7 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
       const phase = Math.max(0, (elapsed - reachTime) / spinTime);
       state.u = phase + 0.18 * Math.sin(phase * Math.PI * 2) / (Math.PI * 2);
       const a = state.u * BAR_SWEEP;
-      target.set(grip.x, grip.y - 1 - 1.02 * Math.cos(a), grip.z + state.barDir * 1.02 * Math.sin(a));
+      target.set(grip.x, grip.y - 1 - BAR_RADIUS * Math.cos(a), grip.z + state.barDir * BAR_RADIUS * Math.sin(a));
       target.lerpVectors(takeoff, target, reach);
       target.y += 0.5 * GRAVITY * elapsed * Math.max(0, reachTime - elapsed);
       weight = MathUtils.smoothstep(reach, 0.65, 1);

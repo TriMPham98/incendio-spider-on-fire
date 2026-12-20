@@ -11,6 +11,7 @@
     "check:click": "node scripts/check-click.mjs",
     "check:resources": "node scripts/check-resources.mjs",
     "check:rigs": "node scripts/check-rigs.mjs",
+    "check:limits": "node scripts/check-limits.mjs",
     "check:motion": "node scripts/check-motion.mjs",
     "check:jump": "node scripts/check-jump.mjs",
     "check:air": "node scripts/check-air.mjs",

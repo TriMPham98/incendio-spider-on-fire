@@ -4,7 +4,7 @@ export const suitSettings = { tier: 0, detail: true, onTwos: false };
 
 // Store a metre-scale rest position and proximity to the nearest folding joint.
 // Geometry is shared across instances. Material state belongs to each wearer.
-function measure(mesh, joints, segments) {
+function measure(mesh, joints, segments, armBones) {
   const geo = mesh.geometry;
   if (geo.hasAttribute('tailoring')) return;
   const count = geo.attributes.position.count;
@@ -15,7 +15,7 @@ function measure(mesh, joints, segments) {
   const compression = new Float32Array(count);
   const data = new THREE.BufferAttribute(new Float32Array(count * 4), 4);
   const shape = new THREE.BufferAttribute(new Float32Array(count * 2), 2);
-  const p = new THREE.Vector3(), delta = new THREE.Vector3();
+  const p = new THREE.Vector3(), delta = new THREE.Vector3(), bones = mesh.skeleton.bones;
   for (let i = 0; i < count; i++) {
     mesh.getVertexPosition(i, p).applyMatrix4(mesh.matrixWorld);
     delta.subVectors(p, hip);
@@ -24,8 +24,12 @@ function measure(mesh, joints, segments) {
       * (1 - smoothstep(Math.abs(delta.x), width * 0.22, width * 0.85))
       * (1 - smoothstep(Math.abs(delta.z), 0.13, 0.16));
     // The same under each arm. Raising it swung the armpit and lat out in an arc, like a bag.
+    // Not along the arm itself: there the bones differ by a roll, and a linear blend of that wrings it thin.
+    let onArm = 0;
+    for (let k = 0; k < 4; k++) if (armBones.has(bones[geo.attributes.skinIndex.getComponent(i, k)])) onArm += geo.attributes.skinWeight.getComponent(i, k);
     for (const shoulder of [joints[4], joints[6]]) {
-      const under = (1 - smoothstep(p.distanceTo(shoulder), 0.2, 0.38)) * (1 - smoothstep(p.y - shoulder.y, 0.04, 0.13));
+      const under = (1 - smoothstep(p.distanceTo(shoulder), 0.2, 0.38)) * (1 - smoothstep(p.y - shoulder.y, 0.04, 0.13))
+        * (1 - smoothstep(onArm, 0.6, 0.95));
       compression[i] = Math.max(compression[i], 0.95 * under);
     }
     let d = 0.16;
@@ -101,6 +105,8 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
       const axis = b.getWorldPosition(new THREE.Vector3()).sub(start);
       return { start, axis, lengthSq: Math.max(axis.lengthSq(), 1e-8), index };
     }));
+  const armBones = new Set();
+  for (const { upper } of limbs.slice(2)) upper.traverse((b) => armBones.add(b));
   const bends = new THREE.Vector4();
   const state = new THREE.Vector4(1, 0, 0, 0);
   const eye = new THREE.Vector4().copy(head.getWorldPosition(new THREE.Vector3()));
@@ -109,7 +115,7 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
   const materials = [];
   for (const mesh of meshes) {
     if (!mesh.material.isMeshStandardMaterial) continue;
-    measure(mesh, joints, segments);
+    measure(mesh, joints, segments, armBones);
     const base = mesh.material;
     const mat = mesh.material = base.clone();
     materials.push({ mesh, mat, base });
