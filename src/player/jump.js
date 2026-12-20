@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getJumpProfile, getJumpTrick } from './jumpData.js';
-import { airKick } from './physics.js';
+import { airKick, GRAVITY } from './physics.js';
 
 // ===========================================================================
 // Fluid, character-unique jump controller:
@@ -232,6 +232,53 @@ export function createJump({
     return bestHit;
   }
 
+  // Each chain opens with a vault, then an airborne trick and a big finish.
+  // Use the airborne trick by default, even without a nearby collider.
+  function sprintTrickIndex(pos, vel, moveDir, pool) {
+    const speed = Math.hypot(vel.x, vel.z);
+    _fwd.set(vel.x / speed, 0, vel.z / speed);
+    if (_fwd.dot(moveDir) < 0.94) return 1;
+
+    _probeOrigin.copy(pos).y += 0.56;
+    const obstacle = grid.raycast(_probeOrigin, _fwd, 6);
+    if (obstacle) {
+      const rise = obstacle.box.max.y - pos.y;
+      if (rise > 1.8) return 1;
+      // Keep a lower, quicker arc when there's room to clear the leading edge.
+      if (obstacle.distance > 1.4 + rise * speed / 9 && speed <= 16) vel.y = 10.8;
+      return 0;
+    }
+
+    if (pos.y < 3) return 1;
+    _probeDir.set(0, -1, 0);
+    _probeOrigin.copy(pos).addScaledVector(_fwd, 3).y += 0.3;
+    if (grid.raycast(_probeOrigin, _probeDir, 2.5)) return 1;
+
+    // A running leap into open air gets a trick even across a wide avenue.
+    if (pos.y > 6) assistRoofGap(pos, vel, speed);
+    return pool.length - 1;
+  }
+
+  function assistRoofGap(pos, vel, speed) {
+    // Look across open space for a roof near the descending part of the arc.
+    _probeOrigin.copy(pos).addScaledVector(_fwd, 3).y -= 6;
+    const face = grid.raycast(_probeOrigin, _fwd, 30);
+    if (!face) return;
+    const distance = 3 + face.distance;
+    const rise = face.box.max.y - pos.y;
+    if (rise > 2 || distance < 5) return;
+    const flight = (vel.y + Math.sqrt(vel.y ** 2 - 2 * GRAVITY * rise)) / GRAVITY;
+    const shortfall = distance - speed * flight;
+    if (shortfall > 0.85) return;
+
+    // Require space underfoot just inside the lip, so glancing corners don't pull us in.
+    const roof = face.box;
+    _probeOrigin.copy(pos).addScaledVector(_fwd, distance + 0.6).y = roof.max.y + 2;
+    if (grid.raycast(_probeOrigin, _probeDir, 2.1)?.box !== roof) return;
+    const boost = Math.min(0.8, Math.max(0, shortfall + 0.35) / flight);
+    vel.addScaledVector(_fwd, boost);
+  }
+
   function doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge = 0, fromRoll = false } = {}) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
@@ -282,19 +329,23 @@ export function createJump({
     holdTimer = isCharged ? profile.holdDuration * 0.65 : profile.holdDuration;
     floatTimer = isCharged ? profile.airFloatDuration * 0.55 : 0;
 
-    // Keep the running stride on a normal takeoff. Use signature super-leap on charged jumps and tricks on linked jumps.
+    const parkour = sprint && hasInput && hSpeed >= 5 && !isCharged && !fromRoll;
+    const pool = profile.chainTricks;
+    const entry = parkour ? sprintTrickIndex(pos, vel, moveDir, pool) : 0;
     let chosenId;
     if (isCharged && profile.chargeTrick) {
       chosenId = profile.chargeTrick;
     } else if (chain >= 1) {
-      const pool = profile.chainTricks;
       chosenId = pool[(chainTrickStep - 1) % pool.length];
+    } else if (parkour) {
+      chosenId = pool[entry];
+      chainTrickStep = entry + 1; // the next linked jump continues the sequence
     } else {
       const lead = hSpeed > 2 && rightAhead != null ? Number(rightAhead) : hopIdx;
       chosenId = profile.groundHops[lead];
       hopIdx = 1 - lead;
     }
-    startTrick(chosenId, isCharged ? charge >= 0.72 : chain >= 2);
+    startTrick(chosenId, isCharged ? charge >= 0.72 : parkour || chain >= 2);
 
     _burstPos.set(pos.x, pos.y + 0.08, pos.z);
     if (isCharged) {
@@ -808,11 +859,27 @@ export function createJump({
   }
 
   return {
+    startContact(label) {
+      onSwingOrClimbReset(true);
+      wasGrounded = false;
+      calloutText = label;
+      calloutTimer = 0.8;
+      audio.jump?.(currentCharId(), 'chain', { chainLevel: 1 });
+      onFovKick?.(3);
+    },
+    launchContact() {
+      const pool = getJumpProfile(currentCharId()).chainTricks;
+      startTrick(pool.at(-1), true);
+      groundJumpAir = true;
+      onFovKick?.(5);
+    },
     manualTrick(index) {
-      if (trickSpec) return;
+      if (trickSpec) return false;
       const profile = getJumpProfile(currentCharId());
       const pool = profile.manualTricks ?? profile.chainTricks;
-      startTrick(pool[index % pool.length], true);
+      const pick = index < 0 ? (airTrickIdx++ % pool.length) : (index % pool.length);
+      startTrick(pool[pick], true);
+      return true;
     },
     cancelCharge: clearCharge,
     releaseCharge(pos, vel, moveDir, hasInput, sprint, rightAhead) {

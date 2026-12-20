@@ -89,7 +89,7 @@ function sanitizeState(raw) {
     state.ju = Math.max(0, Math.min(1, finite(raw.ju, 0)));
     state.jq = finite(raw.jq, 0);
   }
-  if (Number.isInteger(raw.mv) && raw.mv > 0 && raw.mv <= 10) { // contact move (MOVE in src/player/hero.js)
+  if (Number.isInteger(raw.mv) && raw.mv > 0 && raw.mv <= 16) { // contact move (MOVE in src/player/hero.js)
     state.mv = raw.mv;
     state.mu = Math.max(0, Math.min(1, finite(raw.mu, 0)));
   }

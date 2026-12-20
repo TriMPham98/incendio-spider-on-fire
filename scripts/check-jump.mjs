@@ -25,10 +25,10 @@ function check(name, value, min, max) {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${fmt} (want ${want})`);
 }
 
-function makePlayer(colliders = [], char = 'peter') {
+function makePlayer(colliders = [], char = 'peter', options = {}) {
   for (const t in listeners) listeners[t].length = 0;
   const camera = new THREE.PerspectiveCamera(65, 16 / 9, 0.2, 1200);
-  const player = createPlayer(new THREE.Scene(), camera, dom, { colliders });
+  const player = createPlayer(new THREE.Scene(), camera, dom, { colliders, ...options });
   player.setCharacter(char);
   player.object.position.set(0, 0, 0);
   for (let i = 0; i < 90; i++) player.update(1 / 60);
@@ -306,6 +306,124 @@ for (const char of Object.keys(JUMP_PROFILES)) {
   // 10d. High open sky (y = 150, no buildings) -> clean null fallback
   const sky = triggerAirJump([], [0, 150, 0], 'miles');
   check('air jump in high open sky: env is null', sky.env === null, true);
+}
+
+// Sprint taps read the launch direction, using the same trick IDs as remote playback.
+function sprintTap(char, roofGap, obstacle = false, hz = 60, hold = 1) {
+  const roof = roofGap != null;
+  const colliders = roof ? [
+    box(-10, 0, 0, 10, 40, 30),
+    box(-10, 0, -roofGap - 20, 10, 40, -roofGap),
+  ] : obstacle ? [box(-2, 0, -6, 2, 1.5, -4)] : [];
+  const { player, pos, vel, rig } = makePlayer(colliders, char);
+  pos.set(0, roof ? 40 : 0, 15);
+  const dt = 1 / hz;
+  for (let i = 0; i < 5; i++) player.update(dt);
+  key('keydown', 'KeyW');
+  key('keydown', 'ShiftLeft');
+  for (let i = 0; i < hz; i++) player.update(dt);
+  key('keydown', 'Space');
+  for (let i = 0; i < hold; i++) player.update(dt);
+  pos.z = roof ? 1 : 0;
+  key('keyup', 'Space');
+  player.update(dt);
+  const launch = { speed: -vel.z, trick: player.getNetworkState().jp };
+  let peak = pos.y, inverted = false;
+  for (let i = 0; i < hz * 1.5 && !player.grounded; i++) {
+    player.update(dt);
+    inverted ||= new THREE.Vector3(0, 1, 0).applyQuaternion(rig.quaternion).y < -0.7;
+    peak = Math.max(peak, pos.y);
+  }
+  return { ...launch, inverted, peak, z: pos.z, landed: player.grounded && pos.y >= 39.99 };
+}
+
+for (const [char, profile] of Object.entries(JUMP_PROFILES)) {
+  const street = sprintTap(char, null, false, 60, 11);
+  check(char + ' open sprint jump rotates upside down', street.inverted, true);
+  const vault = sprintTap(char, null, true);
+  check(char + ' sprint obstacle trick', vault.trick === profile.chainTricks[0], true);
+  check(char + ' low vault peak', vault.peak, 2, 2.8);
+  check(char + ' clears obstacle without stopping', vault.z, -16, -10);
+}
+const flat = sprintTap('peter', null);
+for (const hz of [30, 60, 120]) {
+  const lip = sprintTap('peter', 16.3, false, hz);
+  check(hz + ' Hz near lip boost', lip.speed - flat.speed, 0.3, 0.82);
+  check(hz + ' Hz lands on roof', lip.landed, true);
+}
+const far = sprintTap('peter', 45);
+check('wide avenue still gets a trick', far.trick === JUMP_PROFILES.peter.chainTricks.at(-1), true);
+check('distant roof gives no boost', far.speed - flat.speed, -0.01, 0.01);
+check('distant roof still misses', far.landed, false);
+
+// Run through the actual player update, including collision substeps and input priority.
+for (const hz of [30, 60, 120]) {
+  const dt = 1 / hz;
+  const car = box(-2.2, 0, -1.85, 2.2, 1.52, 0);
+  car.parked = true;
+  const { player, pos, vel } = makePlayer([car]);
+  pos.set(0, 0, 9);
+  key('keydown', 'KeyW');
+  key('keydown', 'ShiftLeft');
+  let vaulted = false;
+  for (let i = 0; i < 1.6 * hz; i++) {
+    player.update(dt);
+    vaulted ||= player.getNetworkState().mv === MOVE.VAULT;
+  }
+  check(hz + ' Hz auto vault', vaulted, true);
+  check(hz + ' Hz runs past parked car', pos.z < -5 && -vel.z > 10, true);
+}
+
+for (const hz of [30, 60, 120]) {
+  const { player, pos } = makePlayer([], 'peter', { poles: [{ x: -2, z: 0, end: 3, bar: 5.25, top: 3.9 }] });
+  pos.set(0, 0, 16);
+  key('keydown', 'KeyW');
+  key('keydown', 'ShiftLeft');
+  let caught = false;
+  for (let i = 0; i < hz * 2; i++) {
+    if (pos.z <= 7) key('keydown', 'Space');
+    player.update(1 / hz);
+    caught ||= player.getNetworkState().mv === MOVE.BAR;
+  }
+  check(hz + ' Hz one held press from the street catches a signal bar', caught, true);
+}
+
+for (const bar of [false, true]) {
+  const pole = bar ? { x: -2, z: 0, end: 3, bar: 5.25, top: 3.9 } : { x: 0.72, z: 0, top: 5.55 };
+  const { player, pos, vel } = makePlayer([], 'miles', { poles: [pole] });
+  pos.set(0, bar ? 3.2 : 0, 0.86);
+  vel.set(0, 0, -12);
+  key('keydown', 'KeyW');
+  key('keydown', 'Space');
+  for (let i = 0; i < 12; i++) player.update(1 / 60);
+  const mv = player.getNetworkState().mv;
+  check('catches ' + (bar ? 'bar' : 'post'), bar ? mv === MOVE.BAR : [MOVE.POLE_L, MOVE.POLE_R].includes(mv), true);
+  check('grip moves body', bar ? pos.z < 0 : pos.z < -0.25 && Math.abs(Math.hypot(pos.x - pole.x, pos.z) - 0.88) < 0.02, true);
+  key('keyup', 'Space');
+  player.update(1 / 60);
+  check('release launches along input', vel.y > 8 && vel.z < -12 && !player.grounded && player.jump.active, true);
+}
+
+{
+  const car = { axis: 'x', dir: 1, speed: 9, dx: 0, dz: 0 };
+  car.roof = box(-1.1, 1.47, -0.78, 1.1, 1.52, 0.78);
+  car.roof.vehicle = car;
+  const { player, pos, vel } = makePlayer([], 'peter', { trafficCars: [car] });
+  pos.set(0, 2, 0);
+  for (let i = 0; i < 25; i++) player.update(1 / 60);
+  check('land on traffic', pos.y, 1.51, 1.53);
+  car.dx = 0.15;
+  for (let i = 0; i < 30; i++) {
+    car.roof.translate(new THREE.Vector3(car.dx, 0, 0));
+    player.update(1 / 60);
+  }
+  check('ride moving roof', pos.x, 4.49, 4.51);
+  key('keydown', 'Space');
+  player.update(1 / 60);
+  key('keyup', 'Space');
+  player.update(1 / 60);
+  check('inherit car velocity', vel.x, 8.8, 9.1);
+  check('spring off roof', vel.y > 12, true);
 }
 
 if (failed) {

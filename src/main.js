@@ -479,6 +479,7 @@ async function bootWorld() {
 
   const player = createPlayer(scene, camera, renderer.domElement, {
     colliders,
+    poles: city.poles, trafficCars: city.trafficCars,
     onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
   });
   playerRef = player;

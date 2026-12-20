@@ -33,6 +33,8 @@ export function readLedge(grid, root, yaw, out) {
     out.spireX = sp.x;
     out.spireZ = sp.z;
     out.spireR = sp.radius;
+    out.orbY = sp.orbY ?? sp.y; // the round finial he stands on, if there is one
+    out.orbR = sp.orbR ?? 0;
     const cAlong = sp.x * dir.x + sp.z * dir.z;
     out.front = cAlong + Math.min(0.14, sp.radius * 0.65);
     out.back = cAlong - sp.radius;

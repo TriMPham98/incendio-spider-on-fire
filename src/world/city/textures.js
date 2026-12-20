@@ -280,6 +280,19 @@ export function createFacadeTextures() {
       // Carved stone spandrel below window
       R(L, 20, 96, 88, 26, { c: '#9e978b', h: g(125), r: g(215) });
       R(L, 28, 102, 72, 14, { c: '#b8b0a3', h: g(158), r: g(205) });
+      // Stepped relief, fluted piers and rain streaks below the projecting sill.
+      for (let i = -5; i <= 5; i++) {
+        const rise = 12 - 2 * Math.abs(i);
+        R(L, 62 + i * 6, 115 - rise, 4, rise, { c: '#d3cabb', h: g(182), r: g(186) });
+      }
+      for (const x of [3, 7, 120, 124])
+        R(L, x, 0, 1.5, 128, { c: '#c6bfb3', h: g(195), r: g(207) });
+      R(L, 17, 93, 94, 3, { c: '#e3ddce', h: g(232), r: g(185) });
+      const runoff = L.c.createLinearGradient(0, 96, 0, 127);
+      runoff.addColorStop(0, 'rgba(44,35,26,0.32)');
+      runoff.addColorStop(1, 'rgba(44,35,26,0)');
+      L.c.fillStyle = runoff;
+      for (const x of [18, 22, 103, 109]) L.c.fillRect(x, 96, 2, 31);
       pane(L, 24, 16, 80, 74, r, { vm: [0.33, 0.67], frame: 4, frameCol: '#4a433b' });
     },
   });
@@ -471,22 +484,42 @@ export function createAsphaltTexture() {
   return { map: tex(C.canvas, true, 8), roughnessMap: tex(Rg.canvas, false, 8) };
 }
 
-// Concrete NYC sidewalk flags (2m per tile).
+// Sixteen distinct concrete flags per repeat. Bake aggregate, bevels and
+// hairline cracks into the colour map so the pavement needs one texture sample.
 export function createSidewalkTexture() {
   const r = rnd(21);
   const c = document.createElement('canvas');
-  c.width = c.height = 128;
+  c.width = c.height = 512;
   const x = c.getContext('2d');
-  x.fillStyle = '#8b8a87';
-  x.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 550; i++) {
-    const v = 122 + r() * 34;
-    x.fillStyle = `rgba(${v | 0},${v | 0},${(v - 3) | 0},0.48)`;
-    x.fillRect(r() * 128, r() * 128, 2, 2);
+  for (let row = 0; row < 4; row++) {
+    for (let col = 0; col < 4; col++) {
+      x.save();
+      x.translate(col * 128, row * 128);
+      const tone = Math.floor(124 + r() * 26);
+      x.fillStyle = `rgb(${tone},${tone - 1},${tone - 4})`;
+      x.fillRect(0, 0, 128, 128);
+      for (let i = 0; i < 640; i++) {
+        x.fillStyle = r() < 0.5 ? '#403c3526' : '#fff5da24';
+        x.fillRect(r() * 126, r() * 126, 1 + r(), 1 + r());
+      }
+      if (r() < 0.35) {
+        x.strokeStyle = '#39363588';
+        x.lineWidth = 1;
+        x.beginPath();
+        x.moveTo(0, 44);
+        for (let i = 1; i < 11; i++) x.lineTo(i * 6, (11 - i) * 4 + r() * 9);
+        x.lineTo(65, 0);
+        x.stroke();
+      }
+      x.fillStyle = '#575654';
+      x.fillRect(0, 0, 128, 2);
+      x.fillRect(0, 0, 2, 128);
+      x.fillStyle = '#fff3df55';
+      x.fillRect(2, 2, 126, 1);
+      x.fillRect(2, 2, 1, 126);
+      x.restore();
+    }
   }
-  x.fillStyle = '#575654';
-  x.fillRect(0, 0, 128, 2);
-  x.fillRect(0, 0, 2, 128);
   return tex(c, true, 8);
 }
 

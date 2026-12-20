@@ -171,6 +171,13 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     if (on > 0) p.y = Math.max(p.y, base.y + ((top - base.y) * (on + Math.max(past, FACE))) / on);
   }
 
+  // Cloth hangs around the finial of a spire, not through it.
+  function offOrb(p, { spireX, spireZ, orbY, orbR }) {
+    const dx = p.x - spireX, dy = p.y - orbY, dz = p.z - spireZ, d = Math.hypot(dx, dy, dz), r = orbR + 0.04;
+    if (!orbR || d >= r || d < 1e-5) return;
+    p.set(spireX + (dx * r) / d, orbY + (dy * r) / d, spireZ + (dz * r) / d);
+  }
+
   // On a ledge the open front of a long coat falls behind the boots. A stretch of cloth spans a whole
   // boot, so it is tested along its length and not only at its joints.
   function behindBoots({ p, base }, S, dir) {
@@ -266,7 +273,10 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             const side = _b.dot(_d), lat2 = _b.addScaledVector(_d, -side).lengthSq();
             if (lat2 < r * r) s.p.addScaledVector(_d, Math.max(0, Math.sqrt(r * r - lat2) - side));
           }
-          if (ledge) offLedge(s, floor + LIE * S, ledge);
+          if (ledge) {
+            offLedge(s, floor + LIE * S, ledge);
+            if (ledge.spire) offOrb(s.p, ledge);
+          }
           else if (s.p.y < floor + LIE * S) s.p.y = floor + LIE * S;
           if (wall) {
             const dist = _b.copy(s.p).sub(wall.point).dot(wall.normal);

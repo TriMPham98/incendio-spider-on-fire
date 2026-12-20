@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { getAttack, sampleAttackPose } from './attackData.js';
 import { getJumpTrick, sampleJumpPose } from './jumpData.js';
 import { createWallGait } from './wallGait.js';
-import { LEDGE_POSES, HANGS } from './poses.js';
+import { LEDGE_POSES, CATCHES, HANGS } from './poses.js';
 import { readLedge } from './ledge.js';
 import { GRAVITY } from './physics.js';
 import { createRagdoll } from './ragdoll.js';
@@ -165,7 +165,8 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const TAU = Math.PI * 2;
 
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11 };
+export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -470,6 +471,7 @@ export function animate(rig, dt, s) {
   const cadence = Math.max(4, Math.min(s.hSpeed, 18) / (0.9 * strideAngle(amp, sprint)));
 
   const move = s.attack ? MOVE.NONE : (s.move ?? MOVE.NONE);
+  const streetMove = move === MOVE.VAULT || move === MOVE.POLE_L || move === MOVE.POLE_R || move === MOVE.BAR;
   const mu = clamp(s.moveU ?? 0, 0, 1);
   const wallRun = move === MOVE.RUN_LEFT || move === MOVE.RUN_RIGHT || move === MOVE.RUN_UP;
   const flip = move === MOVE.ROLL ? mu * TAU + 0.001 : (s.flip || 0);
@@ -557,7 +559,7 @@ export function animate(rig, dt, s) {
     rig._lastAtkKey = atkKey;
   }
 
-  const jumpSpec = (!atkSpec && !s.swinging && !s.climbing && !wallRun && move !== MOVE.MANTLE && move !== MOVE.ROLL && s.jump) ? getJumpTrick(s.jump.id) : null;
+  const jumpSpec = (!atkSpec && !s.swinging && !s.climbing && !wallRun && move !== MOVE.MANTLE && move !== MOVE.ALIGHT && move !== MOVE.ROLL && s.jump) ? getJumpTrick(s.jump.id) : null;
   const jumpKey = jumpSpec ? `${s.jump.id}:${s.jump.seq ?? 0}` : null;
   const jumpChanged = jumpKey !== rig._lastJumpKey;
   if (jumpChanged) {
@@ -568,8 +570,8 @@ export function animate(rig, dt, s) {
   }
 
   // free-fall posture blending (Shift dive, Space spread, entry impulse, pull-out flare)
-  const freeAir = !s.grounded && !s.climbing && !s.swinging && !wallRun && !atkSpec && !jumpSpec
-    && flip <= 0 && move !== MOVE.MANTLE && move !== MOVE.ROLL && move !== MOVE.SLIDE;
+  const freeAir = !streetMove && !s.grounded && !s.climbing && !s.swinging && !wallRun && !atkSpec && !jumpSpec
+    && flip <= 0 && move !== MOVE.MANTLE && move !== MOVE.ALIGHT && move !== MOVE.ROLL && move !== MOVE.SLIDE;
   const fallSpd = Math.max(0, -vy);
   const wantDive = freeAir && Boolean(s.diving) && !(s.spread > 0.02) && fallSpd > 1.5
     ? smooth(1.5, 14, fallSpd)
@@ -647,6 +649,24 @@ export function animate(rig, dt, s) {
     headX = k(-0.2, 0.45, -0.25);
     headTrack = 1 - t1 + t2;
     w = 26; z = 0.85;
+  } else if (move === MOVE.ALIGHT) {
+    // Over the top of a spire or parapet and down onto it: press up with the legs trailing
+    // clear behind, tuck the knees while crossing, then reach down with both feet together.
+    const c = CATCHES[charId] ?? CATCHES.incendio;
+    const tuck = smooth(0.3, 0.58, mu), reach = smooth(0.72, 1, mu), open = smooth(0.4, 0.85, mu);
+    const mix = (a, b, k) => a + (b - a) * k;
+    lLeg = mix(mix(0.2, -1.5, tuck), -0.95, reach); rLeg = mix(mix(0.12, -1.42, tuck), -0.95, reach);
+    lKnee = mix(mix(0.4, 2.15, tuck), 1.5, reach); rKnee = mix(mix(0.55, 2.1, tuck), 1.5, reach);
+    lLegZ = -0.06 - 0.22 * tuck; rLegZ = -lLegZ;
+    lFoot = rFoot = mix(0.5, -0.25, tuck);
+    const push = -1.75 + 1.35 * smooth(0, 0.4, mu); // hands press down past the hips
+    const [lx, lz, le] = c.arms[0] ?? [-0.7, 0.45, -0.35], [rx, rz, re] = c.arms[1] ?? [-0.7, 0.45, -0.35];
+    lArm = mix(push, lx, open); rArm = mix(push, rx, open);
+    lArmZ = -mix(0.2, lz, open); rArmZ = mix(0.2, rz, open);
+    lFore = mix(-0.5, le, open); rFore = mix(-0.5, re, open);
+    lean = mix(0.12, 0.42, tuck);
+    headX = 0.2 * open; // eyes on the landing
+    w = 26; z = 0.88;
   } else if (move === MOVE.MANTLE) {
     // hands plant on the edge and press down past the hips while the knees drive up and over
     const press = smooth(0.05, 0.65, mu), open = smooth(0.6, 1, mu);
@@ -1252,6 +1272,40 @@ export function animate(rig, dt, s) {
         }
       }
     }
+  } else if (move === MOVE.VAULT) {
+    // Fold the trailing leg under the hips while the leading leg clears the hood.
+    const tuck = Math.sin(Math.PI * mu);
+    const slide = charId === 'noir' || charId === 'gwen';
+    lean = 0.48 + 0.72 * tuck;
+    bob = -0.18 - 0.42 * tuck;
+    twist = slide ? -0.72 * tuck : 0.24 * tuck;
+    bodyRoll = (slide ? 0.48 : -0.22) * tuck;
+    lArm = -0.8; rArm = 0.35; lArmZ = -0.46; rArmZ = 0.58;
+    lFore = -0.24; rFore = -0.85;
+    lLeg = -1.72 * tuck; lKnee = 1.9 * tuck;
+    rLeg = -0.55 - tuck; rKnee = (slide ? 0.65 : 2.15) * tuck;
+    rLegZ = 0.72 * tuck; headX = -0.52 * tuck;
+    w = 32; z = 0.8;
+  } else if (move === MOVE.BAR) {
+    const tuck = Math.sin(Math.PI * mu) ** 2;
+    jumpFlip = -BAR_SWEEP * mu;
+    lArm = rArm = -3.04; lFore = rFore = -0.14;
+    lLeg = -0.23 - 0.86 * tuck; rLeg = -0.08 - 0.72 * tuck;
+    lKnee = 0.28 + 1.36 * tuck; rKnee = 0.16 + 1.14 * tuck;
+    lean = 0.1 * tuck;
+    headTrack = 0;
+    w = 28; z = 0.8;
+  } else if (move === MOVE.POLE_L || move === MOVE.POLE_R) {
+    const left = move === MOVE.POLE_L;
+    const bank = Math.sin(Math.PI * mu);
+    bodyRoll = (left ? 1 : -1) * (0.28 + 0.35 * bank);
+    lArmZ = left ? -1.62 : -0.65; rArmZ = left ? 0.65 : 1.62;
+    lArm = left ? -0.35 : 0.84; rArm = left ? 0.84 : -0.35;
+    lFore = rFore = -0.42;
+    lLeg = left ? -1.1 : 0.38; rLeg = left ? 0.38 : -1.1;
+    lKnee = left ? 1.9 : 0.7; rKnee = left ? 0.7 : 1.9;
+    lean = 0.2; twist = left ? -0.38 : 0.38;
+    w = 28; z = 0.78;
   } else if (move === MOVE.SLIDE) {
     // too fast to run: drop onto one hip, lead leg out, back hand skimming the ground
     lLeg = -1.05; lKnee = 0.15; lFoot = -0.3; lLegZ = -0.08;
@@ -1500,16 +1554,23 @@ export function animate(rig, dt, s) {
     // Settle once. Keep both feet planted while the chest breathes and the eyes scan.
     rig._perchAge = (rig._perchAge ?? 0) + dt;
     const age = rig._perchAge;
-    const settle = Math.sin(Math.min(age * 4.2, Math.PI)) * Math.exp(-age * 1.6);
+    // Landing on it: the legs give first, the chest follows and the arms, flung out for balance, come down last.
+    if (age <= dt) rig._caught = rig._airT > 0.08 ? clamp(0.65 + (rig._land ?? 0) * 0.5, 0, 1) : 0;
+    const landing = CATCHES[charId] ?? CATCHES.incendio;
+    const caught = rig._caught;
+    const flung = caught * (1 - smooth(0.12, landing.time, age));
+    rig.contact.flung = flung;
+    const settle = (1 - caught) * Math.sin(Math.min(age * 4.2, Math.PI)) * Math.exp(-age * 1.6);
+    const give = caught * Math.sin(Math.PI * clamp((age - 0.06) / (landing.time - 0.06), 0, 1)) ** 2;
     const glance = Math.sin(age / p.scan[1]) ** 5;
     const sway = Math.sin(age * 0.78) * p.sway;
     hipsX = p.pelvis;
     hipsPX = p.hips[0] + 0.004 * sway;
     hipsPZ = p.hips[2] + 0.035 * settle;
-    bob = -p.hips[1] + 0.005 * rig.breath - 0.03 * settle;
-    lean = p.lean - 0.12 + 0.1 * settle - 0.012 * rig.breath;
+    bob = -p.hips[1] + 0.005 * rig.breath - 0.03 * settle - landing.dip * give;
+    lean = p.lean - 0.12 + 0.1 * settle - 0.012 * rig.breath - landing.chest * flung + 0.1 * give;
     torsoZ = (p.side ?? 0) + 0.006 * sway;
-    rig.contact.perchHeel = 0.15 * settle;
+    rig.contact.perchHeel = 0.15 * settle + 0.12 * give;
     twist = p.twist;
     headX = p.scan[2] - p.pelvis + 0.06 + 0.035 * Math.abs(glance);
     headY = 0.24 * p.scan[0] * glance;
@@ -1521,7 +1582,12 @@ export function animate(rig, dt, s) {
     lArm = -1.0; rArm = -1.0; lArmZ = -0.1; rArmZ = 0.1; lFore = -0.4; rFore = -0.4;
     if (p.arms?.[0]) { [lArm, lArmZ, lFore] = p.arms[0]; lArmZ = -lArmZ; }
     if (p.arms?.[1]) [rArm, rArmZ, rFore] = p.arms[1];
-    w = 12; z = 0.85;
+    if (flung > 0) {
+      const [l, r] = landing.arms, mix = (a, b) => a + (b - a) * Math.min(1, flung * 1.2);
+      if (l) { lArm = mix(lArm, l[0]); lArmZ = mix(lArmZ, -l[1]); lFore = mix(lFore, l[2]); }
+      if (r) { rArm = mix(rArm, r[0]); rArmZ = mix(rArmZ, r[1]); rFore = mix(rFore, r[2]); }
+    }
+    w = 12 + 10 * flung; z = 0.85;
   } else if (moving) {
     // gait cycle: box legL is planted mid-stance at phase 0, legR at PI
     // Contacts and sounds use the actual stride clock. Lead the joint
@@ -1546,6 +1612,13 @@ export function animate(rig, dt, s) {
     lFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(ph)) + rs.fore * amp - rs.armAsym * amp;
     rFore = -(0.55 + 0.75 * amp) - 0.4 * amp * pos(Math.sin(pr)) + rs.fore * amp + rs.armAsym * amp;
     lArmZ = -rs.armOut; rArmZ = rs.armOut; // elbows clear of the ribs
+    if (s.rimRun) {
+      // Open the arms for balance while keeping the stride and footfall phase.
+      const spread = (charId === 'gwen' ? 0.72 : 0.48) * (1 - sprint * 0.4);
+      lArmZ -= spread; rArmZ += spread;
+      lArm *= 0.72; rArm *= 0.72;
+      lFore *= 0.68; rFore *= 0.68;
+    }
     lHand = rHand = 0.15;
     // trunk: pelvis turns with the leading leg, shoulders counter-rotate, hip drops
     // on the swing side, body is lowest mid-stance and highest at toe-off
@@ -1736,7 +1809,7 @@ export function animate(rig, dt, s) {
     }
   }
 
-  if (land > 0.01 && s.grounded && !atkSpec) {
+  if (land > 0.01 && s.grounded && !atkSpec && move !== MOVE.PERCH) { // a perch has its own catch
     const legLand = land * (moving && move === MOVE.NONE ? 1 - 0.36 * amp : 1);
     if (charId === 'gwen') {
       // Absorb on the forward foot and let the opposite shoulder carry through.
@@ -1838,7 +1911,7 @@ export function animate(rig, dt, s) {
   }
 
   // ---- whole-body orientation: pitch (tilt + flip + attack pitch) and roll about the body centre
-  const posed = Boolean(atkSpec || jumpSpec);
+  const posed = Boolean(atkSpec || jumpSpec || streetMove);
   const zipPose = Boolean(zipArm);
   let rollT = bodyRoll;
   const yaw = g.rotation.y;
@@ -1893,9 +1966,10 @@ export function animate(rig, dt, s) {
   const swayFwd = mo.fwd < 0 && s.braking === false ? 0 : mo.fwd;
   const sway = spring(rig, 'sway', afoot && !posed ? clamp(swayFwd / 45, -1, 1) * (swayFwd < 0 ? 0.3 : 0.2) : 0, dt, 11, 0.5);
   let pitchT = atkSpec ? bodyPitch : (jumpSpec ? s.tilt * 0.35 : s.tilt + bodyPitch + (freeAir ? (rig._swingExitPitch ?? 0) * 0.55 : 0));
+  if (move === MOVE.BAR) pitchT = 0;
   pitchT += (heldPitch - pitchT) * tipped;
   const basePitch = g.rotation.x - rig._flipPrev;
-  const nextPitch = damp(basePitch, pitchT, dt, posed || zipPose ? 18 : 10);
+  const nextPitch = damp(basePitch, pitchT, dt, posed || zipPose || move === MOVE.ALIGHT || move === MOVE.PERCH ? 18 : 10);
   // Limit recovery only. Authored spins still follow their keyframes exactly.
   g.rotation.x = basePitch + clamp(nextPitch - basePitch, -18 * dt, 18 * dt) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
@@ -2095,10 +2169,11 @@ export function animate(rig, dt, s) {
 function updateContact(rig, dt, s, p) {
   const c = rig.contact;
   const [hl, hr] = c.hands;
-  const tumbling = p.flip > 0 || p.move === MOVE.ROLL || p.move === MOVE.MANTLE;
+  const tumbling = p.flip > 0 || p.move === MOVE.ROLL || p.move === MOVE.MANTLE || p.move === MOVE.ALIGHT;
   const wallRun = p.move === MOVE.RUN_UP || p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT;
   const onGround = s.grounded && !s.swinging && !s.climbing && !wallRun && !tumbling;
   c.grid = s.grid;
+  c.platform = s.platform;
   c.mode = s.climbing ? 'wall' : wallRun ? 'wallrun' : onGround ? 'ground' : null;
   c.wallRunSide = p.move === MOVE.RUN_LEFT ? 1 : p.move === MOVE.RUN_RIGHT ? -1 : 0;
   c.wallYaw = (s.climbing || wallRun || p.move === MOVE.MANTLE) ? (s.wallYaw ?? rig.group.rotation.y) : null;
@@ -2114,17 +2189,20 @@ function updateContact(rig, dt, s, p) {
   // feet: both down at rest, alternating through the gait (on ground OR wall-run), free during attacks, tricks and slides
   const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
   const runningFeet = (onGround || wallRun) && p.moving && !free;
-  rig._stand = onGround ? damp(rig._stand ?? 0, !p.moving && !free ? 1 : 0, dt, 18) : 0;
+  // onto a perch both feet close on the stone at once
+  rig._stand = onGround ? damp(rig._stand ?? 0, !p.moving && !free ? 1 : 0, dt, p.move === MOVE.PERCH ? 45 : 18) : 0;
   c.stance = (STANCES[p.charId] ?? STANCES.incendio).feet;
   c.stand = rig._stand;
-  c.crouch = Math.max(p.land, (p.chargeU ?? 0) * (p.moving ? 0.45 : 0.88));
+  c.crouch = Math.max(p.move === MOVE.PERCH ? 0 : p.land, (p.chargeU ?? 0) * (p.moving ? 0.45 : 0.88));
   c.perch = p.move === MOVE.PERCH && onGround ? LEDGE_POSES[p.charId] ?? LEDGE_POSES.incendio : null;
   if (c.perch) {
     const root = rig.group.parent?.position ?? rig.group.position, yaw = rig.group.rotation.y, l = c.lip;
     if (!l || Math.hypot(root.x - l.x, root.z - l.z) > 0.04 || Math.abs(yaw - l.yaw) > 0.1) {
       c.lip = readLedge(s.grid, root, yaw, l ?? { dir: new THREE.Vector3() });
     }
-  } else { c.lip = null; c.perchHeel = 0; rig._perchAge = 0; }
+  } else { c.lip = null; c.perchHeel = 0; c.flung = 0; rig._perchAge = 0; rig._caught = 0; }
+  c.alighting = Boolean(c.perch) && rig._caught > 0 && rig._perchAge < 0.3;
+  rig._airT = s.grounded ? 0 : (rig._airT ?? 0) + dt;
   rig._squat = c.perch ? damp(rig._squat ?? 0, 1, dt, 7) : 0;
   if (c.perch) c.crouch = Math.max(c.crouch, c.perch.open * rig._squat);
   c.hang = s.swinging && rig._hang > 0 ? HANGS[p.charId] ?? HANGS.incendio : null;
@@ -2234,7 +2312,7 @@ function updateContact(rig, dt, s, p) {
       h.kind = rest.lip !== undefined ? 'lip' : rest.touch ? 'touch' : 'knee';
       h.at = rest.lip ?? rest.touch ?? rest.knee;
       h.shape = rest.lip !== undefined ? 'lip' : rest.knee !== undefined && c.perch.limp ? 'limp' : 'relax';
-      h.w = smooth(0.2, 0.9, rig._squat);
+      h.w = smooth(0.2, 0.9, rig._squat) * (h.kind === 'knee' ? 1 - smooth(0, 0.6, c.flung) : 1);
     });
   } else if (c.hang) {
     c.hands.forEach((h, i) => {
@@ -2243,6 +2321,19 @@ function updateContact(rig, dt, s, p) {
       if (free) return;
       h.kind = 'line'; h.at = c.hang.grip[i]; h.w = c.hangW; h.aim = true;
     });
+  }
+  if (s.street && s.street.weight > 0 && !p.atkSpec) {
+    const bar = p.move === MOVE.BAR;
+    const vault = p.move === MOVE.VAULT;
+    for (let i = 0; i < 2; i++) {
+      if (!bar && i !== (p.move === MOVE.POLE_R ? 1 : 0)) continue;
+      const h = c.hands[i];
+      h.kind = bar ? 'bar' : vault ? 'vault' : 'post';
+      h.at = s.street.grip;
+      h.shape = vault ? 'splay' : 'grip';
+      h.w = s.street.weight;
+      h.aim = true;
+    }
   }
   // three-point landing & stationary super-jump charge crouch: the model's right palm meets the ground
   if (onGround && !c.perch && !p.atkSpec && !s.point && THREE_POINT.has(p.charId)) {

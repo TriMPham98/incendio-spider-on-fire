@@ -9,6 +9,8 @@ import { LEDGE_EDGE } from './poses.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
+import { createRimRun } from './rimRun.js';
+import { createStreetTraversal } from './streetTraversal.js';
 import { createJump } from './jump.js';
 import { createResources } from './resources.js';
 import { createFootfalls } from './footfalls.js';
@@ -70,6 +72,7 @@ const PERCH_REACH = 0.9; // m from the edge at which an idle hero steps up to it
 const PERCH_INSET = LEDGE_EDGE; // m the body centre stays inside the edge (the middle of a parapet)
 const PERCH_CORNER = 1.3; // m along the edge within which a corner of the building is taken instead
 const PERCH_LIP = 1.7; // tallest parapet the hero springs onto from the roof behind it
+const ALIGHT_TIME = 0.24; // s before touching a spire tip at which the body gets ready for it
 const PERCH_WAIT = 0.5, PERCH_WAIT_BEHIND = 2.5; // s standing still first, facing the edge or away from it
 const LEAP_DROP = 26; // m of clear air the ledge dive needs to play out
 
@@ -83,7 +86,7 @@ const FLIP_TIME = 0.7;
 const LINES = 36;
 const BASE_MOUSE_SENS = 0.0025;
 
-export function createPlayer(scene, camera, domElement, { colliders = [], onTimePulse = null } = {}) {
+export function createPlayer(scene, camera, domElement, { colliders = [], poles = [], trafficCars = [], onTimePulse = null, onAuraEvent = null } = {}) {
   if (DEBUG_BOXES) {
     colliders.push(
       new THREE.Box3(new THREE.Vector3(-200, 0, 0), new THREE.Vector3(-185, 30, 15)),
@@ -145,6 +148,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let absorbDur = 1;
   const absorbVel = new THREE.Vector3();
   let mantleT = -1, mantleDur = 1, mantleEase = 0;
+  let mantlePerch = null; // 'over': up past the edge first, then across and down onto it; 'glide': a zip's straight arrival
+  let alightIn = Infinity; // falling onto a spire tip: s left until the feet touch
   let mantleFromZip = false, mantleZipSpeed = 0, pointLaunchGrace = 0;
   const mantleA = new THREE.Vector3(), mantleB = new THREE.Vector3(), mantleC = new THREE.Vector3();
   const mantleExit = new THREE.Vector3();
@@ -166,6 +171,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let tilt = 0;
   let diving = false, spread = 0; // free-fall posture: Shift dives, holding Space opens up
   let diveCam = 0, spreadCam = 0, chargeCam = 0;
+  let diveHoldT = 0, diveRoll = 0, diveRollSign = 1;
+  let spireHoldT = 0, spireCinema = 0;
+  let trickBoostTimer = 0, skimSprayAcc = 0, skimAuraCd = 0;
+  let photoRoll = 0, photoFov = 48;
+  let seenCombatSeq = 0;
   let chargeDustAcc = 0;
   let flipT = -1;
   let lastFlipAngle = 0;
@@ -184,6 +194,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let fovKick = 0, shake = 0, roll = 0, prevHeading = 0;
   let swingCamPull = 0, swingCamDrop = 0, swingCamSide = 0;
   let releaseLag = 0;
+  const rimRun = createRimRun();
   let mouseIdleT = 0;
   let skidDustAcc = 0;
   const wallCamOff = new THREE.Vector3();
@@ -255,6 +266,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     wallRunCamRem = 0;
     mouseIdleT = 0;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
+    rimRun.steer(-e.movementX * step);
     yaw -= e.movementX * step;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
   };
@@ -329,6 +341,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     onShake: (amt) => { shake = Math.max(shake, amt); },
     onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
   });
+  const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl });
   const combat = createCombat({
     scene,
     camera,
@@ -387,6 +400,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   }
 
   function cancelMoves() {
+    rimRun.stop();
+    if (street.active) street.cancel();
     exitCornerWrap();
     wallRun = false;
     wallRunSprinted = false;
@@ -568,6 +583,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         pos.y = b.max.y;
         continue;
       }
+      if (b.vehicle || b.post || b.parked) {
+        // Street objects block movement without starting a facade climb.
+        pos[axis] = d > 0 ? b.min[axis] - RADIUS - EPS : b.max[axis] + RADIUS + EPS;
+        vel[axis] = 0;
+        continue;
+      }
       if (sideStep(axis, b)) continue;
       if (d > 0) {
         pos[axis] = b.min[axis] - RADIUS - EPS;
@@ -642,6 +663,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     qBox.min.set(pos.x - RADIUS - ax - 0.5, pos.y - ay - 0.5, pos.z - RADIUS - az - 0.5);
     qBox.max.set(pos.x + RADIUS + ax + 0.5, pos.y + HEIGHT + ay + 0.5, pos.z + RADIUS + az + 0.5);
     grid.queryAABB(qBox, near);
+    if (qBox.min.y <= 7.2) street.addSolids(qBox, near);
+    // A driver can enter the player's space even when the player is standing
+    // still. Separate along the shallowest face before resolving player motion.
+    for (const b of near) {
+      if (!b.vehicle || !overlaps(b)) continue;
+      const x = pos.x < b.vehicle.x ? b.min.x - RADIUS - EPS : b.max.x + RADIUS + EPS;
+      const z = pos.z < b.vehicle.z ? b.min.z - RADIUS - EPS : b.max.z + RADIUS + EPS;
+      if (Math.abs(x - pos.x) < Math.abs(z - pos.z)) pos.x = x;
+      else pos.z = z;
+    }
     const sx = dx / n, sy = dy / n, sz = dz / n;
     for (let i = 0; i < n; i++) {
       if (climbing) {
@@ -742,6 +773,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     climbing = false;
     grounded = false;
     mantleT = 0;
+    mantlePerch = null;
     mantleDur = dur;
     mantleEase = ease; // 0 = carry the entry speed through, 1 = start from a hang
     mantleA.copy(pos);
@@ -958,10 +990,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const apexY = pos.y > sp.y + 0.5
       ? Math.max(pos.y, sp.y) + 0.2
       : sp.y + Math.min(1.4, Math.max(0.42, (sp.y - pos.y) * 0.35 + 0.45));
-    const dur = fromZip
-      ? THREE.MathUtils.clamp(dist / Math.max(speed, 12), 0.12, 0.28)
-      : THREE.MathUtils.clamp(dist / 6.5, 0.16, 0.30);
-    startMantle((pos.x + sp.x) * 0.5, apexY, (pos.z + sp.z) * 0.5, sp.x, sp.y, sp.z, 0, 0, dur, fromZip ? 0 : 1);
+    const over = pos.y < sp.y + 0.1 && Math.hypot(sp.x - pos.x, sp.z - pos.z) < 1.3;
+    const dur = over
+      ? THREE.MathUtils.clamp(0.3 + 0.1 * (sp.y - pos.y), 0.32, 0.46)
+      : fromZip
+        ? THREE.MathUtils.clamp(dist / Math.max(speed, 12), 0.18, 0.3)
+        : THREE.MathUtils.clamp(dist / 6.5, 0.2, 0.32);
+    startMantle((pos.x + sp.x) * 0.5, over ? sp.y + 0.24 : apexY, (pos.z + sp.z) * 0.5, sp.x, sp.y, sp.z, 0, 0, dur, fromZip ? 0 : 1);
+    mantlePerch = over ? 'over' : 'glide';
     if (fromZip) {
       mantleFromZip = true;
       mantleZipSpeed = Math.max(speed, 26);
@@ -974,6 +1010,44 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     perchGap = 0;
     perchDir.set(dx, 0, dz);
     if (!fromZip) audio.land(skin.wanted || 'incendio', 4, 'soft');
+    return true;
+  }
+
+  // About to come down on a spire tip: draw the feet in over it, so they meet the crown and not its side.
+  function aimForSpire(dt) {
+    alightIn = Infinity;
+    if (vel.y > -2 || noSpirePerchT > 0 || !grid.spires) return;
+    for (const sp of grid.spires) {
+      const t = (pos.y - sp.y) / -vel.y; // close enough over the last fraction of a second
+      if (t < 0 || t > ALIGHT_TIME) continue;
+      const dx = sp.x - pos.x, dz = sp.z - pos.z;
+      if (Math.hypot(dx - vel.x * t, dz - vel.z * t) > 0.55 || blockedAt(sp.x, sp.y, sp.z)) continue;
+      const k = 1 - Math.exp(-dt * 30), left = Math.max(t, dt);
+      vel.x += (dx / left - vel.x) * k;
+      vel.z += (dz / left - vel.z) * k;
+      alightIn = t;
+      return;
+    }
+  }
+
+  // A glancing sprint from the deck steps up in stride. A square approach
+  // still goes to the normal perch, ready to dive off.
+  function runOntoRim() {
+    const b = wallBox;
+    if (!b.rim || !grounded || b.max.y - pos.y > PERCH_LIP) return false;
+    const alongX = Math.abs(wallN.z) > 0.5;
+    const along = alongX ? _move.x : _move.z;
+    if (Math.abs(along) < 0.68 || _move.dot(wallN) >= 0) return false;
+    const speed = Math.hypot(vel.x, vel.z, contactSpeed);
+    if (speed < 4) return false;
+    const vx = alongX ? Math.sign(along) * speed : 0;
+    const vz = alongX ? 0 : Math.sign(along) * speed;
+    const dur = 0.2;
+    const x = alongX ? pos.x + vx * dur : (b.min.x + b.max.x) / 2;
+    const z = alongX ? (b.min.z + b.max.z) / 2 : pos.z + vz * dur;
+    if (x < b.min.x || x > b.max.x || z < b.min.z || z > b.max.z || blockedAt(x, b.max.y, z)) return false;
+    startMantle((pos.x + x) / 2, b.max.y + 0.35, (pos.z + z) / 2, x, b.max.y, z, vx, vz, dur, 0);
+    audio.vault?.();
     return true;
   }
 
@@ -995,7 +1069,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (perchCorner && !blockedAt(perchCorner.x, top, perchCorner.z)) { ex = perchCorner.x; ez = perchCorner.z; }
     else perchCorner = null;
     if (blockedAt(ex, top, ez)) return false;
-    startMantle(pos.x + dx * 0.15, top + 0.45, pos.z + dz * 0.15, ex, top, ez, 0, 0, 0.3, 1);
+    startMantle(pos.x + dx * 0.15, top + 0.45, pos.z + dz * 0.15, ex, top, ez, 0, 0, 0.3 + 0.08 * height, 1);
+    mantleB.y = top + 0.24;
+    mantlePerch = 'over';
     perching = true;
     perchLatch = true;
     perchGap = 0;
@@ -1006,7 +1082,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
   // Ease onto the edge and stay there. False once the hero should move off.
   function updatePerch(dt, hasInput) {
-    if (!hasInput) perchLatch = false;
+    if (!hasInput || (!perchSpire && Math.abs(_move.dot(perchDir)) < 0.55)) perchLatch = false;
     if ((hasInput && !perchLatch) || pointWanted) {
       if (perchSpire) noSpirePerchT = 0.45;
       perching = false;
@@ -1018,7 +1094,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       const tx = perchSpire.x - pos.x, tz = perchSpire.z - pos.z;
       perchGap = Math.hypot(tx, tz);
       if (perchGap > 1.2) { perching = false; perchSpire = null; stillT = 0; return false; }
-      const k = perchGap < 0.015 ? 0 : Math.min(perchGap * 8, 3.5) / perchGap;
+      const k = perchGap < 0.015 ? 0 : Math.min(perchGap * 16, 6) / perchGap;
       vel.x = tx * k;
       vel.z = tz * k;
       sliding = false;
@@ -1100,6 +1176,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       resources.onPointLaunch();
       releaseLag = 1.0;
       onTimePulse?.(0.042, 0.38);
+      onAuraEvent?.('point_launch', { pos, charId: skin.wanted || 'incendio' });
     }
     return ok;
   }
@@ -1110,9 +1187,20 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const p = Math.min(1, mantleT / mantleDur);
     const t = p + (p * p * (3 - 2 * p) - p) * mantleEase;
     const a = (1 - t) * (1 - t), b = 2 * t * (1 - t), c = t * t;
-    pos.x = mantleA.x * a + mantleB.x * b + mantleC.x * c;
-    pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
-    pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
+    if (mantlePerch === 'over') {
+      // clear the stone before crossing it, so neither the trunk nor the shins pass through
+      const up = Math.min(1, p / 0.55), down = Math.max(0, (p - 0.55) / 0.45);
+      // a finial is wider than the shaft below it: swing out around it on the way up
+      const around = perchSpire ? 0.35 * Math.sin(Math.PI * Math.min(1, p / 0.5)) : 0;
+      const across = THREE.MathUtils.smoothstep(p, 0.34, 0.94) - around;
+      pos.x = mantleA.x + (mantleC.x - mantleA.x) * across;
+      pos.z = mantleA.z + (mantleC.z - mantleA.z) * across;
+      pos.y = mantleA.y + (mantleB.y - mantleA.y) * (1 - (1 - up) ** 2) - (mantleB.y - mantleC.y) * down * down;
+    } else {
+      pos.x = mantleA.x * a + mantleB.x * b + mantleC.x * c;
+      pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
+      pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
+    }
     if (p >= 1) {
       const wasZip = mantleFromZip;
       mantleT = -1;
@@ -1121,6 +1209,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       vel.copy(mantleExit);
       grounded = true;
       if (perchSpire?.tipBox) groundBox = perchSpire.tipBox;
+      else groundBox = grid.raycast(_probe.copy(pos).addScaledVector(_upVec, 0.1), _down, 0.2)?.box ?? null;
       noClimbTimer = 0.3;
     } else if (dt > 0) {
       vel.set((pos.x - sx) / dt, (pos.y - sy) / dt, (pos.z - sz) / dt);
@@ -1594,6 +1683,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   function onLanding(hasInput = false) {
     const h = Math.hypot(vel.x, vel.z);
     const prof = skin.wanted || 'incendio';
+    if (groundBox?.vehicle && !hasInput) {
+      vel.x = vel.z = 0;
+      audio.land(prof, impact, 'normal');
+      return;
+    }
     // Landing directly on a spire tip sticks the perch cleanly instead of rolling or hovering off-center.
     if (groundBox?.spireTip && noSpirePerchT <= 0 && !blockedAt(groundBox.spire.x, groundBox.spire.y, groundBox.spire.z)) {
       const sp = groundBox.spire;
@@ -1752,9 +1846,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     counterTime = Math.max(0, counterTime - dt);
     recoil *= Math.exp(-dt * 6);
     if (manualTrick && !grounded && !climbing && !wallRun && !swing.active && !combat.active && mantleT < 0) {
-      jumpCtrl.manualTrick(keys.KeyA ? 0 : keys.KeyD ? 1 : 2);
+      const dirIdx = keys.KeyA ? 0 : keys.KeyD ? 1 : keys.KeyW ? 2 : keys.KeyS ? 3 : -1;
+      if (jumpCtrl.manualTrick(dirIdx)) {
+        resources.onAirTrick();
+        trickBoostTimer = 3.2;
+        fovKick = Math.max(fovKick, 3.6);
+        _dustPos.set(pos.x, pos.y + 1.1, pos.z);
+        attackVfx.burst(_dustPos, skin.wanted || 'incendio', 10, 5.2, 1.5);
+        onAuraEvent?.('air_trick', { pos, charId: skin.wanted || 'incendio', label: jumpCtrl.getHudInfo().activeTrick });
+      }
     }
     manualTrick = false;
+    trickBoostTimer = Math.max(0, trickBoostTimer - dt);
+    skimAuraCd = Math.max(0, skimAuraCd - dt);
     noClimbTimer = Math.max(0, noClimbTimer - dt);
     springT = Math.max(0, springT - dt);
     noWallRunTimer = Math.max(0, noWallRunTimer - dt);
@@ -1765,7 +1869,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (dodgeQueued) { dodgeBuffer = DODGE_BUFFER; dodgeQueued = false; }
     else dodgeBuffer = Math.max(0, dodgeBuffer - dt);
     impact = 0;
+    alightIn = Infinity;
     contactSpeed = 0;
+    const ride = grounded && groundBox?.vehicle;
+    if (ride && !ride.hidden && Math.hypot(ride.dx, ride.dz) < 3) {
+      moveBody(ride.dx, 0, ride.dz);
+    }
     const wasGrounded = grounded;
     diving = false;
     spread = 0;
@@ -1844,7 +1953,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
     // the swing already moved the body this frame before handing over to the wall or ground
     const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing || (grounded && !wasGrounded));
-    if (!abilityActive && !handedOver) {
+    const canTraverse = !abilityActive && !handedOver && !combat.active && !pointLaunched
+      && mantleT < 0 && !wallRun && !climbing && !perching && recoverT <= 0 && tumbleT < 0;
+    if (!canTraverse && street.active) street.cancel();
+    const traversing = canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging, _fwd);
+    if (traversing) {
+      grounded = false;
+      groundBox = null;
+      sliding = false;
+      stillT = 0;
+    } else if (!abilityActive && !handedOver) {
       if (mantleT >= 0) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
         updateMantle(dt);
@@ -1875,6 +1993,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           fromPerch: wasPerching,
           fromRoll,
         });
+        if (jr.jumped && grounded && groundBox?.vehicle) {
+          const car = groundBox.vehicle;
+          vel[car.axis] += car.speed * car.dir;
+          vel.y += 2.2;
+          fovKick = Math.max(fovKick, 4.5);
+          attackVfx.dustBurst(pos, _upVec, 0.85, 'land');
+          onAuraEvent?.('car_vault', { pos, charId: skin.wanted || 'incendio' });
+        }
         if (jr.jumped) grounded = false;
         if (jr.jumped) springT = 0;
         if (jr.wallKicked) {
@@ -1882,6 +2008,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           _dustPos.set(pos.x, pos.y + 1.0, pos.z);
           attackVfx.dustBurst(_dustPos, wallN, 0.75, 'wall');
           resources.onWallKick();
+          onAuraEvent?.('wall_kick', { pos, charId: skin.wanted || 'incendio' });
         }
         if (jr.charging && jr.charge > 0.42 && grounded) {
           chargeDustAcc += dt * (4.5 + 5.5 * jr.charge);
@@ -1907,7 +2034,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
             }
           }
           if (!perching || !updatePerch(dt, hasInput)) {
+            const rim = !jr.charging && recoverT <= 0 && tumbleT < 0 && !pointWanted && groundBox?.rim;
+            rimRun.align(rim, pos, vel, _move);
             updateGroundVelocity(dt, hasInput, sprint);
+            rimRun.guide(pos, vel, dt);
             if (hasInput || jr.charging || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
             else findPerch(dt);
           }
@@ -1922,6 +2052,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           spread = spreadAmount(vel.y, !!keys.Space);
           diving = sprint && spread === 0;
           applyDrag(vel, postureDrag(sprint, spread), dt);
+          aimForSpire(dt);
         }
         vel.y -= GRAVITY * jr.gravityScale * dt;
 
@@ -1938,7 +2069,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           const into = hasInput ? -_move.dot(wallN) : 0; // 1 = steering straight at the wall
           const height = wallBox.max.y - pos.y;
           const hard = !grounded && contactSpeed > HARD_HIT;
-          if (into > 0.35 && perchOnLip()) {
+          if ((sprint && runOntoRim()) || (into > 0.35 && perchOnLip())) {
             // up on the parapet
           } else if (isGlancing(contactSpeed) && height > LIP) {
             if ((!grounded || (sprint && Math.hypot(vel.x, vel.z) >= RUN_MIN)) && into > -0.35) {
@@ -1962,6 +2093,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       });
     }
 
+    if (!grounded || perching || !groundBox?.rim || abilityActive) rimRun.stop();
     let landedNormal = false;
     if (grounded && !wasGrounded && impact > 0 && !abilityActive) {
       onLanding(hasInput);
@@ -1998,6 +2130,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       seenLatch = swing.latchCount;
       shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.12);
       fovKick = Math.max(fovKick, 5.5 + (swing.catchImpact || 0) * 3.8);
+      // Consume armed Air Trick Boost for a crisp momentum surge on swing catch!
+      if (trickBoostTimer > 0) {
+        trickBoostTimer = 0;
+        const spd = vel.length();
+        if (spd > 4) vel.multiplyScalar((spd + 4.2) / spd);
+        fovKick = Math.max(fovKick, 8.5);
+        _dustPos.set(pos.x, pos.y + 1.0, pos.z);
+        attackVfx.burst(_dustPos, skin.wanted || 'incendio', 16, 7.5, 2.0);
+        onAuraEvent?.('trick_catch', { pos, charId: skin.wanted || 'incendio' });
+      }
     }
     if (swing.zipping && swing.zipReleased) {
       if (!seenZipRelease) {
@@ -2022,8 +2164,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (swing.heavyCatchCount !== seenHeavyCatch) {
       seenHeavyCatch = swing.heavyCatchCount;
       onTimePulse?.(0.036, 0.45);
-      fovKick = Math.max(fovKick, 6.5);
-      shake = Math.max(shake, 0.14);
+      fovKick = Math.max(fovKick, 7.2);
+      shake = Math.max(shake, 0.16);
+      const lowCatch = pos.y < 14;
+      if (lowCatch) {
+        _dustPos.set(pos.x, Math.max(0.15, pos.y - 0.1), pos.z);
+        attackVfx.triggerShockwave(_dustPos, skin.wanted || 'incendio', 4.6, 0.48, true);
+        attackVfx.dustBurst(_dustPos, _upVec, 1.15, 'land');
+      }
+      onAuraEvent?.(lowCatch ? 'dive_skim_catch' : 'heavy_catch', { pos, charId: skin.wanted || 'incendio' });
     }
     if (swing.perfectCount !== seenPerfect) {
       seenPerfect = swing.perfectCount;
@@ -2031,6 +2180,31 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       shake = Math.max(shake, 0.08);
       releaseLag = Math.max(releaseLag, 1.0);
       onTimePulse?.(0.038, 0.42);
+      onAuraEvent?.('perfect_release', { pos, charId: skin.wanted || 'incendio' });
+    }
+    // Street-skim wet-asphalt rooster-tail mist spray + Aura reward
+    if (swing.active && swing.skimIntensity > 0.38 && pos.y < 7.5) {
+      skimSprayAcc += dt * (10 + swing.skimIntensity * 14);
+      if (skimSprayAcc >= 1) {
+        skimSprayAcc -= Math.floor(skimSprayAcc);
+        _dustPos.set(pos.x, Math.max(0.12, pos.y - 0.15), pos.z);
+        _dustDir.set(-vel.x * 0.35, 3.2, -vel.z * 0.35);
+        attackVfx.dustBurst(_dustPos, _dustDir, 0.45 + 0.5 * swing.skimIntensity, 'skid');
+      }
+      if (skimAuraCd <= 0 && swing.skimIntensity > 0.58) {
+        skimAuraCd = 1.6;
+        onAuraEvent?.('street_skim', { pos, charId: skin.wanted || 'incendio' });
+      }
+    } else {
+      skimSprayAcc = 0;
+    }
+    // Combat comic popups & impact frames (heavy finisher / air dive / signature special)
+    const curAtk = combat.getAttackState();
+    if (curAtk && curAtk.seq !== seenCombatSeq) {
+      seenCombatSeq = curAtk.seq;
+      if (curAtk.id) {
+        onAuraEvent?.('combat_attack', { pos, charId: skin.wanted || 'incendio', attackId: curAtk.id });
+      }
     }
     const plWin = Boolean(swing.pointLaunchWindow);
     if (plWin && !wasPointLaunchWindow) {
@@ -2062,10 +2236,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const runSpeed = wallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
     const vertWallRun = wallRun && wallRunVert;
     const swinging = swing.active;
+    const alighting = !grounded && !climbing && !wallRun && alightIn < Infinity;
     moveId = MOVE.NONE;
     moveU = 0;
     if (!swinging && !combat.active) {
-      if (mantleT >= 0) { moveId = MOVE.MANTLE; moveU = mantleT / mantleDur; }
+      if (street.active) { moveId = street.state.move; moveU = street.state.u; }
+      else if (mantleT >= 0) {
+        moveId = mantlePerch ? MOVE.ALIGHT : MOVE.MANTLE;
+        moveU = mantleT / mantleDur;
+        if (mantlePerch === 'glide') moveU = 0.5 + 0.5 * moveU;
+      } else if (alighting) { moveId = MOVE.ALIGHT; moveU = 1 - 0.5 * alightIn / ALIGHT_TIME; }
       else if (wallRun) {
         if (vertWallRun) moveId = MOVE.RUN_UP;
         else moveId = wallN.x * vel.z - wallN.z * vel.x < 0 ? MOVE.RUN_LEFT : MOVE.RUN_RIGHT;
@@ -2074,10 +2254,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
       else if (sliding) moveId = MOVE.SLIDE;
       else if (grounded && jumpCtrl.charging) { moveId = MOVE.CHARGE; moveU = jumpCtrl.chargeVisual; }
-      else if (perching && grounded && Math.abs(perchGap) < 0.25) moveId = MOVE.PERCH;
+      else if (perching && grounded && Math.abs(perchGap) < (perchSpire ? 0.7 : 0.25)) moveId = MOVE.PERCH;
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
+    } else if (moveId === MOVE.BAR) {
+      // Keep facing perpendicular to the bar as orbital velocity reverses.
+      facing = lerpAngle(facing, street.state.barDir > 0 ? 0 : Math.PI, 1 - Math.exp(-dt * 24));
     } else if (climbing || vertWallRun) {
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * (wrapT >= 0 ? 22 : 14)));
     } else if (perching) {
@@ -2127,6 +2310,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         : THREE.MathUtils.clamp(-Math.atan2(vel.y, hSpeed) * 0.6, -0.5, 0.5); // run up or down the face
     } else if (moveId === MOVE.SLIDE) {
       tiltTarget = -0.35;
+    } else if (moveId === MOVE.ALIGHT) {
+      tiltTarget = 0.06; // feet under the body
     } else if (!grounded && !climbing && !combat.active && mantleT < 0) {
       // free flight: rise leans chest up, neutral fall tips gently forward, Shift commits to
       // a velocity-aligned head-first nosedive, and Space opens into a belly-down skydiver arch
@@ -2162,7 +2347,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         tiltTarget = neutralPitch;
       }
     }
-    tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * (grounded ? 16 : 10)));
+    tilt += (tiltTarget - tilt) * (1 - Math.exp(-dt * (moveId === MOVE.ALIGHT ? 20 : grounded ? 16 : 10)));
 
     let flipAngle = 0;
     if (flipT >= 0) {
@@ -2185,6 +2370,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const groundBraking = grounded && !swinging && !climbing && !wallRun
       && (!hasInput || (hSpeed > 0.5 && (vel.x * _move.x + vel.z * _move.z) / hSpeed < -0.35));
     animate(rig, dt, { recoil, recoilSide,
+      street: street.active ? street.state : null,
+      rimRun: rimRun.active,
+      platform: ride && groundBox?.vehicle === ride ? ride : null,
       swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
       braking: groundBraking,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
@@ -2674,12 +2862,29 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
 
   function updateCamera(dt, speed3) {
     mouseIdleT += dt;
+    yaw += rimRun.follow(dt);
     // speed-driven effects
     speedSmooth += (speed3 - speedSmooth) * (1 - Math.exp(-dt * 3));
     const sf = Math.min(speedSmooth / 55, 1);
     const wantDiveCam = !grounded && !swing.latched && diving && vel.y < -8
       ? THREE.MathUtils.smoothstep(-vel.y, 8, 42)
       : 0;
+    if (wantDiveCam > 0.15) {
+      if (diveHoldT <= 0.01) diveRollSign = vel.x * Math.cos(yaw) - vel.z * Math.sin(yaw) >= 0 ? 1 : -1;
+      diveHoldT = Math.min(3.5, diveHoldT + dt);
+    } else {
+      diveHoldT = Math.max(0, diveHoldT - dt * 3.5);
+    }
+    const wantDiveRoll = wantDiveCam * THREE.MathUtils.smoothstep(diveHoldT, 0.15, 1.35) * 0.135 * diveRollSign;
+    diveRoll += (wantDiveRoll - diveRoll) * (1 - Math.exp(-dt * 4.5));
+
+    // Spire Perch "Hero Moment" panoramic camera framing after holding a spire perch > 1.2s
+    const onSpirePerch = Boolean(perchSpire && perching && grounded && moveId === MOVE.PERCH && !inspecting);
+    if (onSpirePerch) spireHoldT = Math.min(4.0, spireHoldT + dt);
+    else spireHoldT = Math.max(0, spireHoldT - dt * 4.0);
+    const wantSpireCinema = THREE.MathUtils.smoothstep(spireHoldT, 1.15, 2.5);
+    spireCinema += (wantSpireCinema - spireCinema) * (1 - Math.exp(-dt * 2.2));
+
     const wantSpreadCam = !grounded && !swing.latched && spread > 0.02
       ? spread * THREE.MathUtils.smoothstep(-vel.y, 8, 32)
       : 0;
@@ -2691,9 +2896,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const tens = swing.tension;
     const motion = inspecting ? 0 : cameraMotion;
     const trick = jumpCtrl.active ? Math.sin(Math.PI * jumpCtrl.progress) : 0;
-    const fov = inspecting ? 48 : baseFov + motion * (sf * 18 + fovKick + tens * 3 + diveCam * 4.5 - spreadCam * 2.5);
+    const fov = inspecting ? photoFov : baseFov + motion * (sf * 18 + fovKick + tens * 3 + diveCam * 5.5 - spreadCam * 2.5 + spireCinema * 6.5);
     if (Math.abs(fov - camera.fov) > 0.01) {
-      camera.fov += (fov - camera.fov) * (dt > 0 ? 1 - Math.exp(-dt * 7) : 0);
+      camera.fov += (fov - camera.fov) * (dt > 0 ? 1 - Math.exp(-dt * 7) : 1);
       camera.updateProjectionMatrix();
     }
 
@@ -2781,8 +2986,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       camPivot.y += (moveId === MOVE.PERCH ? 0.44 : 1.05) + Math.max(0, 1.8 - inspectionDistance) * 0.35;
       lead.set(0, 0, 0);
     }
-    const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
-      + motion * (sf * 4 + swingCamPull + diveCam * 0.9 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
+    const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist + spireCinema * 2.35
+      + motion * (sf * 4 + swingCamPull + diveCam * 0.65 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);
@@ -2820,7 +3025,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     const carveRoll = isArcSwing ? -(swing.steerInput || 0) * 0.045 * Math.min(1, sf * 1.4) : 0;
     const rollT = THREE.MathUtils.clamp(-turnRate * 0.05, -0.1, 0.1) * Math.min(1, sf * 1.5) + carveRoll;
     roll += (rollT - roll) * (1 - Math.exp(-dt * 5));
-    camera.rotateZ(motion * (roll + 0.032 * trick));
+    camera.rotateZ(inspecting ? photoRoll : motion * (roll + diveRoll + 0.032 * trick));
     // Verify the final offset camera, including the look-ahead displacement.
     cameraRay.subVectors(camera.position, camPivot);
     const len = cameraRay.length();
@@ -2869,6 +3074,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     setInputEnabled,
     setCameraMotion(value) { cameraMotion = THREE.MathUtils.clamp(value, 0, 1); },
     get inspecting() { return inspecting; },
+    setInspecting(v) { inspecting = Boolean(v); },
+    updateInspectCamera(dt, { roll: r = 0, fov: f = 48 } = {}) {
+      photoRoll = r;
+      photoFov = f;
+      if (inspecting) updateCamera(dt, 0);
+    },
+    triggerSuitBurst(charId) {
+      _dustPos.set(pos.x, pos.y + 1.1, pos.z);
+      attackVfx.burst(_dustPos, charId || skin.wanted || 'incendio', 26, 7.8, 2.6);
+    },
+    get spireCinema() { return spireCinema; },
+    get diveIntensity() { return diveCam; },
     setSensitivity,
     getSensitivity: () => mouseSensitivity,
     setMuted: (m) => audio.setMuted(m),

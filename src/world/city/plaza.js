@@ -77,7 +77,20 @@ export function makeSign(scene, { box, collider }, text, x, y, z, nx, nz) {
   };
 }
 
-export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng) {
+export function* streetLampPositions() {
+  for (const street of WORLD.streets) {
+    for (const side of [-1, 1]) {
+      const curb = street + side * WORLD.streetFurnitureOffset;
+      for (let n = -135; n <= 135; n += 15) {
+        if (WORLD.streets.some(cross => Math.abs(n - cross) < 14)) continue;
+        yield [curb, n];
+        yield [n, curb];
+      }
+    }
+  }
+}
+
+export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles = [] }, rng) {
   const iron = 0x222b36,
     brass = 0xffbe78;
   const sides = [-1, 1];
@@ -162,31 +175,52 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
   const updateWater = fountain(scene, geo);
 
   const props = [];
+  const pavementY = (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 40 ? 0.18 : 0.16;
+  for (const [x, z] of streetLampPositions()) {
+    poles.push({ x, z, top: 5.55 });
+    const ground = pavementY(x, z);
+    // Flared cast-iron foot, stepped collars and a tapered shaft.
+    const post = new THREE.LatheGeometry([
+      new THREE.Vector2(0.34, ground),
+      new THREE.Vector2(0.34, 0.3),
+      new THREE.Vector2(0.25, 0.35),
+      new THREE.Vector2(0.18, 0.96),
+      new THREE.Vector2(0.1, 1.08),
+      new THREE.Vector2(0.068, 5.62),
+      new THREE.Vector2(0.24, 5.81),
+    ], 6);
+    geo(post.translate(x, 0, z), iron);
+    for (const [y, radius] of [[0.94, 0.205], [5.8, 0.32], [6.72, 0.435]])
+      geo(new THREE.CylinderGeometry(radius, radius, 0.09, 6).translate(x, y, z), 0x856443);
+    geo(new THREE.CylinderGeometry(0.39, 0.26, 0.88, 6, 1, true).translate(x, 6.28, z), brass, true);
+    // Follow the glass corners so the cage reads from either side of the street.
+    for (let i = 0; i < 6; i++) {
+      const dx = Math.sin(i * Math.PI / 3), dz = Math.cos(i * Math.PI / 3);
+      beam(
+        [x + dx * 0.26, 5.84, z + dz * 0.26],
+        [x + dx * 0.39, 6.72, z + dz * 0.39],
+        0.028, iron, undefined, 3,
+      );
+    }
+    geo(new THREE.ConeGeometry(0.51, 0.37, 6).translate(x, 6.94, z), iron);
+    pool(x, ground + 0.014, z, 11, 11, 0xffb057, 0.22);
+    pool(x, 6.2, z + 0.38, 3, 3, 0xffc276, 0.32, true);
+  }
   for (const street of WORLD.streets)
     for (const s of sides) {
-      const curb = street + s * 11.5;
-      for (let n = -135; n <= 135; n += 15) {
-        if (Math.abs(Math.abs(n) - 50) < 14) continue;
-        for (const [x, z] of [
-          [curb, n],
-          [n, curb],
-        ]) {
-          box(x, 0.16, z, 0.15, 5.8, 0.15, iron);
-          geo(new THREE.CylinderGeometry(0.2, 0.38, 0.76, 8).translate(x, 0.56, z), iron);
-          geo(new THREE.CylinderGeometry(0.39, 0.26, 0.88, 6).translate(x, 6.28, z), brass, true);
-          geo(new THREE.ConeGeometry(0.58, 0.45, 6).translate(x, 6.93, z), iron);
-          for (const y of [1.05, 5.79, 6.7]) box(x, y, z, 0.52, 0.095, 0.52, iron);
-          for (const dx of [-0.22, 0.22]) box(x + dx, 5.83, z + 0.22, 0.045, 0.89, 0.045, iron);
-          const inPlaza = Math.max(Math.abs(x), Math.abs(z)) < 40;
-          pool(x, inPlaza ? 0.194 : 0.174, z, 11, 11, 0xffb057, 0.22);
-          pool(x, 6.2, z + 0.38, 3, 3, 0xffc276, 0.32, true);
-        }
-      }
+      const curb = street + s * WORLD.streetFurnitureOffset;
       for (const cross of WORLD.streets)
         for (const dir of sides) {
-          const z = cross + dir * 11.5;
-          box(curb, 0.18, z, 0.17, 5, 0.17, iron);
-          box(curb, 4, z, 0.62, 1.7, 0.62, 0xeba62c);
+          const z = cross + dir * WORLD.streetFurnitureOffset;
+          // The mast arm projects over the crossing, and heroes swing from it. The signal
+          // housing hangs entirely below the arm, so the arm never cuts through a lens.
+          const end = curb - s * 5;
+          poles.push({ x: curb, z, top: 3.4, end, bar: 5.25 });
+          beam([curb, 5.25, z], [end, 5.25, z], 0.085, iron);
+          geo(new THREE.CylinderGeometry(0.115, 0.115, 0.1, 10).rotateZ(Math.PI / 2).translate(end, 5.25, z), iron);
+          box(curb, 5.12, z, 0.27, 0.26, 0.27, iron); // clamp joining the arm to the post
+          box(curb, pavementY(curb, z), z, 0.17, 5.45, 0.17, iron);
+          box(curb, 3.4, z, 0.62, 1.7, 0.62, 0xeba62c);
 
           // Hooded lenses face the drivers.
           for (const alongZ of [true, false]) {
@@ -194,9 +228,9 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
             for (const side of [-1, 1]) {
               const dx = alongZ ? 0 : side,
                 dz = alongZ ? side : 0;
-              box(curb + dx * 0.32, 4.04, z + dz * 0.32, alongZ ? 0.54 : 0.05, 1.61, alongZ ? 0.05 : 0.54, 0x171b25);
+              box(curb + dx * 0.32, 3.44, z + dz * 0.32, alongZ ? 0.54 : 0.05, 1.61, alongZ ? 0.05 : 0.54, 0x171b25);
               for (let i = 0; i < 3; i++) {
-                const y = 4.34 + i * 0.51;
+                const y = 3.74 + i * 0.51;
                 lenses.push({
                   x: curb + dx * 0.36,
                   y,
@@ -217,10 +251,17 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
               }
             }
           }
-          box(curb, 0.18, z + dir * 4, 0.4, 0.94, 0.4, 0xe3162a);
-          box(curb, 0.69, z + dir * 4, 0.8, 0.24, 0.24, 0xc31924);
+          const hz = z + dir * 4;
+          const base = pavementY(curb, hz);
+          geo(new THREE.CylinderGeometry(0.17, 0.21, 0.86, 10).translate(curb, base + 0.43, hz), 0xc31924);
+          geo(new THREE.CylinderGeometry(0.09, 0.23, 0.16, 10).translate(curb, base + 0.94, hz), 0xef3430);
+          geo(new THREE.CylinderGeometry(0.22, 0.22, 0.06, 10).translate(curb, base + 0.83, hz), iron);
+          geo(new THREE.CylinderGeometry(0.1, 0.1, 0.65, 8).rotateZ(Math.PI / 2).translate(curb, base + 0.56, hz), 0xdb2528);
+          for (const side of sides)
+            geo(new THREE.CylinderGeometry(0.125, 0.125, 0.08, 6).rotateZ(Math.PI / 2)
+              .translate(curb + side * 0.33, base + 0.56, hz), 0x464953);
         }
-      for (const x of [-105, -27, 27, 105]) props.push([x, curb]);
+      for (const x of [-111, -27, 27, 111]) props.push([x, curb]);
       // Parked city bus, tinted panoramic windows, blue belt and marker lights.
       const x = street + s * 8,
         z = s * 105;
@@ -239,10 +280,11 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
     new THREE.MeshStandardMaterial({ color: 0xab6a38 }),
     props.length,
   );
+  crates.name = 'Sidewalk crates';
   const dummy = new THREE.Object3D();
   const broken = new Map();
   props.forEach(([x, z], i) => {
-    dummy.position.set(x, 0.73, z);
+    dummy.position.set(x, pavementY(x, z) + 0.55, z);
     dummy.scale.setScalar(1);
     dummy.updateMatrix();
     crates.setMatrixAt(i, dummy.matrix);
@@ -275,7 +317,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool }, rng
       const age = has ? t - broken.get(i) : 0;
       if (has && age > 12) broken.delete(i);
       dummy.scale.setScalar(broken.has(i) ? Math.max(0, 1 - age * 4) : 1);
-      dummy.position.set(x, 0.73, z);
+      dummy.position.set(x, pavementY(x, z) + 0.55, z);
       dummy.updateMatrix();
       crates.setMatrixAt(i, dummy.matrix);
     }

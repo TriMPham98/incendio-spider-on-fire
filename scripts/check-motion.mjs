@@ -19,23 +19,27 @@ for (const profile of Object.values(JUMP_PROFILES)) {
     grid: { raycast: () => null }, audio: {}, vfx: {}, getCharacter: () => profile.id,
   });
   const vel = new Vector3(), pos = new Vector3(0, 10, 0);
-  const frame = (grounded, speed, direction = 1, rightAhead = false) => {
+  const frame = (grounded, speed, direction = 1, rightAhead = false, sprint = true) => {
     vel.set(speed, 0, 0);
     jump.updateFree(1 / 60, {
       pos, vel, grounded, rightAhead, moveDir: new Vector3(direction, 0, 0),
-      jumpPressed: true, sprint: true, hasInput: true, facing: Math.PI / 2, yaw: 0,
+      jumpPressed: true, sprint, hasInput: true, facing: Math.PI / 2, yaw: 0,
     });
     return JUMP_TRICKS[jump.activeId];
   };
   const forward = trick => assert(trick.keys.every(k => (k.flipPitch ?? 0) >= 0), trick.id);
   for (const right of [false, true]) {
     jump.reset();
-    const stride = frame(true, 12, 1, right);
+    const stride = frame(true, 6, 1, right, false);
     assert.equal(stride.kind, 'ground');
     const p = sample(stride, 0.3);
     assert.equal(p.rLeg < p.lLeg, right, stride.id);
     assert((p.rLeg - p.lLeg) * (p.rArm - p.lArm) < 0, stride.id);
   }
+  jump.reset();
+  const leap = frame(true, 12);
+  assert.equal(leap.kind, 'chain');
+  forward(leap);
   for (let i = 0; i < 4; i++) {
     forward(frame(false, 12));
     const chain = frame(true, 12);

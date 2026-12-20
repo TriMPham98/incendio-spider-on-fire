@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
-import { animate, buildHero, MOVE } from '../src/player/hero.js';
+import { animate, buildHero, MOVE, BAR_SWEEP } from '../src/player/hero.js';
 import { getAttack } from '../src/player/attackData.js';
 import { createCharacterSkin } from '../src/player/characterRig.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
@@ -223,6 +223,13 @@ function checkTransitions(rig, root, skin, feet, charId, fps) {
         sprint: true, grounded: false, ...frame });
       skin.update(dt);
       root.updateMatrixWorld(true);
+      if (name === 'bar spin') {
+        for (const hand of rig.gauntlets) {
+          const wrist = hand.parent.getWorldPosition(new THREE.Vector3());
+          const gap = Math.hypot(wrist.y - frame.street.grip.y, wrist.z - frame.street.grip.z);
+          assert(gap < 0.3, charId + ' bar wrist distance ' + gap);
+        }
+      }
       joints.forEach((bone, j) => {
         const turn = previous[j].angleTo(bone.quaternion);
         assert.ok(turn <= 25 * dt, `${charId} ${name} at ${fps} fps frame ${i}: ${bone.name} turned ${turn} rad`);
@@ -231,6 +238,24 @@ function checkTransitions(rig, root, skin, feet, charId, fps) {
     }
   }
   play('run', 1.3, () => ({ grounded: true }));
+  for (const move of [MOVE.VAULT, MOVE.POLE_L, MOVE.POLE_R, MOVE.BAR]) {
+    const grip = root.position.clone();
+    grip.y = move === MOVE.BAR ? 2.05 : move === MOVE.VAULT ? 0.1 : 1.65;
+    grip.x = move === MOVE.POLE_L ? -0.88 : move === MOVE.POLE_R ? 0.88 : 0;
+    if (move === MOVE.BAR) {
+      play('bar reach', 0.4, () => ({ move, moveU: 0, street: { grip, weight: 1 } }));
+      play('bar spin', 1, t => {
+        root.position.y = grip.y - 1 - 1.02 * Math.cos(t * BAR_SWEEP);
+        root.position.z = grip.z + 1.02 * Math.sin(t * BAR_SWEEP);
+        return { move, moveU: t, street: { grip, weight: 1 } };
+      });
+      root.position.set(0, 0, grip.z);
+      continue;
+    }
+    play('street ' + move, 0.5, t => ({
+      move, moveU: 2 * t, street: { grip, weight: Math.sin(Math.PI * 2 * t) },
+    }));
+  }
   play('takeoff', 0.4, () => ({ vy: 8 }));
   for (const swingHand of [0, 1]) {
     const anchor = new THREE.Vector3(swingHand ? 5 : -5, 14, root.position.z + 12);

@@ -142,8 +142,8 @@ export function dressStreets(scene, { box, geo, pool, collider }) {
     for (const [j, cross] of WORLD.streets.entries()) {
       for (const dx of [-1, 1])
         for (const dz of [-1, 1]) {
-          const x = street + dx * 11.5,
-            z = cross + dz * 11.5;
+          const x = street + dx * WORLD.streetFurnitureOffset,
+            z = cross + dz * WORLD.streetFurnitureOffset;
           // Each blade runs along the street it names. The post stops below the lower one and
           // brackets grip the plates by their edges, so nothing crosses the lettering.
           box(x, 5.6, z, 0.13, 0.22, 0.13, iron);

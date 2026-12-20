@@ -207,10 +207,14 @@ export function createCity(scene) {
         oz = z0 - over,
         ow = w + 2 * over,
         od = d + 2 * over;
+      const first = colliders.length;
       collideBox(ox, y, oz, ow, rh, rt);
       collideBox(ox, y, oz + od - rt, ow, rh, rt);
       collideBox(ox, y, oz + rt, rt, rh, od - 2 * rt);
       collideBox(ox + ow - rt, y, oz + rt, rt, rh, od - 2 * rt);
+      // The four raised strips share a continuous centre line. Flush roof caps
+      // stay ordinary ground so they never steer a runner away from a jump.
+      if (opts.parapet) tagSurface(first, { rim: { x0, z0, x1: x0 + w, z1: z0 + d } });
     }
     if (opts.parapet) {
       const t = 0.4,
@@ -290,8 +294,8 @@ export function createCity(scene) {
       // Tapered shaft colliders up to the beacon crown so heroes can climb, zip, and perch on the spire
       const steps = Math.max(4, Math.round(opts.spire / 2));
       const stepH = opts.spire / steps;
-      const perchY = yy + opts.spire + 0.46;
-      const spireInfo = { x: cx, y: perchY, z: cz, radius: 0.30, tipBox: null };
+      const perchY = yy + opts.spire + 0.49; // the soles stand astride the crown of the beacon
+      const spireInfo = { x: cx, y: perchY, z: cz, radius: 0.30, tipBox: null, orbY: yy + opts.spire + 0.2, orbR: 0.32 };
       const spireFrom = colliders.length;
       for (let i = 0; i < steps; i++) {
         const t = (i + 0.5) / steps;
@@ -389,20 +393,21 @@ export function createCity(scene) {
     const isDetail = _gSize.y < 0.12 || Math.max(_gSize.x, _gSize.y, _gSize.z) < 0.45;
     addGeo(isDetail ? trimDetailGeos : trimShadowGeos, g, color);
   };
-  function beam(a, b, r, color, depth) {
+  function beam(a, b, r, color, depth, segments = 6) {
     const start = new THREE.Vector3(...a);
     const end = new THREE.Vector3(...b);
     const delta = end.clone().sub(start);
     const g = depth
       ? new THREE.BoxGeometry(r * 2, delta.length(), depth)
-      : new THREE.CylinderGeometry(r, r, delta.length(), 6, 1, true);
+      : new THREE.CylinderGeometry(r, r, delta.length(), segments, 1, true);
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(_up, delta.normalize()));
     g.translate(...start.lerp(end, 0.5).toArray());
     const bucket = !depth && r < 0.14 ? trimDetailGeos : trimShadowGeos;
     addGeo(bucket, g, color);
   }
   const lights = lightPools(scene);
-  const kit = { box, collider, solid, beam, geo, pool: lights.pool };
+  const poles = [];
+  const kit = { poles, box, collider, solid, beam, geo, pool: lights.pool };
   const signs = [];
   const signPositions = [];
   const sidewalkSlabs = [];
@@ -551,10 +556,11 @@ export function createCity(scene) {
   // Sidewalk slabs (merged into 1 draw call!)
   const swTex = createSidewalkTexture();
   const swMat = new THREE.MeshStandardMaterial({ map: swTex, roughness: 0.92, envMapIntensity: 0.35 });
+  const sidewalkRepeat = 4 * 2.2; // four flags per texture axis
   const swGeos = sidewalkSlabs.map(({ x, z, w, d }) => {
     const g = new THREE.BoxGeometry(w, SLAB_H, d);
     const uv = g.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / 2.2), uv.getY(i) * (d / 2.2));
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / sidewalkRepeat), uv.getY(i) * (d / sidewalkRepeat));
     g.translate(x, SLAB_H / 2, z);
     return ensureIndexedClean(g);
   });
@@ -679,7 +685,7 @@ export function createCity(scene) {
         const x = spot + (rng() - 0.5) * 3;
         const z = street + dir * (8 + rng() * 0.2);
         trafficCars.push({ axis: 'x', fixed: z, coord: x, dir, moving: false });
-        collider(x, 0, z, 4.4, 1.26, 1.85);
+        collider(x, 0, z, 4.4, 1.52, 1.85).parked = true;
         tagSurface(colliders.length - 1, { surface: 'metal' });
       }
     }
@@ -751,6 +757,20 @@ export function createCity(scene) {
         _p.set(c.coord, 0.02, c.moving ? c.fixed + laneDrift(c) : c.fixed);
         _q.copy(c.dir > 0 ? _qPosX : _qNegX);
       }
+      if (c.moving) {
+        // Keep moving vehicle bounds out of the static web / wall grid.
+        const roof = c.roof ??= Object.assign(new THREE.Box3(), { vehicle: c, surface: 'metal' });
+        const alongX = c.axis === 'x';
+        const w = alongX ? 2.22 * c.size[2] : 0.94 * c.size[0];
+        const d = alongX ? 0.94 * c.size[0] : 2.22 * c.size[2];
+        const y = _p.y + 1.50 * c.size[1];
+        c.dx = _p.x - (c.x ?? _p.x);
+        c.dz = _p.z - (c.z ?? _p.z);
+        c.x = _p.x;
+        c.z = _p.z;
+        roof.min.set(c.x - w, 0, c.z - d);
+        roof.max.set(c.x + w, y, c.z + d);
+      }
       if (c.hidden) _s.setScalar(0);
       else _s.fromArray(c.size);
       _m.compose(_p, _q, _s);
@@ -799,6 +819,7 @@ export function createCity(scene) {
   return {
     colliders,
     trafficCars,
+    poles,
     signPositions,
     update(dt, player, tier = 0) {
       time += dt;

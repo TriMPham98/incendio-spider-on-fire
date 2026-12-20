@@ -350,6 +350,19 @@ export function createResources({ getCharacter, audio = null } = {}) {
     addFocus(profile.focusWallKickGain);
   }
 
+  function onAirTrick() {
+    syncProfile();
+    spamStack = 0;
+    addFocus(8);
+    addWeb(6);
+  }
+
+  function onNearMiss() {
+    syncProfile();
+    addFocus(10);
+    addWeb(6);
+  }
+
   function onDodge(isLandingSave = false) {
     syncProfile();
     if (dodgeFocusCd > 0 && !isLandingSave) return;
@@ -501,6 +514,8 @@ export function createResources({ getCharacter, audio = null } = {}) {
     onSwingRelease,
     onPointLaunch,
     onWallKick,
+    onAirTrick,
+    onNearMiss,
     onDodge,
     canSpecial,
     trySpendSpecial,

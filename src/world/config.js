@@ -24,6 +24,8 @@ export const blocks = [
 export const WORLD = {
   land: { minX: -150, maxX: 150, minZ: -150, maxZ: 150 },
   streets: [-50, 50],
+  // From the road centre, 65 cm inside the kerb. Shop canopies start at 11.22 m.
+  streetFurnitureOffset: 10.65,
   spawn: blocks[0].spawn,
   mapFootprints: [],
   sanctuary: null, // populated by buildCathedral() when the cathedral is present in the scene

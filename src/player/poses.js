@@ -60,6 +60,19 @@ export const LEDGE_POSES = {
   },
 };
 
+// How each hero catches the landing on a perch before settling into LEDGE_POSES.
+//          arms: [x, out, elbow] per side at the moment of the catch, thrown wide for balance.
+//            A hand that rests on the stone goes straight down to it instead (null)
+//          chest: rad the trunk stays up while the legs give; dip: m the hips sink below the hold
+//          time: s until the arms have come to rest
+export const CATCHES = {
+  peter: { arms: [null, [0.35, 1.25, -0.45]], chest: 0.22, dip: 0.035, time: 0.5 },
+  miles: { arms: [[-0.55, 1.2, -0.5], [0.3, 1.05, -0.7]], chest: 0.34, dip: 0.045, time: 0.52 },
+  gwen: { arms: [[-0.35, 1.4, -0.2], null], chest: 0.38, dip: 0.025, time: 0.6 },
+  noir: { arms: [[-0.35, 0.85, -0.8], [0.15, 0.9, -0.7]], chest: 0.18, dip: 0.05, time: 0.58 },
+  incendio: { arms: [[-0.3, 1.15, -0.45], [-0.3, 1.15, -0.45]], chest: 0.28, dip: 0.04, time: 0.52 },
+};
+
 /** Metres from the body centre to the lip on a perch. */
 export const LEDGE_EDGE = 0.2;
 

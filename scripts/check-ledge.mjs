@@ -207,6 +207,17 @@ const perched = (g) => g.state().mv === MOVE.PERCH;
   key('keydown', 'KeyW'); s2.run(0.6); key('keyup', 'KeyW');
   check('WASD leaves spire perch cleanly', !perched(s2) && !s2.player.grounded, true);
 
+  // Falling onto the tip off-centre: the body gets ready and the feet arrive over the crown, not beside it
+  const drop = start(list, [0.3, perchY + 6, -0.35]);
+  let ready = false, touch = null;
+  drop.run(2, () => {
+    ready ||= drop.state().mv === MOVE.ALIGHT;
+    if (touch === null && drop.player.grounded) touch = Math.hypot(drop.pos.x, drop.pos.z);
+  });
+  check('fall onto spire: prepares to land', ready, true);
+  check('fall onto spire: off-centre at touchdown (m)', touch ?? 9, [0, 0.08]);
+  check('fall onto spire: perched', perched(drop), true);
+
   // 5) Zip UP to spire from roof edge below
   const zUp = start(list, [0, 60, 14]);
   zUp.run(0.2);

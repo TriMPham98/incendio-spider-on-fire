@@ -56,8 +56,8 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
   // Stack boxes inside a cone so a body meets the stone, not the air around it.
   function pinnacle(x, y, z, radius, h, perchable = false) {
     const orbR = Math.min(0.19, radius * 0.4);
-    const perchY = y + h + orbR * 0.72;
-    const spireInfo = perchable ? { x, y: perchY, z, radius: orbR, tipBox: null } : null;
+    const perchY = y + h + orbR * 0.87; // the soles stand astride the crown of the orb
+    const spireInfo = perchable ? { x, y: perchY, z, radius: orbR, tipBox: null, orbY: y + h, orbR } : null;
     for (let i = 0; i < 3; i++) {
       const w = 1.4 * radius * (1 - (i + 0.5) / 3);
       const sy = y + (i * h) / 3;
@@ -153,7 +153,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
       beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, trim);
     }
     // Follow the spire in short steps, no wider than the tower so a climber can pass the eaves.
-    const towerSpire = { x, y: 63.14, z: 12, radius: 0.19, tipBox: null };
+    const towerSpire = { x, y: 63.165, z: 12, radius: 0.19, tipBox: null, orbY: 63, orbR: 0.19 };
     for (let i = 0; i < 20; i++) {
       const w = 2 * Math.min(3.8, (25 - i * 1.25) * 0.17);
       const sy = 38 + i * 1.25;

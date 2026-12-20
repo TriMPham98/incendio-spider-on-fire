@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createCity } from '../src/world/city.js';
 import { drive, phase } from '../src/world/city/traffic.js';
+import { streetLampPositions } from '../src/world/city/plaza.js';
 import { WORLD } from '../src/world/config.js';
 
 // Exercise the actual generated lane layout and geometry without a GPU.
@@ -20,8 +21,31 @@ globalThis.document = {
 };
 const scene = new THREE.Scene();
 const city = createCity(scene);
+// Reserve the full lantern width up the whole post, including at awning height.
+const crates = scene.getObjectByName('Sidewalk crates');
+const matrix = new THREE.Matrix4();
+const obstacles = [...city.colliders];
+for (let i = 0; i < crates.count; i++) {
+  crates.getMatrixAt(i, matrix);
+  obstacles.push(new THREE.Box3().setFromBufferAttribute(crates.geometry.attributes.position).applyMatrix4(matrix));
+}
+const lamps = [...streetLampPositions()];
+assert.equal(lamps.length, 120);
+for (const [x, z] of lamps) {
+  const lamp = new THREE.Box3(new THREE.Vector3(x - 0.51, 0.19, z - 0.51), new THREE.Vector3(x + 0.51, 7.13, z + 0.51));
+  assert(!obstacles.some(box => box.intersectsBox(lamp)), `streetlight obstructed at ${x}, ${z}`);
+}
+
 const player = { object: new THREE.Object3D(), combat: {} };
 city.update(1/60, player, 0);
+assert.equal(city.poles.filter(p => !p.bar).length, lamps.length);
+assert.equal(city.poles.filter(p => p.bar).length, 16);
+for (const car of city.trafficCars.filter(c => c.moving)) {
+  const center = car.roof.getCenter(new THREE.Vector3());
+  assert(Math.abs(center[car.axis] - car.coord) < 1e-5);
+  assert.equal(car.roof.vehicle, car);
+  assert(!city.colliders.includes(car.roof));
+}
 for (const fps of [15, 30, 60]) checkTraffic(fps);
 
 function checkTraffic(fps) {

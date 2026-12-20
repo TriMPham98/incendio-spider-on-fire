@@ -17,6 +17,7 @@
     "check:climb": "node scripts/check-climb.mjs",
     "check:ledge": "node scripts/check-ledge.mjs",
     "check:wallrun": "node scripts/check-wallrun.mjs",
+    "check:street": "node scripts/check-street.mjs",
     "check:city": "node scripts/check-city.mjs",
     "check:zfight": "node scripts/check-zfight.mjs",
     "check:cathedral": "node scripts/check-cathedral.mjs",

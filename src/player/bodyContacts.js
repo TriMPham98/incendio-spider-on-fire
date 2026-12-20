@@ -297,6 +297,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       if (leg.planted && low < 0.05 * S) { leg.yaw = Math.atan2(fwd.x, fwd.z); } else { leg.lock.copy(leg.home); leg.yaw = homeYaw; }
       leg.planted = true;
     }
+    // landing on a perch: straight onto the spot, following it until the body has stopped
+    if (c.alighting) { leg.lock.copy(leg.home); leg.yaw = homeYaw; leg.step = -1; }
     const turn = Math.atan2(Math.sin(homeYaw - leg.yaw), Math.cos(homeYaw - leg.yaw));
     const off = Math.hypot(leg.home.x - leg.lock.x, leg.home.z - leg.lock.z);
     if (off > 0.7 * S) { leg.lock.copy(leg.home); leg.yaw = homeYaw; leg.step = -1; } // moved by something else
@@ -338,6 +340,14 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     let need = 0;
     for (let i = 0; i < 2; i++) {
       const leg = legs[i];
+      // Foot contacts are world-space. Transport both ends of a stance
+      // adjustment with the car so the shoes don't walk in place.
+      if (c.platform && leg.planted) {
+        leg.lock.x += c.platform.dx;
+        leg.lock.z += c.platform.dz;
+        leg.from.x += c.platform.dx;
+        leg.from.z += c.platform.dz;
+      }
       let w = c.feet[i];
       // flatten the sole toward the ground, then find where the ankle has to be
       quat(leg.end, q);
@@ -663,6 +673,35 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     return onLip(side * h.at * S, 0.012 * S, HAND_PAD * S, out).addScaledVector(v, -arms[i].knuckle * S);
   }
 
+  function handOnStreet(arm, i, h, S) {
+    const side = i === 0 ? -1 : 1;
+    t.copy(h.at);
+    if (h.kind === 'post') {
+      into.subVectors(t, rootPos).setY(0).normalize();
+      t.addScaledVector(into, -0.105);
+      v.crossVectors(up, into).multiplyScalar(side);
+    } else {
+      into.copy(up).negate();
+      v.copy(fwd);
+      if (h.kind === 'bar') {
+        t.x += side * 0.21 * Math.sign(fwd.z || 1);
+        // Rotate palm and elbow around the fixed horizontal bar with the torso.
+        into.copy(up).applyAxisAngle(right, g.rotation.x);
+        v.applyAxisAngle(right, g.rotation.x);
+        t.addScaledVector(into, -0.065);
+      } else t.addScaledVector(right, side * 0.18);
+    }
+    t.addScaledVector(into, -HAND_PAD * S).addScaledVector(v, -arm.knuckle * S);
+    palmToSurface(arm.hand, into, v, q);
+    quat(arm.end, keep).slerp(q, h.w);
+    const wrist = arm.target ??= new THREE.Vector3();
+    wrist.lerpVectors(pos(arm.end, _C), t, h.w);
+    hint.copy(back).addScaledVector(right, side * 0.6);
+    if (h.kind === 'bar') hint.applyAxisAngle(right, g.rotation.x);
+    solveLimb(arm, wrist, hint);
+    setWorldQuat(arm.end, keep);
+  }
+
   // The hand stays put while the body sways and leans over it.
   function handOnLip(arm, i, h, S) {
     const out = i === 0 ? -1 : 1;
@@ -689,7 +728,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     // Rotate the curled fingertip into the intended wrist orientation.
     _dir.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(pos(arm.end, _C))
       .applyQuaternion(quat(arm.end, _dq).invert()).applyQuaternion(keep);
-    onLip(out * h.at[0] * S, h.at[1] * S, 0.004 * S, t).sub(_dir);
+    onLip(out * h.at[0] * S, h.at[1] * S, 0.004 * S, t);
+    if (lip.spire) { // up onto the curve of the finial
+      const round = lip.orbR ** 2 - (t.x - lip.spireX) ** 2 - (t.z - lip.spireZ) ** 2;
+      if (round > 0) t.y = Math.max(t.y, lip.orbY + Math.sqrt(round) + 0.004 * S);
+    }
+    t.sub(_dir);
     wrist.lerpVectors(pos(arm.end, _C), t, h.w);
     hint.copy(lipDir).multiplyScalar(-0.5).addScaledVector(lipRight, out * 0.7);
     solveLimb(arm, wrist, hint);
@@ -900,6 +944,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     let depth = pos(arm.end, v).sub(limb.point).dot(limbInto) + 0.035 * S;
     for (const b of arm.probes) depth = Math.max(depth, pos(b, v).sub(limb.point).dot(limbInto) + 0.018 * S);
     depth = Math.max(depth, v.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(limb.point).dot(limbInto) + 0.005 * S);
+    // Allow for the glove mesh outside the finger probes after a grip transition.
+    depth += 0.004 * S;
     if (depth <= 0) return;
     quat(arm.end, keep);
     const wrist = pos(arm.end, t).addScaledVector(limbInto, -depth);
@@ -979,7 +1025,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       for (let i = 0; i < 2; i++) armOnWeb(arms[i], i, c, dt, S);
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
-        if (h.kind === 'line') handOnLine(arms[i], i, h);
+        if (h.kind === 'post' || h.kind === 'bar' || h.kind === 'vault') handOnStreet(arms[i], i, h, S);
+        else if (h.kind === 'line') handOnLine(arms[i], i, h);
         else if (h.kind === 'swingLine' && h.w > 0.01 && c.swingAnchor) handOnSwingLine(arms[i], i, h, arms[c.swingPrimary === 0 ? 0 : 1], c.swingAnchor, S);
         else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
         else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
