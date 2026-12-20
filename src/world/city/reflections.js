@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { isInNave } from '../config.js';
 
 export const REFLECTION_LAYER = 1;
 export function enableReflection(obj) {
@@ -63,6 +64,10 @@ export function wetStreet(width, depth, wetness) {
   let hasRendered = false;
   mirror.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
     if (hasRendered && camera.position.y > 78) return;
+    if (hasRendered && isInNave(camera.position)) {
+      camera.getWorldDirection(_camDir);
+      if (camera.position.z < 10 ? _camDir.z < 0.25 : _camDir.z < 0) return;
+    }
     if (hasRendered && camera.position.y > 12) {
       camera.getWorldDirection(_camDir);
       if (_camDir.y > 0.42) return;

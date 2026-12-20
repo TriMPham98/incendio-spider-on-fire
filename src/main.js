@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { pickLook } from './player/attention.js';
 import { createEnvironment } from './world/environment.js';
 import { createCity } from './world/city.js';
+import { isInSanctuary } from './world/config.js';
 import { createCityAudio } from './world/cityAudio.js';
 import { createPlayer } from './player/player.js';
 import { createPipeline } from './render/pipeline.js';
@@ -547,7 +548,7 @@ async function bootWorld() {
     const bt = boss.getCombatTarget?.();
     if (bt) _combatTargets.push(bt);
     for (const r of multiplayer.remotes.values()) {
-      if (!r.hasState) continue;
+      if (!r.hasState || isInSanctuary(r.position)) continue;
       _combatTargets.push({
         id: r.id,
         kind: 'player',

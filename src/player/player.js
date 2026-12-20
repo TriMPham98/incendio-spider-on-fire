@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD } from '../world/config.js';
+import { WORLD, isInSanctuary } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
@@ -2850,6 +2850,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     setSlotAppearance,
     setCombatHudHandler: (fn) => { combatHudCb = fn; },
     onCombatHitReceived(impulse, charId, isPull = false) {
+      if (isInSanctuary(pos)) return;
       recoil = isPull ? 0.4 : 1;
       recoilSide = Math.tanh((impulse.x * Math.cos(facing) - impulse.z * Math.sin(facing)) / 9);
       if (swing.active) swing.cancel(ctx);

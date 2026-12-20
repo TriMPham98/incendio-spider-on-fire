@@ -168,4 +168,43 @@ for (const [label, from, aim] of [
   const dist = pos.distanceTo(aim);
   report(label, perched && dist < 0.12, `perched ${perched}, dist ${dist.toFixed(2)} m, pos ${pos.toArray().map((n) => n.toFixed(1))}`);
 }
+// Sanctuary rules inside the nave: combat, PvP knockback, and webs are disabled; outside still works.
+{
+  const player = spawn([0, 1.4, -4], [0, 0, 0]);
+  for (let i = 0; i < 10; i++) player.update(1 / 60);
+  let sawAttack = false;
+  for (const code of ['KeyF', 'KeyR', 'KeyC']) {
+    key('keydown', code);
+    for (let i = 0; i < 6; i++) { player.update(1 / 60); sawAttack ||= player.combat.active; }
+    key('keyup', code);
+  }
+  report('combat disabled inside nave', !sawAttack, `active ${sawAttack}`);
+
+  // Incoming PvP hit is ignored inside the nave.
+  player.velocity.set(0, 0, 0);
+  player.onCombatHitReceived({ x: 14, y: 8, z: -12 }, 'miles', false);
+  report('pvp hit ignored inside nave', player.velocity.length() < 0.01, `vel ${player.velocity.length().toFixed(2)}`);
+
+  // Web swing and zip are disabled inside the nave (both grounded and airborne).
+  player.object.position.set(0, 8, -4);
+  player.velocity.set(0, 0, -10);
+  let attached = false;
+  for (const code of ['KeyE', 'KeyQ']) {
+    key('keydown', code);
+    for (let i = 0; i < 15; i++) { player.update(1 / 60); attached ||= player.swing.active; }
+    key('keyup', code);
+  }
+  report('webs disabled inside nave', !attached && player.swing.attachCount === 0,
+    `active ${attached}, attaches ${player.swing.attachCount}`);
+
+  // Stepping outside onto the plaza restores combat.
+  player.object.position.set(0, 0.2, 26);
+  player.velocity.set(0, 0, 0);
+  for (let i = 0; i < 10; i++) player.update(1 / 60);
+  key('keydown', 'KeyF');
+  let outsideAttack = false;
+  for (let i = 0; i < 6; i++) { player.update(1 / 60); outsideAttack ||= player.combat.active; }
+  key('keyup', 'KeyF');
+  report('combat restored outside nave', outsideAttack, `active ${outsideAttack}`);
+}
 process.exit(failed ? 1 : 0);

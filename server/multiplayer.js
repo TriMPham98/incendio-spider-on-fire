@@ -1,4 +1,4 @@
-import { blocks, WORLD } from '../src/world/config.js';
+import { blocks, WORLD, isInNave } from '../src/world/config.js';
 import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 import { createBossAuthority } from '../src/boss/bossLogic.js';
@@ -366,6 +366,7 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
         case 'combat': {
           const target = typeof msg.targetId === 'string' ? players.get(msg.targetId) : null;
           if (!target || target.id === id || target.ws.readyState !== READY_STATE.OPEN) break;
+          if (isInNave(player.state) || isInNave(target.state)) break;
           const clampImp = (v) => Math.max(-35, Math.min(35, finite(v, 0)));
           target.ws.send(JSON.stringify({
             type: 'combat',

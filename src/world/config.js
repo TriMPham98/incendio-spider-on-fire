@@ -26,4 +26,29 @@ export const WORLD = {
   streets: [-50, 50],
   spawn: blocks[0].spawn,
   mapFootprints: [],
+  sanctuary: null, // populated by buildCathedral() when the cathedral is present in the scene
 };
+
+// Cathedral nave interior volume (see world/city/cathedral.js).
+// Inner walls sit at |x| = 14, north wall at z = -28, south portal at z = 14, ceiling at y = 23.
+export const NAVE = { halfW: 14, north: -28, south: 14.2, top: 23, audioSouth: 15, blend: 7 };
+
+export function isInNave(p) {
+  if (!p) return false;
+  return Math.abs(p.x) < NAVE.halfW && p.z > NAVE.north && p.z < NAVE.south && p.y < NAVE.top;
+}
+
+/** True when the cathedral is built in this world and `p` lies inside its nave sanctuary. */
+export function isInSanctuary(p) {
+  return Boolean(WORLD.sanctuary) && isInNave(p);
+}
+
+export function naveDepth(p) {
+  if (!p || p.y > NAVE.top || Math.abs(p.x) > NAVE.halfW || p.z < NAVE.north) return 0;
+  const inset = Math.min(
+    NAVE.halfW - Math.abs(p.x) + NAVE.blend,
+    NAVE.audioSouth - p.z,
+    p.z - NAVE.north + NAVE.blend,
+  );
+  return inset <= 0 ? 0 : inset >= NAVE.blend ? 1 : inset / NAVE.blend;
+}

@@ -1,7 +1,7 @@
 import { limestone, stainedGlass } from './finishes.js';
 import { enableReflection } from './reflections.js';
 import * as THREE from 'three';
-import { WORLD } from '../config.js';
+import { WORLD, NAVE } from '../config.js';
 
 // Leaded glass. A radial fan of ruby and sapphire panes, surrounded by gold tracery.
 function roseWindow() {
@@ -51,6 +51,7 @@ export function buildCathedral(scene, { box, solid, geo, beam, collider, pool },
     wood = 0x562b22;
   const sides = [-1, 1];
   WORLD.mapFootprints.push({ x0: -15, x1: 15, z0: -29, z1: 16, h: 64, kind: 'landmark' });
+  WORLD.sanctuary = NAVE;
 
   // Stack boxes inside a cone so a body meets the stone, not the air around it.
   function pinnacle(x, y, z, radius, h, perchable = false) {

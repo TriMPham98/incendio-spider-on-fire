@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getAttack, getCharacterStyle, getKit } from './attackData.js';
 import { GRAVITY, DRAG, applyDrag } from './physics.js';
+import { isInSanctuary } from '../world/config.js';
 
 // ===========================================================================
 // Spider-Verse 3D Combat Controller:
@@ -625,50 +626,57 @@ export function createCombat({
       }
     }
 
-    // Queue or trigger attacks
-    const reqKind = cPressed ? 'special' : rPressed ? 'pull' : fPressed ? 'melee' : null;
-    const shiftHeld = !!(keys.ShiftLeft || keys.ShiftRight);
-    if (reqKind) {
-      if (!activeSpec) {
-        startAttack(ctx, reqKind, shiftHeld);
-      } else {
-        const u = elapsed / activeSpec.duration;
-        const whiffAdd = activeWhiffed && reqKind === 'melee' ? WHIFF_CANCEL_PENALTY : 0;
-        const cancelAt = (activeSpec.kind === 'pull' && reqKind === 'melee'
-          ? 0.54
-          : (activeSpec.cancelAt ?? 0.65)) + whiffAdd;
-        if (u >= cancelAt) {
+    // Queue or trigger attacks (disabled inside the cathedral sanctuary)
+    const inSanctuary = isInSanctuary(ctx.pos);
+    if (inSanctuary) {
+      if (activeSpec) cancel();
+      hoverLockTarget = null;
+      lockReticle.visible = false;
+    } else {
+      const reqKind = cPressed ? 'special' : rPressed ? 'pull' : fPressed ? 'melee' : null;
+      const shiftHeld = !!(keys.ShiftLeft || keys.ShiftRight);
+      if (reqKind) {
+        if (!activeSpec) {
           startAttack(ctx, reqKind, shiftHeld);
         } else {
-          bufferedKind = reqKind;
-          bufferedHeavy = shiftHeld;
-          bufferTimer = BUFFER_TIME;
+          const u = elapsed / activeSpec.duration;
+          const whiffAdd = activeWhiffed && reqKind === 'melee' ? WHIFF_CANCEL_PENALTY : 0;
+          const cancelAt = (activeSpec.kind === 'pull' && reqKind === 'melee'
+            ? 0.54
+            : (activeSpec.cancelAt ?? 0.65)) + whiffAdd;
+          if (u >= cancelAt) {
+            startAttack(ctx, reqKind, shiftHeld);
+          } else {
+            bufferedKind = reqKind;
+            bufferedHeavy = shiftHeld;
+            bufferTimer = BUFFER_TIME;
+          }
         }
       }
-    }
 
-    // Update target lock indicator for Web Sling & Pull
-    hoverCheckTimer -= dt;
-    if (hoverCheckTimer <= 0) {
-      hoverCheckTimer = 0.08;
-      _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
-      hoverLockTarget = findAimTarget(46, 0.42, true, _origin);
-    }
-    if (hoverLockTarget && !activeSpec && !isSwinging?.()) {
-      const style = getCharacterStyle(currentCharId());
-      lockReticle.visible = true;
-      lockReticle.position.set(
-        hoverLockTarget.pos.x,
-        hoverLockTarget.pos.y + (hoverLockTarget.height ?? 1.5) * 0.6,
-        hoverLockTarget.pos.z,
-      );
-      const dist = camera.position.distanceTo(lockReticle.position);
-      const scale = Math.max(0.55, dist * 0.032) * (1 + Math.sin(performance.now() * 0.01) * 0.08);
-      lockReticle.scale.setScalar(scale);
-      lockReticle.lookAt(camera.position);
-      lockRingMat.color.setHex(style.primaryHex);
-    } else {
-      lockReticle.visible = false;
+      // Update target lock indicator for Web Sling & Pull
+      hoverCheckTimer -= dt;
+      if (hoverCheckTimer <= 0) {
+        hoverCheckTimer = 0.08;
+        _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
+        hoverLockTarget = findAimTarget(46, 0.42, true, _origin);
+      }
+      if (hoverLockTarget && !activeSpec && !isSwinging?.()) {
+        const style = getCharacterStyle(currentCharId());
+        lockReticle.visible = true;
+        lockReticle.position.set(
+          hoverLockTarget.pos.x,
+          hoverLockTarget.pos.y + (hoverLockTarget.height ?? 1.5) * 0.6,
+          hoverLockTarget.pos.z,
+        );
+        const dist = camera.position.distanceTo(lockReticle.position);
+        const scale = Math.max(0.55, dist * 0.032) * (1 + Math.sin(performance.now() * 0.01) * 0.08);
+        lockReticle.scale.setScalar(scale);
+        lockReticle.lookAt(camera.position);
+        lockRingMat.color.setHex(style.primaryHex);
+      } else {
+        lockReticle.visible = false;
+      }
     }
 
     // Push lightweight HUD state at ~20 Hz (or immediately on changes)
@@ -831,6 +839,7 @@ export function createCombat({
       specialNeedsFocus: Boolean(resources && !resources.canSpecial()),
       heavyReady: Boolean(!resources || resources.heavyReady),
       hasLock: Boolean(hoverLockTarget),
+      sanctuary: isInSanctuary(ctx.pos),
       callout: calloutTimer > 0 ? calloutText : '',
     });
   }

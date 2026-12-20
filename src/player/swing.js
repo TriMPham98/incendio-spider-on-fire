@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GRAVITY, DRAG, applyDrag, airSteer } from './physics.js';
-import { WORLD } from '../world/config.js';
+import { WORLD, isInSanctuary } from '../world/config.js';
 import {
   WEB_SEGMENTS,
   createWebStrand,
@@ -353,6 +353,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         }
         const dist = _p.distanceTo(hand);
         if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE &&
+            !isInSanctuary(_p) && !isInSanctuary(previewSurface) &&
             !blocked(hand, _p, hb) && !blocked(hand, previewSurface, hb)) {
           out.copy(_p);
           previewBox = hb;
@@ -447,6 +448,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       previewSurface.set(cx + nx * 0.025, b.max.y + (ny > 0.8 ? 0.025 : 0.015), cz + nz * 0.025);
       _p.set(cx + nx * 0.14, b.max.y + (nx === 0 && nz === 0 ? 0.3 : 0.2), cz + nz * 0.14);
 
+      if (isInSanctuary(_p) || isInSanctuary(previewSurface)) continue;
       if (pointInsideAnyBox(previewSurface, 0.005)) continue;
       if (blocked(hand, _p, b) || blocked(hand, previewSurface, b)) continue;
       const dist = _p.distanceTo(hand);
@@ -485,6 +487,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       const { minX, maxX, minZ, maxZ } = WORLD.land; // the asphalt runs on past the arena
       if (downTarget.x < minX || downTarget.x > maxX || downTarget.z < minZ || downTarget.z > maxZ) return false;
     } else return false;
+    if (isInSanctuary(downTarget) || isInSanctuary(downSurface)) return false;
     hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
     const dist = hand.distanceTo(downTarget), drop = pos.y - downTarget.y;
     return dist >= P.ZIP_DOWN_MIN && dist <= P.MAX_RAY && drop >= P.ZIP_DOWN_DROP
@@ -1040,6 +1043,25 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     prevSpace = !!keys.Space;
     time += dt;
 
+    if (isInSanctuary(ctx.pos)) {
+      if (attached) {
+        release(ctx, false);
+        needRepress = true;
+        fireSpent = true;
+      }
+      pointLaunchWindow = false;
+      hopWait = 0;
+      hopCommit = false;
+      groundPress = -1;
+      tapped = false;
+      missArmed = false;
+      previewOK = downOK = spireOK = false;
+      previewTimer = 0;
+      if (!fireHeld) fireSpent = false;
+      if (!fireHeld && !zip) needRepress = false;
+      return false;
+    }
+
     if (!attached) {
       pointLaunchWindow = false;
       hopWait = Math.max(0, hopWait - dt);
@@ -1350,13 +1372,15 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Trigger flush surface web splat + silk splash at the exact latch moment
     if (!impactSpawned && latched) {
       impactSpawned = true;
-      activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
-        charId,
-        scale: zipping ? 1.15 : 0.95,
-        life: 4.6,
-        pinned: true,
-      });
-      webMist.emitImpact(anchorSurface, anchorNormal, 14);
+      if (!isInSanctuary(anchorSurface)) {
+        activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
+          charId,
+          scale: zipping ? 1.15 : 0.95,
+          life: 4.6,
+          pinned: true,
+        });
+        webMist.emitImpact(anchorSurface, anchorNormal, 14);
+      }
     }
 
     const hint = releaseHint * releaseHint; // subtle silk specular catch in the optimal release window

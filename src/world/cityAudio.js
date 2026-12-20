@@ -16,18 +16,10 @@ const HORN_PAIRS = [
 
 import { onAudioReady, isMuted, setInterior } from '../audio/bus.js';
 import { getSample, onSample } from '../audio/samples.js';
+import { naveDepth } from './config.js';
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
-
-// Nave volume (see city/cathedral.js), open at the south portal (z = 15).
-const NAVE = { halfW: 13.5, north: -27, south: 15, top: 22.8, blend: 7 };
-function naveDepth(p) {
-  if (p.y > NAVE.top) return 0;
-  const inset = Math.min(NAVE.halfW - Math.abs(p.x) + NAVE.blend, NAVE.south - p.z, p.z - NAVE.north + NAVE.blend);
-  if (Math.abs(p.x) > NAVE.halfW || p.z < NAVE.north) return 0;
-  return clamp(inset / NAVE.blend, 0, 1);
-}
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
@@ -522,7 +514,8 @@ export function createCityAudio({ city } = {}) {
     // 1. Master level: a preview behind the title screen, the full city in play, shut out by the nave
     const targetMaster = (startedGame ? 0.68 : 0.3) * (1 - 0.6 * interior);
     master.gain.setTargetAtTime(targetMaster, t, 0.25);
-    slapInput.gain.setTargetAtTime(0.35 * targetMaster, t, 0.25);
+    // Keep outdoor street one-shots out of the cathedral's stone-hall reverb.
+    slapInput.gain.setTargetAtTime(0.35 * targetMaster * (1 - interior), t, 0.25);
 
     // 2. Height: crisp at street level, a dull wash from the rooftops
     const streetFactor = clamp(1 - (alt - 6) / 68, 0.22, 1.0);

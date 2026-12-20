@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isInSanctuary } from '../world/config.js';
 
 // ===========================================================================
 // Loose cloth: chains of bones that trail the body with inertia, air drag and gravity,
@@ -209,8 +210,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     }
   }
 
-  function step(S, floor, share, wall, ledge) {
-    if (ledge) blow(ledge);
+  function step(S, floor, share, wall, ledge, sheltered = false) {
+    if (ledge && !sheltered) blow(ledge);
     for (const ch of list) {
       walk(ch, S, (s, axis, rq, len) => {
         // velocity: own inertia, eased toward the body's, slowed by the air
@@ -220,7 +221,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         s.p.add(_c);
         s.p.y -= cfg.gravity * STEP * STEP;
         if (ledge) {
-          if (!cfg.sheet) s.p.add(wind); // a heavy coat hangs still where a hood flutters
+          if (!cfg.sheet && !sheltered) s.p.add(wind); // a heavy coat hangs still where a hood flutters
           // When the hips drop, sweep the tails behind the boots before they buckle.
           if (cfg.sheet && share.y < 0) s.p.addScaledVector(ledge.dir, Math.max(-0.025 * S, share.y * 0.45));
         }
@@ -285,6 +286,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       top.updateWorldMatrix(true, false);
       for (const ch of list) { ch.forEach((s) => s.bone.quaternion.copy(s.bind)); ch[0].bone.updateMatrixWorld(true); }
       pos(top, _c);
+      const sheltered = isInSanctuary(_c);
       move.copy(_c).sub(anchorPrev);
       anchorPrev.copy(_c);
       readLegs();
@@ -304,7 +306,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
       if (n > 0) {
         const share = move.multiplyScalar(STEP / Math.max(dt, STEP * 0.25)); // body travel per step
         for (let i = 0; i < n; i++) {
-          step(S, floor, share, wall, ledge);
+          step(S, floor, share, wall, ledge, sheltered);
           if (rest > 0) for (const ch of list) for (const s of ch) s.p.lerp(s.prev, rest);
         }
         acc -= n * STEP;

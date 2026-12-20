@@ -235,23 +235,30 @@ export function createCombatHud() {
       setText(valFocus, res.focusReady ? 'MAX' : `${Math.round(res.focus)}%`);
     }
 
+    const sanctuary = Boolean(state.sanctuary);
     const comboMax = state.comboMax ?? 4;
-    if (state.meleeRecovering) {
-      setText(tagMelee, 'Recover');
+    if (sanctuary) {
+      setText(tagMelee, 'Sanctuary');
+      setText(tagPull, 'Sanctuary');
+      setText(tagSpecial, 'Sanctuary');
     } else {
-      const baseMeleeTag = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
-      const isHeavyPreview = baseMeleeTag === 'Heavy Branch' || baseMeleeTag === 'Reel Chain' || baseMeleeTag === 'Air Dive';
-      setText(tagMelee, isHeavyPreview && state.heavyReady ? `${baseMeleeTag} ⚡` : baseMeleeTag);
+      if (state.meleeRecovering) {
+        setText(tagMelee, 'Recover');
+      } else {
+        const baseMeleeTag = state.meleeTag || (state.isAir ? `Air ${state.comboStep + 1}/${comboMax}` : `Hit ${state.comboStep + 1}/${comboMax}`);
+        const isHeavyPreview = baseMeleeTag === 'Heavy Branch' || baseMeleeTag === 'Reel Chain' || baseMeleeTag === 'Air Dive';
+        setText(tagMelee, isHeavyPreview && state.heavyReady ? `${baseMeleeTag} ⚡` : baseMeleeTag);
+      }
+
+      if (res?.reloading) setText(tagPull, 'Reload');
+      else if (state.pullNeedsWeb) setText(tagPull, 'Low Web');
+      else if (state.pullCdFrac > 0.01) setText(tagPull, 'Reeling');
+      else setText(tagPull, state.hasLock ? 'Locked' : 'Sling');
+
+      if (state.specialCdFrac > 0.01) setText(tagSpecial, 'Cooling');
+      else if (state.specialNeedsFocus) setText(tagSpecial, res ? `${Math.round(res.focus)}%` : 'Focus');
+      else setText(tagSpecial, 'Ready');
     }
-
-    if (res?.reloading) setText(tagPull, 'Reload');
-    else if (state.pullNeedsWeb) setText(tagPull, 'Low Web');
-    else if (state.pullCdFrac > 0.01) setText(tagPull, 'Reeling');
-    else setText(tagPull, state.hasLock ? 'Locked' : 'Sling');
-
-    if (state.specialCdFrac > 0.01) setText(tagSpecial, 'Cooling');
-    else if (state.specialNeedsFocus) setText(tagSpecial, res ? `${Math.round(res.focus)}%` : 'Focus');
-    else setText(tagSpecial, 'Ready');
 
     if (state.isAir) {
       setText(tagJump, state.jumpAirReady ? '2x Jump' : 'Used');
@@ -263,17 +270,17 @@ export function createCombatHud() {
       setText(tagJump, 'Ready');
     }
 
-    const meleeKinds = state.activeKind === 'melee' || state.activeKind === 'air' || state.activeKind === 'air_combo'
-      || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain';
-    const pullBlocked = state.pullCdFrac > 0.01 || Boolean(state.pullNeedsWeb);
-    const specialBlocked = state.specialCdFrac > 0.01 || Boolean(state.specialNeedsFocus);
+    const meleeKinds = !sanctuary && (state.activeKind === 'melee' || state.activeKind === 'air' || state.activeKind === 'air_combo'
+      || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain');
+    const pullBlocked = sanctuary || state.pullCdFrac > 0.01 || Boolean(state.pullNeedsWeb);
+    const specialBlocked = sanctuary || state.specialCdFrac > 0.01 || Boolean(state.specialNeedsFocus);
     const chargeMax = Boolean(state.jumpCharging) && (state.jumpCharge ?? 0) >= 0.99;
     setClass(rowMelee, 'active', meleeKinds);
-    setClass(rowMelee, 'cooling', Boolean(state.meleeRecovering) && !meleeKinds);
-    setClass(rowPull, 'active', state.activeKind === 'pull');
-    setClass(rowPull, 'locked', state.hasLock && !pullBlocked);
+    setClass(rowMelee, 'cooling', sanctuary || (Boolean(state.meleeRecovering) && !meleeKinds));
+    setClass(rowPull, 'active', !sanctuary && state.activeKind === 'pull');
+    setClass(rowPull, 'locked', !sanctuary && state.hasLock && !pullBlocked);
     setClass(rowPull, 'cooling', pullBlocked);
-    setClass(rowSpecial, 'active', state.activeKind === 'special');
+    setClass(rowSpecial, 'active', !sanctuary && state.activeKind === 'special');
     setClass(rowSpecial, 'ready', !specialBlocked);
     setClass(rowSpecial, 'cooling', specialBlocked);
     setClass(rowJump, 'active', state.jumpActive || Boolean(state.jumpCharging));
