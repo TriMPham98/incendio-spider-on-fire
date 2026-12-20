@@ -94,7 +94,23 @@ const occupied = new Set();
 const boxKey = (axis, street, crossing) => (axis === 'x' ? `x${crossing},${street}` : `z${street},${crossing}`);
 
 // Lanes wrap out of view. Plan all velocities before advancing any positions.
-export function drive(cars, dt, time) {
+// A driver stops short of a hero standing in the lane rather than pushing through them.
+const LOOK_AHEAD = 22, HERO_CLEAR = 0.75;
+function heroAhead(c, heroes) {
+  if (c.x === undefined || !heroes) return Infinity;
+  const halfW = 0.94 * c.size[0] + HERO_CLEAR, halfL = 2.22 * c.size[2];
+  let nearest = Infinity;
+  for (const h of heroes) {
+    if (h.y > 1.6) continue; // over the roof, not in the way
+    const side = c.axis === 'x' ? h.z - c.z : h.x - c.x;
+    if (Math.abs(side) > halfW) continue;
+    const ahead = ((c.axis === 'x' ? h.x : h.z) - c.coord) * c.dir - halfL - HERO_CLEAR;
+    if (ahead > -1.4 && ahead < LOOK_AHEAD) nearest = Math.min(nearest, Math.max(0, ahead));
+  }
+  return nearest;
+}
+
+export function drive(cars, dt, time, heroes = null) {
   occupied.clear();
   for (const c of cars) {
     if (!c.moving) continue;
@@ -127,6 +143,11 @@ export function drive(cars, dt, time) {
       if (light === 0 && !occupied.has(cross) && exitClear(cars, c, toCentre)) continue;
       limit = Math.min(limit, distance);
       target = Math.min(target, Math.sqrt(7 * Math.max(0, distance)));
+    }
+    const hero = heroAhead(c, heroes);
+    if (hero < Infinity) {
+      limit = Math.min(limit, hero);
+      target = Math.min(target, Math.sqrt(7 * Math.max(0, hero - 1)));
     }
     // Drivers take a moment to notice that the way ahead is open.
     if (c.speed < 0.3 && target < 0.3) target = 0;

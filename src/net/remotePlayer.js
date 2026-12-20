@@ -162,38 +162,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const skin = createCharacterSkin(rig);
   skin.set(character);
 
-  // Subtle vertical sky-beacon so teammates are immediately visible across Times Square rooftops
-  const beaconGeo = new THREE.CylinderGeometry(0.14, 0.42, 46, 8, 1, true);
-  beaconGeo.translate(0, 24.5, 0);
-  const beaconMat = new THREE.MeshBasicMaterial({
-    color: palette.seam,
-    transparent: true,
-    opacity: 0.24,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  });
-  const beacon = new THREE.Mesh(beaconGeo, beaconMat);
-  beacon.renderOrder = 40;
-  root.add(beacon);
-
-  // Crisp glowing feet locator ring so players pop cleanly against busy Times Square neon
-  const ringGeo = new THREE.RingGeometry(0.55, 0.78, 24);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: palette.seam,
-    transparent: true,
-    opacity: 0.72,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  });
-  const locatorRing = new THREE.Mesh(ringGeo, ringMat);
-  locatorRing.position.y = 0.08;
-  root.add(locatorRing);
-
   const tag = createNameTag(name, palette.css);
   tag.sprite.visible = false; // replaced by crisp always-visible HUD screen-space tracker
   root.add(tag.sprite);
@@ -335,7 +303,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let swingAge = 0;
   let pointing = false;
   let pointTargetId = null;
-  const pointTarget = new THREE.Vector3();
+  const pointTarget = new THREE.Vector3(); // eased toward pointGoal so 30 Hz packets do not step the arm
+  const pointGoal = new THREE.Vector3();
+  let pointEased = false;
   let atkId = null;
   const atkClock = createPoseClock();
   let atkSeq = 0;
@@ -391,7 +361,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     wrapped = Boolean(s.wr);
     pointing = Boolean(s.pt);
     pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
-    if (pointing) pointTarget.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
+    if (pointing) pointGoal.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
     if (typeof s.at === 'string' && getAttack(s.at)) {
       const seq = s.aq || 0;
       atkClock.sync(s.au || 0, atkId !== s.at || atkSeq !== seq || dist > 20);
@@ -520,8 +490,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     // If pointing at a tracked player, follow their live chest position smoothly
     if (pointing && pointTargetId && resolvePointTarget) {
       const livePos = resolvePointTarget(pointTargetId);
-      if (livePos) pointTarget.set(livePos.x, livePos.y + 1.35, livePos.z);
+      if (livePos) pointGoal.set(livePos.x, livePos.y + 1.35, livePos.z);
     }
+    if (!pointing) pointEased = false;
+    else if (pointEased) pointTarget.lerp(pointGoal, 1 - Math.exp(-dt * 10));
+    else { pointTarget.copy(pointGoal); pointEased = true; }
 
     const hSpeed = Math.hypot(vel.x, vel.z);
     const isWallRun = moveId === MOVE.RUN_UP || moveId === MOVE.RUN_LEFT || moveId === MOVE.RUN_RIGHT;
@@ -648,19 +621,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       grounded,
     });
 
-    // Fade the vertical sky-beacon smoothly: hidden up close (< 12m), bright across rooftops (> 24m)
-    if (camera) {
-      const dist = camera.position.distanceTo(curPos);
-      const beaconVis = THREE.MathUtils.clamp((dist - 12) / 16, 0, 1);
-      beacon.visible = beaconVis > 0.02;
-      if (beacon.visible) {
-        beaconMat.opacity = (0.14 + 0.16 * beaconVis) * (0.88 + Math.sin(time * 4.5) * 0.12);
-        const bw = 0.75 + Math.min(2.2, dist * 0.014);
-        beacon.scale.set(bw, 1, bw);
-      }
-      const rp = 1 + Math.sin(time * 5) * 0.08;
-      locatorRing.scale.set(rp, rp, 1);
-    }
 
     // Update realistic remote spider-silk web effects
     webSplats.update(dt);
@@ -738,10 +698,6 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     webSplats.dispose();
     webMist.dispose();
     detachedWebs.dispose();
-    beaconGeo.dispose();
-    beaconMat.dispose();
-    ringGeo.dispose();
-    ringMat.dispose();
     attackVfx.dispose();
     tag.dispose();
     pointBadge.dispose();

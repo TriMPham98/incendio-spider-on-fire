@@ -744,9 +744,10 @@ export function createCity(scene) {
   const _qPosX = new THREE.Quaternion().setFromAxisAngle(_up, Math.PI / 2);
   const _qNegX = new THREE.Quaternion().setFromAxisAngle(_up, -Math.PI / 2);
   let trafficInited = false;
+  const _heroes = [];
   let time = 0;
-  function updateTraffic(dt, tier = 0) {
-    if (dt > 0) drive(trafficCars, dt, time);
+  function updateTraffic(dt, tier = 0, heroes = null) {
+    if (dt > 0) drive(trafficCars, dt, time, heroes);
     let taxiCount = 0;
     for (let i = 0; i < trafficCars.length; i++) {
       const c = trafficCars[i];
@@ -838,13 +839,16 @@ export function createCity(scene) {
     signPositions,
     /** Something worth stopping for: pedestrians within `radius` metres look up at the hero. */
     startle: (pos, radius) => plaza.startle(pos, radius),
-    update(dt, player, tier = 0) {
+    /** `others`: feet positions of the other heroes in the room, so drivers stop for them too. */
+    update(dt, player, tier = 0, others = []) {
       time += dt;
       steam(time, tier, player);
       if (tier < 2 && player.object.position.y > 10) spinFans(time);
       reflection.visible = tier === 0;
       reflection.material.uniforms.rainTime.value = time;
-      updateTraffic(dt, tier);
+      _heroes.length = 0;
+      _heroes.push(player.object.position, ...others);
+      updateTraffic(dt, tier, _heroes);
       for (const sign of signs) sign.update(time);
       plaza.update(time, player, tier);
     },

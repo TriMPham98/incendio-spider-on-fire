@@ -25,6 +25,7 @@
     "check:heli": "node scripts/check-heli.mjs",
     "check:zfight": "node scripts/check-zfight.mjs",
     "check:cathedral": "node scripts/check-cathedral.mjs",
+    "check:share": "node scripts/check-share.mjs",
     "server": "node server/index.js",
     "play:lan": "vite build && node server/index.js"
   },

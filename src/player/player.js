@@ -75,6 +75,11 @@ const PERCH_INSET = LEDGE_EDGE; // m the body centre stays inside the edge (the 
 const PERCH_CORNER = 1.3; // m along the edge within which a corner of the building is taken instead
 const PERCH_LIP = 1.7; // tallest parapet the hero springs onto from the roof behind it
 const ALIGHT_TIME = 0.24; // s before touching a spire tip at which the body gets ready for it
+const PERCH_SPACING = 0.85; // m between heroes sharing one perch (multiplayer)
+const PERCH_SHARE = 3; // heroes on one perch at most: the spot and two alternates beside it
+const SPIRE_CLING_DROP = 2.8; // m below a taken spire crown that the next hero hangs off the shaft: the hand a little under the crown
+const POST_GRIP = [0.21, 0.16]; // m right and forward of the hanging body's centre to its raised wrist (measured on the suits)
+const POST_TURN = 0.3; // rad the hanging hero turns out from side-on, to see over the city
 const PERCH_WAIT = 0.5, PERCH_WAIT_BEHIND = 2.5; // s standing still first, facing the edge or away from it
 const LEAP_DROP = 26; // m of clear air the ledge dive needs to play out
 
@@ -88,7 +93,7 @@ const FLIP_TIME = 0.7;
 const LINES = 36;
 const BASE_MOUSE_SENS = 0.0025;
 
-export function createPlayer(scene, camera, domElement, { colliders = [], poles = [], trafficCars = [], helicopter = null, onTimePulse = null, onAuraEvent = null } = {}) {
+export function createPlayer(scene, camera, domElement, { colliders = [], poles = [], trafficCars = [], helicopter = null, crowd = null, onTimePulse = null, onAuraEvent = null } = {}) {
   if (DEBUG_BOXES) {
     colliders.push(
       new THREE.Box3(new THREE.Vector3(-200, 0, 0), new THREE.Vector3(-185, 30, 15)),
@@ -163,6 +168,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let perchLatch = false; // movement keys still held from running onto the ledge do not step off it
   let stillT = 0, ledgeT = 0;
   let perchCorner = null; // { x, z } to stand on when the perch is a corner; perchDir is then diagonal
+  let perchSlot = null; // { x, z } along a straight edge when another hero has the spot in front of us
+  let mantleCling = null; // { sp, nx, nz }: the mantle ends hanging off the side of a spire, not on top of it
+  let spireHang = null; // { sp, x, y, z, nx, nz, facing }: one hand on a spire shaft below whoever holds the crown
   let perchSpire = null; // spire tip descriptor when perched on a spire/pinnacle
   let noSpirePerchT = 0; // brief cooldown after stepping/leaping off a spire tip
   const perchDir = new THREE.Vector3(); // out over the drop
@@ -442,6 +450,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     absorbT = 0;
     mantleT = -1;
     mantleFromZip = false;
+    mantleCling = null;
+    spireHang = null;
     tumbleT = -1;
     dodgeActive = false;
     recoverT = 0;
@@ -743,6 +753,121 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return hit;
   }
 
+  // ---- shared perches. `crowd` lists the other heroes' feet; a perch someone holds offers the next
+  // hero an alternate beside it, up to PERCH_SHARE on one spot.
+  function heroesNear(x, y, z, r, dy = 1.2) {
+    let n = 0;
+    if (crowd) for (const p of crowd()) if (Math.hypot(p.x - x, p.z - z) < r && Math.abs(p.y - y) < dy) n++;
+    return n;
+  }
+
+  // A free spot on the edge facing (dx, dz) at (x, y, z), or beside it along the same edge; null when full.
+  function ledgeSlot(x, y, z, dx, dz) {
+    if (!heroesNear(x, y, z, PERCH_SPACING)) return { x, z };
+    const tx = -dz, tz = dx;
+    for (const s of [1, -1]) {
+      const ax = x + tx * s * PERCH_SPACING, az = z + tz * s * PERCH_SPACING;
+      if (heroesNear(ax, y, az, PERCH_SPACING * 0.9)) continue;
+      const hit = grid.raycast(_ledge.set(ax, y + 0.3, az), _down, 0.45);
+      if (!hit || Math.abs(hit.point.y - y) > 0.12 || blockedAt(ax, y, az)) continue;
+      if (!openBelow(ax + dx * (PERCH_INSET + 0.4), az + dz * (PERCH_INSET + 0.4), PERCH_DROP)) continue;
+      return { x: ax, z: az };
+    }
+    return null;
+  }
+
+  // The crown of spire sp is taken: hold its shaft just below the hero on top instead.
+  const _hangBox = new THREE.Box3(), _hangNear = [];
+  // Half the width of the spire's own stone between heights y0 and y1, at the widest; null with none there.
+  function shaftHalf(sp, y0, y1) {
+    _hangBox.min.set(sp.x - 0.05, y0, sp.z - 0.05);
+    _hangBox.max.set(sp.x + 0.05, y1, sp.z + 0.05);
+    let hx = 0, hz = 0;
+    for (const b of grid.queryAABB(_hangBox, _hangNear)) {
+      if (b.spire !== sp) continue;
+      hx = Math.max(hx, (b.max.x - b.min.x) / 2);
+      hz = Math.max(hz, (b.max.z - b.min.z) / 2);
+    }
+    return hx > 0 ? Math.max(hx, hz) : null;
+  }
+
+  // Nothing but this spire where a body would hang, and air under its feet.
+  function hangClear(sp, x, y, z) {
+    _hangBox.min.set(x - 0.25, y + 0.05, z - 0.25);
+    _hangBox.max.set(x + 0.25, y + HEIGHT - 0.1, z + 0.25);
+    for (const b of grid.queryAABB(_hangBox, _hangNear)) if (b.spire !== sp) return false;
+    return !grid.raycast(_probe.set(x, y + 0.1, z), _down, 0.6) && !isInSanctuary(_probe.set(x, y, z));
+  }
+
+  function clingToSpire(sp) {
+    if (1 + heroesNear(sp.x, sp.y - SPIRE_CLING_DROP, sp.z, 1.4, 1.2) >= PERCH_SHARE) return false;
+    const approach = Math.atan2(pos.x - sp.x, pos.z - sp.z);
+    // a short pinnacle over a roof: hang higher, as long as the head stays below the hero on the crown
+    for (const drop of [SPIRE_CLING_DROP, 2.3, 1.8]) {
+      const y = sp.y - drop;
+      const grip = shaftHalf(sp, y + 1.8, y + 2.2); // the stone where the raised hand closes on it
+      const wide = shaftHalf(sp, y, y + HEIGHT);
+      if (!grip) continue;
+      for (const k of [0, 1, -1, 2]) {
+        // Side-on to the shaft with it on the right hand, which is raised and closed on the stone; the
+        // body hangs a hand's reach out, turned a little away to look over the city.
+        const a = approach + k * Math.PI / 2;
+        const ux = Math.sin(a), uz = Math.cos(a); // out from the axis
+        const ex = -ux * Math.cos(POST_TURN) + uz * Math.sin(POST_TURN), ez = -uz * Math.cos(POST_TURN) - ux * Math.sin(POST_TURN);
+        const px = sp.x + ux * (grip + 0.06), pz = sp.z + uz * (grip + 0.06); // the wrist, fingers on the surface
+        const hx = px - ex * POST_GRIP[0] + ez * POST_GRIP[1], hz = pz - ez * POST_GRIP[0] - ex * POST_GRIP[1];
+        if (heroesNear(hx, y, hz, 0.7, 1.2) || !hangClear(sp, hx, y, hz)) continue;
+        const cx = sp.x + ux * (wide + RADIUS + EPS), cz = sp.z + uz * (wide + RADIUS + EPS); // clear of it, to let go from
+        const dur = THREE.MathUtils.clamp(Math.hypot(hx - pos.x, y - pos.y, hz - pos.z) / 6, 0.25, 0.45);
+        startMantle((pos.x + hx) / 2 + ux * 0.4, Math.max(pos.y, y) + 0.2, (pos.z + hz) / 2 + uz * 0.4, hx, y, hz, 0, 0, dur, 0);
+        mantleCling = { sp, nx: ux, nz: uz, cx, cz, facing: Math.atan2(-ez, ex) };
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Hanging off a spire shaft: hold still. Forward climbs to the crown once it is free, back or
+  // sideways lets go, Space kicks off out over the city.
+  function updateSpireHang(dt, fz, rx, jump) {
+    const h = spireHang;
+    // the hanging body leans round the corner into the stone's square: leave from clear of it
+    const leave = () => { spireHang = null; noSpirePerchT = 0.6; pos.x = h.cx; pos.z = h.cz; };
+    if (jump) {
+      leave();
+      vel.set(h.nx * 6, 7.5, h.nz * 6);
+      return;
+    }
+    if (fz > 0.5 && !heroesNear(h.sp.x, h.sp.y, h.sp.z, 0.6)) {
+      spireHang = null;
+      perchOnSpire(h.sp, { dirX: -h.nx, dirZ: -h.nz });
+      return;
+    }
+    if (fz < -0.5 || Math.abs(rx) > 0.5) {
+      leave();
+      vel.set(h.nx * 1.5, 0, h.nz * 1.5);
+      return;
+    }
+    pos.set(h.x, h.y, h.z);
+    vel.set(0, 0, 0);
+    grounded = false;
+    groundBox = null;
+    stillT = 0;
+  }
+
+  // Standing on a crown someone already holds: cling below them, or with no room left hop off it.
+  function crowdedSpire(sp) {
+    if (!heroesNear(sp.x, sp.y, sp.z, 0.6)) return false;
+    if (clingToSpire(sp)) return true;
+    let dx = pos.x - sp.x, dz = pos.z - sp.z, l = Math.hypot(dx, dz);
+    if (l < 0.05) { dx = -Math.sin(facing); dz = -Math.cos(facing); l = 1; }
+    vel.set((dx / l) * 3.5, 4, (dz / l) * 3.5);
+    grounded = false;
+    groundBox = null;
+    noSpirePerchT = 0.6;
+    return true;
+  }
+
   // how far to move out along n so the body clears box b's outer face
   function clearance(b, n) {
     if (n.x > 0.5) return b.max.x + RADIUS + EPS - pos.x;
@@ -841,7 +966,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   function mantleLip(inward, dur) {
     if (!wallBox) return false;
     if (wallBox.spire) {
-      return pos.y >= wallBox.spire.y - LIP - 0.5 && perchOnSpire(wallBox.spire, { dirX: -wallN.x, dirZ: -wallN.z });
+      const sp = wallBox.spire; // climbing up under someone on the crown: stay on the shaft
+      return pos.y >= sp.y - LIP - 0.5 && !heroesNear(sp.x, sp.y, sp.z, 0.6) && perchOnSpire(sp, { dirX: -wallN.x, dirZ: -wallN.z });
     }
     const top = wallBox.max.y;
     const keepX = vel.x - wallN.x * (vel.x * wallN.x + vel.z * wallN.z);
@@ -1004,18 +1130,26 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       perchDir.set(dx, 0, dz);
     }
     if (best === -Infinity) return;
-    perching = true;
-    perchLatch = false;
-    perchCorner = cornerNear(pos.x + perchDir.x * perchGap, pos.y, pos.z + perchDir.z * perchGap, perchDir.x, perchDir.z);
+    const sx = pos.x + perchDir.x * perchGap, sz = pos.z + perchDir.z * perchGap;
+    perchCorner = cornerNear(sx, pos.y, sz, perchDir.x, perchDir.z);
+    if (perchCorner && heroesNear(perchCorner.x, pos.y, perchCorner.z, PERCH_SPACING)) perchCorner = null;
+    perchSlot = null;
     if (perchCorner) {
       perchDir.set(perchCorner.dx, 0, perchCorner.dz);
       perchGap = Math.hypot(perchCorner.x - pos.x, perchCorner.z - pos.z);
+    } else {
+      const slot = ledgeSlot(sx, pos.y, sz, perchDir.x, perchDir.z);
+      if (!slot) { ledgeT = 1; return; } // full: look again in a moment
+      if (slot.x !== sx || slot.z !== sz) perchSlot = slot;
     }
+    perching = true;
+    perchLatch = false;
   }
 
   // Arc cleanly onto the crown of a spire or pinnacle and perch there.
   function perchOnSpire(sp, { fromZip = false, speed = 0, dirX = 0, dirZ = 0 } = {}) {
     if (!sp || blockedAt(sp.x, sp.y, sp.z)) return false;
+    if (heroesNear(sp.x, sp.y, sp.z, 0.6)) return clingToSpire(sp);
     let dx = dirX, dz = dirZ;
     let dl = Math.hypot(dx, dz);
     if (dl < 0.1) { dx = sp.x - pos.x; dz = sp.z - pos.z; dl = Math.hypot(dx, dz); }
@@ -1056,7 +1190,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       const t = (pos.y - sp.y) / -vel.y; // close enough over the last fraction of a second
       if (t < 0 || t > ALIGHT_TIME) continue;
       const dx = sp.x - pos.x, dz = sp.z - pos.z;
-      if (Math.hypot(dx - vel.x * t, dz - vel.z * t) > 0.55 || blockedAt(sp.x, sp.y, sp.z)) continue;
+      if (Math.hypot(dx - vel.x * t, dz - vel.z * t) > 0.55 || blockedAt(sp.x, sp.y, sp.z) || heroesNear(sp.x, sp.y, sp.z, 0.6)) continue;
       const k = 1 - Math.exp(-dt * 30), left = Math.max(t, dt);
       vel.x += (dx / left - vel.x) * k;
       vel.z += (dz / left - vel.z) * k;
@@ -1101,8 +1235,16 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     let ex = pos.x + dx * (edge - PERCH_INSET), ez = pos.z + dz * (edge - PERCH_INSET);
     const top = b.max.y;
     perchCorner = cornerNear(ex, top, ez, dx, dz);
-    if (perchCorner && !blockedAt(perchCorner.x, top, perchCorner.z)) { ex = perchCorner.x; ez = perchCorner.z; }
-    else perchCorner = null;
+    if (perchCorner && !blockedAt(perchCorner.x, top, perchCorner.z) && !heroesNear(perchCorner.x, top, perchCorner.z, PERCH_SPACING)) {
+      ex = perchCorner.x; ez = perchCorner.z;
+    } else perchCorner = null;
+    perchSlot = null;
+    if (!perchCorner) {
+      const slot = ledgeSlot(ex, top, ez, dx, dz);
+      if (!slot) return false;
+      if (slot.x !== ex || slot.z !== ez) perchSlot = slot;
+      ex = slot.x; ez = slot.z;
+    }
     if (blockedAt(ex, top, ez)) return false;
     startMantle(pos.x + dx * 0.15, top + 0.45, pos.z + dz * 0.15, ex, top, ez, 0, 0, 0.3 + 0.08 * height, 1);
     mantleB.y = top + 0.24;
@@ -1151,6 +1293,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const v = Math.abs(perchGap) < 0.02 ? 0 : THREE.MathUtils.clamp(perchGap * 5, -0.45, 1.8);
     vel.x = perchDir.x * v;
     vel.z = perchDir.z * v;
+    if (perchSlot) { // slide along the edge to the alternate beside the hero who has the spot
+      const tx = -perchDir.z, tz = perchDir.x;
+      const along = (perchSlot.x - pos.x) * tx + (perchSlot.z - pos.z) * tz;
+      const w = Math.abs(along) < 0.02 ? 0 : THREE.MathUtils.clamp(along * 5, -1.8, 1.8);
+      vel.x += tx * w;
+      vel.z += tz * w;
+    }
     sliding = false;
     return true;
   }
@@ -1236,7 +1385,17 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
       pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
     }
-    if (p >= 1) {
+    if (p >= 1 && mantleCling) {
+      const { sp, nx, nz, cx, cz, facing: hangFacing } = mantleCling;
+      mantleT = -1;
+      mantleFromZip = false;
+      mantleCling = null;
+      grounded = false;
+      groundBox = null;
+      vel.set(0, 0, 0);
+      spireHang = { sp, x: pos.x, y: pos.y, z: pos.z, nx, nz, cx, cz, facing: hangFacing };
+      audio.land(skin.wanted || 'incendio', 3, 'soft');
+    } else if (p >= 1) {
       const wasZip = mantleFromZip;
       mantleT = -1;
       mantleFromZip = false;
@@ -1723,6 +1882,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       audio.land(prof, impact, 'normal');
       return;
     }
+    // A crown someone already stands on: take the shaft below them instead of their head.
+    if (groundBox?.spireTip && crowdedSpire(groundBox.spire)) {
+      audio.land(prof, Math.min(impact, 12), 'soft');
+      return;
+    }
     // Landing directly on a spire tip sticks the perch cleanly instead of rolling or hovering off-center.
     if (groundBox?.spireTip && noSpirePerchT <= 0 && !blockedAt(groundBox.spire.x, groundBox.spire.y, groundBox.spire.z)) {
       const sp = groundBox.spire;
@@ -1990,6 +2154,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const handedOver = wasSwinging && (mantleT >= 0 || wallRun || climbing || (grounded && !wasGrounded));
     const canTraverse = !abilityActive && !handedOver && !combat.active && !pointLaunched
       && mantleT < 0 && !wallRun && !climbing && !perching && recoverT <= 0 && tumbleT < 0;
+    if (spireHang && (swing.active || combat.active || abilityActive)) spireHang = null;
     if (heliRide.active && combat.active) heliRide.stop();
     const riding = heliRide.active;
     if (riding) {
@@ -2021,6 +2186,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       } else if (wallRun) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, wallRunning: true, combatActive: false });
         updateWallRun(dt, jump, hasInput, sprint);
+      } else if (spireHang) {
+        jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
+        updateSpireHang(dt, fz, rx, jump);
       } else if (climbing) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
         updateClimb(dt, fz, rx, jump, hasInput, sprint);
@@ -2076,7 +2244,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         if (grounded) {
           if (!perching && groundBox?.spireTip && noSpirePerchT <= 0 && !jr.charging && !pointWanted && recoverT <= 0 && tumbleT < 0) {
             const sp = groundBox.spire;
-            if (!blockedAt(sp.x, sp.y, sp.z)) {
+            if (crowdedSpire(sp)) { /* moved off the crown */ }
+            else if (!blockedAt(sp.x, sp.y, sp.z)) {
               perching = true;
               perchSpire = sp;
               perchCorner = null;
@@ -2312,6 +2481,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       else if (sliding) moveId = MOVE.SLIDE;
       else if (grounded && jumpCtrl.charging) { moveId = MOVE.CHARGE; moveU = jumpCtrl.chargeVisual; }
       else if (perching && grounded && Math.abs(perchGap) < (perchSpire ? 0.7 : 0.25)) moveId = MOVE.PERCH;
+      else if (spireHang) moveId = MOVE.POST;
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
@@ -2324,6 +2494,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * (wrapT >= 0 ? 22 : 14)));
     } else if (perching) {
       facing = lerpAngle(facing, Math.atan2(perchDir.x, perchDir.z), 1 - Math.exp(-dt * 9));
+    } else if (spireHang) {
+      facing = lerpAngle(facing, spireHang.facing, 1 - Math.exp(-dt * 12));
     } else if (springT > 0 && !swinging && !grounded) {
       facing = lerpAngle(facing, Math.atan2(-springN.x, -springN.z), 1 - Math.exp(-dt * 14));
     } else if (hSpeed > 0.5) {

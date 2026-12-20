@@ -169,7 +169,7 @@ const TAU = Math.PI * 2;
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
 export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
 export const BAR_RADIUS = 1.2; // m from the bar to the middle of the body
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17 };
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17, POST: 18 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -579,7 +579,7 @@ export function animate(rig, dt, s) {
 
   // free-fall posture blending (Shift dive, Space spread, entry impulse, pull-out flare)
   const freeAir = !streetMove && !s.grounded && !s.climbing && !s.swinging && !wallRun && !atkSpec && !jumpSpec
-    && flip <= 0 && move !== MOVE.MANTLE && move !== MOVE.ALIGHT && move !== MOVE.ROLL && move !== MOVE.SLIDE;
+    && flip <= 0 && move !== MOVE.MANTLE && move !== MOVE.ALIGHT && move !== MOVE.ROLL && move !== MOVE.SLIDE && move !== MOVE.POST;
   const fallSpd = Math.max(0, -vy);
   const wantDive = freeAir && Boolean(s.diving) && !(s.spread > 0.02) && fallSpd > 1.5
     ? smooth(1.5, 14, fallSpd)
@@ -600,7 +600,7 @@ export function animate(rig, dt, s) {
   if (s.swinging) {
     rig._soaring = move !== MOVE.HANG;
     rig._soarHand = s.swingHand; // the arm that held the line stays high
-  } else if ((s.grounded && move !== MOVE.MANTLE) || s.climbing || wallRun) rig._soaring = false;
+  } else if ((s.grounded && move !== MOVE.MANTLE) || s.climbing || wallRun || move === MOVE.POST) rig._soaring = false;
   const wantSoar = freeAir && rig._soaring ? 1 : 0; // all the way down: swingFlight() works out which pose
   rig._soar = s.swinging || s.grounded ? 0 : damp(rig._soar ?? 0, wantSoar, dt, wantSoar > (rig._soar ?? 0) ? 14 : 6);
   // Any other real fall (off a roof, the end of a jump) tips over into the same chest-down drop, leaning to
@@ -1332,6 +1332,19 @@ export function animate(rig, dt, s) {
     bob = -0.62;
     lean = 0.1; twist = -0.25;
     w = 16; z = 0.8;
+  } else if (move === MOVE.POST) {
+    // Hanging off the side of a spire below whoever holds the crown, like a statue on a pillar: the
+    // shaft-side hand high on it, that foot braced flat against it, the free arm out and the other leg
+    // hanging, eyes out over the city.
+    const sway = Math.sin((s.time ?? 0) * 0.9);
+    rArm = -2.85; rArmZ = 0.05; rFore = -0.3; rHand = -0.25;
+    lArm = -0.35 + 0.04 * sway; lArmZ = -0.95; lFore = -0.95; lHand = 0; // free arm out, elbow cocked, ready to fire
+    rLeg = -1.35; rLegZ = 0.7; rLegY = 0.2; rKnee = 1.9; rFoot = 0; // knee up, sole flat on the stone
+    lLeg = -0.15 + 0.04 * sway; lLegZ = -0.28; lKnee = 0.45; lFoot = 0.15; // the other leg hangs straight and wide
+    bodyRoll = -0.06;
+    lean = 0.1 + 0.01 * rig.breath;
+    headX = 0.08; headY = -0.2;
+    w = 12; z = 0.85;
   } else if (!s.grounded && !wallRun) {
     // Free flight: rising -> medium fall -> skyscraper terminal freefall, blended smoothly with
     // Shift head-first dive and Space skydiver air-brake spread.
@@ -1727,7 +1740,7 @@ export function animate(rig, dt, s) {
   }
   let gazeOn = 0;
   const wallIdleLook = s.climbing && (rig._crawl ?? 0) < 0.25 && Math.cos(g.rotation.z) > 0.7;
-  if (s.look && g.parent && headTrack > 0.5 && (!s.climbing || wallIdleLook) && !s.swinging && !wallRun && flip <= 0) {
+  if (s.look && g.parent && headTrack > 0.5 && (!s.climbing || wallIdleLook) && !s.swinging && !wallRun && flip <= 0 && move !== MOVE.POST) {
     const p = g.parent.position;
     const dx = s.look.x - p.x, dy = s.look.y - (p.y + 1.65), dz = s.look.z - p.z;
     let a = Math.atan2(dx, dz) - heading;
@@ -2113,16 +2126,23 @@ export function animate(rig, dt, s) {
     const reachW = s.swinging ? 28 + 10 * (1 - smooth(0.06, 0.18, s.swingAge ?? 1)) : 28;
     const tgtR = aimTargetR || aimTarget;
     const tgtL = aimTargetL || aimTarget;
+    // The point keeps its hand in front of the chest: a target behind the body (the camera turned
+    // away, or the body still turning) would swing the arm back through the angle wrap and twist it.
+    const pointCone = s.point && !atkSpec ? (d) => {
+      d.z = Math.max(d.z, 0.4);
+      d.y = clamp(d.y, -0.75, 0.8);
+      return d.normalize();
+    } : (d) => d;
     if (aimR && tgtR) {
       _v.copy(tgtR);
-      torso.worldToLocal(_v).sub(armR.pivot.position).normalize();
+      pointCone(torso.worldToLocal(_v).sub(armR.pivot.position).normalize());
       rArmZ = Math.asin(clamp(_v.x, -1, 1));
       rArm = Math.atan2(-_v.z, -_v.y);
       rArmW = reachW; rArmZt = 0.88;
     }
     if (aimL && tgtL) {
       _v.copy(tgtL);
-      torso.worldToLocal(_v).sub(armL.pivot.position).normalize();
+      pointCone(torso.worldToLocal(_v).sub(armL.pivot.position).normalize());
       lArmZ = Math.asin(clamp(_v.x, -1, 1));
       lArm = Math.atan2(-_v.z, -_v.y);
       lArmW = reachW; lArmZt = 0.88;

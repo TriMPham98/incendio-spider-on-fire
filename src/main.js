@@ -186,6 +186,14 @@ function syncPause() {
   menuScreen?.setLive?.(!paused);
 }
 
+// Feet of the other heroes in the room: drivers stop for them, and perches make room for them.
+const _others = [];
+function otherHeroes() {
+  _others.length = 0;
+  if (multiplayer?.online) for (const r of multiplayer.remotes.values()) if (r.hasState) _others.push(r.position);
+  return _others;
+}
+
 function frame() {
   timer.update();
   const dt = Math.min(timer.getDelta(), 0.05);
@@ -216,7 +224,7 @@ function frame() {
   _envState.spireCinema = started ? playerRef.spireCinema : 0;
   _envState.clock = multiplayer.clock;
   environmentRef.update(dt, tier, _envState);
-  cityRef.update(dt, playerRef, tier);
+  cityRef.update(dt, playerRef, tier, otherHeroes());
   pointMemeRef.update(dt);
   if (started) {
     updateLooks();
@@ -544,6 +552,7 @@ async function bootWorld() {
   const player = createPlayer(scene, camera, renderer.domElement, {
     colliders,
     poles: city.poles, trafficCars: city.trafficCars, helicopter: environment.helicopter,
+    crowd: otherHeroes,
     onTimePulse: (sec, slow) => hitStop.pulse(sec, slow),
     onAuraEvent: (name, info) => auraEvents?.onMoment(name, info),
   });

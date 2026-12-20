@@ -88,7 +88,7 @@ export function createCombat({
   // Subtle world-space web-pull lock diamond (only shown when aiming at a pullable target)
   const lockRingGeo = new THREE.RingGeometry(0.45, 0.62, 4);
   const lockRingMat = new THREE.MeshBasicMaterial({
-    color: 0xffd83b, transparent: true, opacity: 0.85,
+    color: 0x5ff0ff, transparent: true, opacity: 0.85, // web-silk cyan: reads against every suit and the warm city
     depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending,
     toneMapped: false, side: THREE.DoubleSide,
   });
@@ -662,7 +662,6 @@ export function createCombat({
         hoverLockTarget = findAimTarget(46, 0.42, true, _origin);
       }
       if (hoverLockTarget && !activeSpec && !isSwinging?.()) {
-        const style = getCharacterStyle(currentCharId());
         lockReticle.visible = true;
         lockReticle.position.set(
           hoverLockTarget.pos.x,
@@ -673,7 +672,6 @@ export function createCombat({
         const scale = Math.max(0.55, dist * 0.032) * (1 + Math.sin(performance.now() * 0.01) * 0.08);
         lockReticle.scale.setScalar(scale);
         lockReticle.lookAt(camera.position);
-        lockRingMat.color.setHex(style.primaryHex);
       } else {
         lockReticle.visible = false;
       }

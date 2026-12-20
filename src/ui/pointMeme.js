@@ -11,6 +11,8 @@ const POINT_TIME = 4;     // s: one press holds the pose this long
 const MEME_HOLD = 3.0;    // s: hold the pose together when the meme triggers
 const AT_ME_RADIUS = 4.5; // m: a remote's point target this close counts as "at me"
 const CHEST = 1.35;       // m above the feet
+const AIM_RATE = 10;      // 1/s: how fast the finger follows a moving target
+const MEME_REARM = 0.6;   // s: both must stop pointing this long before the same pair can meme again
 
 const INVITES = [
   'Wait… is that <b>you</b>?',
@@ -113,11 +115,14 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
   let promptKey = '';         // what the prompt currently says, to avoid DOM churn
   let inviteLine = pick(INVITES);
   let inviteFor = null;       // remote id the invite line was rolled for
-  const celebrated = new Set(); // remote ids we are mid-meme with (re-arms when either stops)
+  const celebrated = new Map(); // remote id -> seconds either of us has not been pointing (re-arms past MEME_REARM)
   const fallbackWait = new Map(); // remote id -> seconds of local overlap before fallback triggers
   let toastTimer = 0;
 
   const target = new THREE.Vector3();
+  const aimed = new THREE.Vector3(); // target, eased: a hop between players or a camera flick does not snap the arm
+  let aiming = false;
+  let lastPointerId = null;
   const myChest = new THREE.Vector3();
   const _dir = new THREE.Vector3();
 
@@ -181,7 +186,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     const nameB = resolveName(msg.b, msg.bName);
     if (isMeA || isMeB) {
       const partnerId = isMeA ? msg.b : msg.a;
-      celebrated.add(partnerId);
+      celebrated.set(partnerId, 0);
       fallbackWait.delete(partnerId);
       // Keep both heroes holding the pose through the celebration so everyone sees it clearly
       pointLeft = Math.max(pointLeft, MEME_HOLD);
@@ -225,10 +230,13 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
         if (!r.hasState) continue;
         const d = r.position.distanceTo(me);
         if (d < nearestD) { nearest = r; nearestD = d; }
-        const aimedAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) < AT_ME_RADIUS;
+        const radius = r.id === lastPointerId ? AT_ME_RADIUS * 1.5 : AT_ME_RADIUS; // no flicker at the edge
+        const aimedAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) < radius;
         if (r.pointing && d < POINT_RANGE && aimedAtMe) pointer = r;
       }
     }
+
+    lastPointerId = pointer?.id ?? null;
 
     // pose: aim at the nearest player in range, else wherever the camera looks
     if (!online) pointLeft = 0;
@@ -243,17 +251,24 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
         camera.getWorldDirection(_dir);
         target.copy(myChest).addScaledVector(_dir, 20);
       }
-      player.setPoint(target, aimTargetId);
+      if (aiming) aimed.lerp(target, 1 - Math.exp(-dt * AIM_RATE));
+      else aimed.copy(target);
+      aiming = true;
+      player.setPoint(aimed, aimTargetId);
     } else {
+      aiming = false;
       player.setPoint(null, null);
     }
 
     // the meme: server broadcasts 'point-meme' to every player (including spectators);
     // keep a brief local fallback only if connected to a legacy server without point-meme support
     const mePointing = player.pointing;
-    for (const id of celebrated) {
+    for (const [id, idle] of celebrated) {
       const r = multiplayer.remotes.get(id);
-      if (!r || !r.pointing || !mePointing) celebrated.delete(id);
+      if (!r) celebrated.delete(id);
+      else if (r.pointing && mePointing) celebrated.set(id, 0);
+      else if (idle + dt > MEME_REARM) celebrated.delete(id);
+      else celebrated.set(id, idle + dt);
     }
     for (const id of [...fallbackWait.keys()]) {
       const r = multiplayer.remotes.get(id);
@@ -272,7 +287,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
         const waited = (fallbackWait.get(r.id) ?? 0) + dt;
         if (waited >= 0.35) {
           fallbackWait.delete(r.id);
-          celebrated.add(r.id);
+          celebrated.set(r.id, 0);
           pointLeft = Math.max(pointLeft, MEME_HOLD);
           celebratePair(multiplayer.self?.name || 'You', r.name);
         } else {
@@ -305,7 +320,6 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     multiplayer.setOnPointMeme?.(null);
     clearTimeout(toastTimer);
     style.remove(); prompt.remove(); banner.remove(); flash.remove(); toast.remove();
-    actx?.close?.();
   }
 
   return { update, destroy };

@@ -139,7 +139,8 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     if (isPointingPose(s)) {
       actor.lastPoint = { at: now, state: s };
     } else {
-      clearMemePairsFor(actor.id);
+      // a pose that drops for a packet or two is the same pose: no second banner for one point
+      if (!actor.lastPoint || now - actor.lastPoint.at > POINT_GRACE_MS) clearMemePairsFor(actor.id);
       return;
     }
 
