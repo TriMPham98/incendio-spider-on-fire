@@ -1,7 +1,7 @@
 // Freeze-Frame Photo Mode extending KeyI (Suit Inspect).
 // In solo play, freezes game time mid-flip or mid-combo so you can orbit, tilt,
 // zoom, swap filters (Normal / Film Noir / Comic Halftone / Neon Midnight),
-// toggle a Spider-Verse comic-cover frame, and snap a PNG with Space.
+// and toggle a Spider-Verse comic-cover frame.
 
 import { getCharacterStyle } from '../player/attackData.js';
 import { uiSound } from '../audio/ui.js';
@@ -100,32 +100,6 @@ const CSS = `
   color: #fff;
 }
 
-/* Shutter flash + saved toast */
-.pm-flash {
-  position: absolute; inset: 0;
-  background: #fff;
-  opacity: 0;
-  pointer-events: none;
-}
-.pm-flash.go { animation: pm-shutter 0.34s ease-out forwards; }
-@keyframes pm-shutter {
-  0% { opacity: 0.92; }
-  100% { opacity: 0; }
-}
-.pm-saved {
-  position: absolute; left: 50%; top: 16%;
-  transform: translateX(-50%) translateY(8px);
-  padding: 6px 20px 8px;
-  background: var(--pm-accent, #ff6a1a);
-  color: #0b0c18;
-  font: italic 800 22px/1 var(--ui-font);
-  text-transform: uppercase;
-  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
-  opacity: 0;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-}
-.pm-saved.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-
 /* Hide standard gameplay HUD while in Photo Mode */
 body.photo-mode #combat-hud,
 body.photo-mode #minimap-wrap,
@@ -137,7 +111,7 @@ body.photo-mode #player-markers {
 }
 `;
 
-export function createPhotoMode({ onCaptureRequest }) {
+export function createPhotoMode() {
   const style = document.createElement('style');
   style.textContent = CSS;
   document.head.appendChild(style);
@@ -159,11 +133,8 @@ export function createPhotoMode({ onCaptureRequest }) {
       <span class="pm-item"><kbd>F</kbd> Filter: <b class="pm-filter">Normal</b></span>
       <span class="pm-item"><kbd>G</kbd> Cover Frame</span>
       <span class="pm-item"><kbd>H</kbd> Hide UI</span>
-      <span class="pm-item"><kbd>Space</kbd> <b>Snap PNG</b></span>
       <span class="pm-item"><kbd>I</kbd> Exit</span>
     </div>
-    <div class="pm-flash"></div>
-    <div class="pm-saved">Photo Saved!</div>
   `;
   document.body.appendChild(root);
 
@@ -172,8 +143,6 @@ export function createPhotoMode({ onCaptureRequest }) {
   const filterEl = root.querySelector('.pm-filter');
   const subEl = root.querySelector('.pm-mode-sub');
   const coverTitleEl = root.querySelector('.pm-cover-title');
-  const flashEl = root.querySelector('.pm-flash');
-  const savedEl = root.querySelector('.pm-saved');
 
   let active = false;
   let filterIdx = 0;
@@ -181,8 +150,6 @@ export function createPhotoMode({ onCaptureRequest }) {
   let hudHidden = false;
   let roll = 0;
   let fov = 48;
-  let charId = 'miles';
-  let savedTimer = 0;
   const held = {};
 
   function syncUi() {
@@ -191,76 +158,6 @@ export function createPhotoMode({ onCaptureRequest }) {
     filterEl.textContent = FILTERS[filterIdx].name;
     root.classList.toggle('framed', framed);
     root.classList.toggle('hud-hidden', hudHidden);
-  }
-
-  function snapPhoto() {
-    uiSound.shutter();
-    flashEl.classList.remove('go');
-    void flashEl.offsetWidth;
-    flashEl.classList.add('go');
-
-    onCaptureRequest?.((webglCanvas) => {
-      if (!webglCanvas) return;
-      const out = document.createElement('canvas');
-      out.width = webglCanvas.width;
-      out.height = webglCanvas.height;
-      const ctx = out.getContext('2d');
-      ctx.drawImage(webglCanvas, 0, 0);
-
-      if (framed) {
-        const w = out.width;
-        const h = out.height;
-        const pad = Math.round(Math.min(w, h) * 0.025);
-        const st = getCharacterStyle(charId);
-        // Outer dark matte + crisp white comic border
-        ctx.strokeStyle = 'rgba(8, 9, 18, 0.82)';
-        ctx.lineWidth = pad * 2;
-        ctx.strokeRect(0, 0, w, h);
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = Math.max(4, Math.round(pad * 0.34));
-        ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
-
-        // Issue tag top-left
-        const fontPx = Math.max(20, Math.round(h * 0.032));
-        ctx.save();
-        ctx.translate(pad * 2, pad * 2);
-        ctx.transform(1, 0, -0.18, 1, 0, 0);
-        ctx.font = `italic 800 ${fontPx}px "Barlow Condensed", sans-serif`;
-        const tagW = ctx.measureText('ISSUE #18 · MIDTOWN').width + fontPx * 1.1;
-        ctx.fillStyle = '#0b0c18';
-        ctx.fillRect(5, 5, tagW, fontPx * 1.65);
-        ctx.fillStyle = st.accent;
-        ctx.fillRect(0, 0, tagW, fontPx * 1.65);
-        ctx.fillStyle = '#0b0c18';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('ISSUE #18 · MIDTOWN', fontPx * 0.55, fontPx * 0.86);
-        ctx.restore();
-
-        // Hero title top-right
-        const titlePx = Math.max(30, Math.round(h * 0.056));
-        ctx.save();
-        ctx.font = `italic 800 ${titlePx}px "Barlow Condensed", sans-serif`;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'top';
-        const label = `INCENDIO · ${st.name.toUpperCase()}`;
-        ctx.lineWidth = Math.max(4, titlePx * 0.12);
-        ctx.strokeStyle = '#0b0c18';
-        ctx.strokeText(label, w - pad * 2.1, pad * 1.9);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(label, w - pad * 2.1, pad * 1.9);
-        ctx.restore();
-      }
-
-      const link = document.createElement('a');
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      link.download = `incendio-${charId}-${stamp}.png`;
-      link.href = out.toDataURL('image/png');
-      link.click();
-
-      savedEl.classList.add('show');
-      clearTimeout(savedTimer);
-      savedTimer = setTimeout(() => savedEl.classList.remove('show'), 1600);
-    });
   }
 
   function onKeyDown(e) {
@@ -285,9 +182,6 @@ export function createPhotoMode({ onCaptureRequest }) {
       fov = 48;
       uiSound.tick();
       syncUi();
-    } else if (e.code === 'Space') {
-      e.preventDefault();
-      snapPhoto();
     }
   }
   function onKeyUp(e) {
@@ -298,8 +192,7 @@ export function createPhotoMode({ onCaptureRequest }) {
 
   function setActive(on, { heroId = 'miles', frozen = true } = {}) {
     const next = Boolean(on);
-    charId = heroId || 'miles';
-    const st = getCharacterStyle(charId);
+    const st = getCharacterStyle(heroId || 'miles');
     root.style.setProperty('--pm-accent', st.accent);
     coverTitleEl.textContent = `INCENDIO · ${st.name.toUpperCase()}`;
     subEl.textContent = frozen ? 'Freeze Frame' : 'Live Orbit (Multiplayer)';

@@ -83,28 +83,6 @@ export const uiSound = {
       osc.stop(t + at + 0.12);
     }
   },
-  // Photo Mode mechanical DSLR shutter snap
-  shutter() {
-    const bus = getAudioBus();
-    if (!bus || bus.ctx.state !== 'running') return;
-    const { ctx } = bus;
-    const t = ctx.currentTime;
-    for (const [at, f, vol] of [[0, 3200, 0.18], [0.055, 2200, 0.13]]) {
-      const src = ctx.createBufferSource();
-      src.buffer = bus.getWhiteNoise();
-      const hp = ctx.createBiquadFilter();
-      hp.type = 'bandpass';
-      hp.frequency.value = f;
-      hp.Q.value = 1.6;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t + at);
-      g.gain.linearRampToValueAtTime(vol, t + at + 0.003);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.036);
-      src.connect(hp).connect(g).connect(bus.buses.ui);
-      src.start(t + at);
-      src.stop(t + at + 0.045);
-    }
-  },
   // Deep sub-bass thump for dive-skim catch & comic impact pop
   impactBass(strength = 0.8) {
     const bus = getAudioBus();

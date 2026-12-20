@@ -102,7 +102,7 @@ const combatHud = createCombatHud();
 const reticle = createReticle();
 const hitStop = createHitStop();
 const comicFx = createComicFx();
-const photoMode = createPhotoMode({ onCaptureRequest: (cb) => pipelineRef?.captureNextFrame?.(cb) });
+const photoMode = createPhotoMode();
 
 if (nameInput) {
   nameInput.value = getSavedCallsign();

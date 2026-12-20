@@ -488,7 +488,6 @@ export function createPipeline(renderer, scene, camera) {
   let impactTimer = 0;
   let impactDur = 0.11;
   let impactPeak = 0;
-  let pendingCapture = null;
   return {
     get quality() { return adaptive ? 'auto' : ['ultra', 'high', 'medium', 'low'][tier]; },
     setQuality(value) {
@@ -515,9 +514,6 @@ export function createPipeline(renderer, scene, camera) {
       impactDur = Math.max(0.05, duration);
       impactTimer = Math.max(impactTimer, impactDur);
       impactPeak = Math.max(impactPeak, Math.min(1, strength));
-    },
-    captureNextFrame(cb) {
-      pendingCapture = cb;
     },
     get tier() { return tier; },
     get noir() { return noirBlend; },
@@ -574,12 +570,6 @@ export function createPipeline(renderer, scene, camera) {
       renderer.setRenderTarget(null);
       renderer.render(fsScene, fsCam);
       renderer.autoClear = prevAutoClear;
-
-      if (pendingCapture) {
-        const cb = pendingCapture;
-        pendingCapture = null;
-        try { cb(renderer.domElement); } catch {}
-      }
     },
     setSize(nw, nh) {
       w = nw; h = nh;
