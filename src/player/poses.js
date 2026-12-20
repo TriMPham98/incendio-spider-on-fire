@@ -13,6 +13,7 @@
 //          hands: per hand, where it rests: { lip: side } palm on the stone with the fingers hooked
 //            over the edge, { touch: [side, over] } arm hanging, fingers toward the stone, { knee: side } forearm over a knee, or null
 //          kneeReach: wrist offset in front of the knee (m); elbowDrop: guide the elbow down (0..1)
+//          limp: [droop, inward] rad a hand over a knee hangs off the line of its forearm, fingers loosely curled
 //          arms: [x, z, elbow] for hands that rest nowhere
 //          scan: [widest look to the side (rad), seconds per look, resting head pitch]
 // HANGS    feet: per foot, height up the line it grips (m above the soles line, measured on
@@ -48,7 +49,7 @@ export const LEDGE_POSES = {
   noir: {
     feet: [[0.13, 0.01, 0.4], [0.13, -0.03, 0.4]], heel: [0.23, 0.23], solePad: 0.011, open: 0.9,
     hips: [0, 0.68, -0.12], pelvis: 0.18, lean: 1.1, twist: 0.08, tilt: 0,
-    hands: [{ knee: 0 }, { knee: 1 }],
+    hands: [{ knee: 0 }, { knee: 1 }], limp: [0.28, 0.45],
     scan: [0.55, 4.5, -0.1], sway: 0.4,
   },
   incendio: {

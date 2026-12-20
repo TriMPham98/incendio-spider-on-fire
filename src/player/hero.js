@@ -2233,7 +2233,7 @@ function updateContact(rig, dt, s, p) {
       if (!rest) { h.shape = 'loose'; return; }
       h.kind = rest.lip !== undefined ? 'lip' : rest.touch ? 'touch' : 'knee';
       h.at = rest.lip ?? rest.touch ?? rest.knee;
-      h.shape = rest.lip !== undefined ? 'lip' : 'relax';
+      h.shape = rest.lip !== undefined ? 'lip' : rest.knee !== undefined && c.perch.limp ? 'limp' : 'relax';
       h.w = smooth(0.2, 0.9, rig._squat);
     });
   } else if (c.hang) {

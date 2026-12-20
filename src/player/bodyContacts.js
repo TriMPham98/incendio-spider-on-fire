@@ -22,6 +22,7 @@ const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far 
 const WEB_PALM = 0.35; // rad: palm on the web, turned from facing the midline toward straight ahead
 const WEB_FOREARM = 0.6; // share of the twist from elbow to palm taken by the forearm, the wrist does the rest
 
+const LIMP_ROLL = 0.45; // a limp palm faces down and this much toward the other hand
 const WEB_TWIST = -1; // rad: usual twist from elbow to palm on the web; the reading wraps opposite it
 
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -231,6 +232,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   const footBasis = new THREE.Matrix4();
   const hint = new THREE.Vector3(), into = new THREE.Vector3(), push = new THREE.Vector3();
   const wgOut = new THREE.Vector3();
+  const limpFore = new THREE.Vector3();
   const webFrom = new THREE.Vector3(), webAlong = new THREE.Vector3(), webAxis = new THREE.Vector3();
   const webTurn = new THREE.Quaternion();
   const wallGuard = { point: null, into: null, outDir: wgOut, pad: 0, minInto: -0.1 };
@@ -694,6 +696,21 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     setWorldQuat(arm.end, keep);
   }
 
+  // The hand carries on from the forearm and only its weight bends the wrist, by `droop` rad, with
+  // the fingers falling `inward` rad toward the other hand. Cocked outward, a resting hand looks tense.
+  function limpHand(arm, i, h, [droop, inward]) {
+    quat(arm.end, keep);
+    limpFore.copy(pos(arm.end, _C)).sub(pos(arm.lower, _B)).normalize();
+    into.copy(up).negate().addScaledVector(limpFore, up.dot(limpFore)).normalize(); // straight down, seen from the forearm
+    v.copy(limpFore).multiplyScalar(Math.cos(droop)).addScaledVector(into, Math.sin(droop));
+    into.multiplyScalar(Math.cos(droop)).addScaledVector(limpFore, -Math.sin(droop));
+    into.addScaledVector(right, (i === 0 ? 1 : -1) * LIMP_ROLL);
+    into.addScaledVector(v, -into.dot(v)).normalize();
+    v.applyAxisAngle(into, (i === 0 ? -1 : 1) * inward);
+    palmToSurface(arm.hand, into, v, q);
+    setWorldQuat(arm.end, keep.slerp(q, h.w));
+  }
+
   // forearm laid over a knee, the hand hanging off the far side of it
   function handOnKnee(arm, i, h, S) {
     quat(arm.end, keep);
@@ -708,7 +725,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     const drop = rig.contact.perch.elbowDrop ?? 0;
     hint.copy(back).addScaledVector(right, (i === 0 ? -1 : 1) * 0.8).addScaledVector(up, -drop);
     solveLimb(arm, wrist, hint, null, h.w * drop);
-    setWorldQuat(arm.end, keep);
+    if (rig.contact.perch.limp) limpHand(arm, i, h, rig.contact.perch.limp);
+    else setWorldQuat(arm.end, keep);
   }
 
   function refreshVolumes(S) {

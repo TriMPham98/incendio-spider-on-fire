@@ -275,6 +275,13 @@ function checkPerchMesh(id, rig, meshes, feet) {
   for (const [i, h] of rig.contact.hands.entries()) {
     if (h.kind === 'touch') assert(Math.abs(low[i + 2]) < 0.018, id + ' fingertip clearance ' + low[i + 2]);
   }
+  if (id === 'noir') for (const hand of hands) { // limp: the hand carries on from the forearm and falls inward
+    const at = b => b.getWorldPosition(new THREE.Vector3()), wrist = at(hand);
+    const knuckle = at(hand.children.find(b => b.name.startsWith('f_middle01')));
+    const bend = knuckle.sub(wrist).angleTo(wrist.clone().sub(at(hand.parent)));
+    assert(knuckle.x * Math.sign(wrist.x) < -0.03, `${id} hand hangs outward at rest`);
+    assert(bend < 0.6, `${id} wrist bent ${bend.toFixed(2)} rad at rest`);
+  }
   if (id === 'peter') assert(gloveGap > 0.075, 'glove inside knee');
 }
 
