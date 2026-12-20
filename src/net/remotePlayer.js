@@ -11,6 +11,8 @@ import {
   createWebSplatPool,
   createWebMistPool,
   createDetachedWebPool,
+  queryPolylineBoxes,
+  clampDisplacementAgainstBoxes,
 } from '../player/webVisuals.js';
 import { WORLD } from '../world/config.js';
 import { createPoseClock } from './poseClock.js';
@@ -197,14 +199,14 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   scene.add(root);
 
   const voice = createRemoteVoice({ rig, grid, position: root.position });
-  const attackVfx = createAttackVfx(scene);
+  const attackVfx = createAttackVfx(scene, grid);
 
   // Remote realistic spider-silk web visuals
   const strand1 = createWebStrand(scene, { segs: S, withRoots: true });
   const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
   const webSplats = createWebSplatPool(scene, 4, grid);
   const webMist = createWebMistPool(scene, 48);
-  const detachedWebs = createDetachedWebPool(scene, 2, S);
+  const detachedWebs = createDetachedWebPool(scene, 2, S, grid);
 
   const path = [];
   const path2 = [];
@@ -214,8 +216,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   }
   const _s = new THREE.Vector3();
   const _p = new THREE.Vector3();
+  const _baseP = new THREE.Vector3();
   const _d = new THREE.Vector3();
   const _an = new THREE.Vector3(0, 1, 0);
+  const _webHits = [];
+  const _polyPts = [_s, _p, _d];
   let activeSplatId = -1;
   let impactSpawned = false;
   let muzzlePending = false;
@@ -233,21 +238,46 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const sag = 0.22 * (1 - tension * 0.88) * extend;
     const shootFade = swingAge < 0.24 ? 1 - swingAge / 0.24 : 0;
     const tautAmp = 0.032 * (1 - tension * 0.90) + 0.002;
+    if (grid) {
+      _polyPts[0].copy(_s);
+      _polyPts[1].copy(anchor);
+      if (wrapped) _polyPts[2].copy(finalAnchor);
+      queryPolylineBoxes(_polyPts, wrapped ? 3 : 2, sag + 0.35, grid, _webHits);
+    } else {
+      _webHits.length = 0;
+    }
+    const cornerIdx = wrapped && total > l1 && l1 > 0.05
+      ? THREE.MathUtils.clamp(Math.round((l1 / total) * S), 1, S - 1)
+      : -1;
     for (let i = 0; i <= S; i++) {
       const t = i / S;
-      const u = t * total;
-      if (u <= l1 || !wrapped) {
-        _p.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
+      let lt = t;
+      if (cornerIdx > 0) {
+        if (i <= cornerIdx) {
+          lt = i / cornerIdx;
+          _baseP.lerpVectors(_s, anchor, lt);
+        } else {
+          lt = (i - cornerIdx) / (S - cornerIdx);
+          const remFrac = l2 > 1e-4 ? Math.min(1, ((total - l1) * lt) / l2) : 1;
+          _baseP.lerpVectors(anchor, finalAnchor, remFrac);
+        }
       } else {
-        _p.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
+        const u = t * total;
+        if (u <= l1 || !wrapped) _baseP.lerpVectors(_s, anchor, l1 > 0 ? Math.min(1, u / l1) : 1);
+        else _baseP.lerpVectors(anchor, finalAnchor, Math.min(1, (u - l1) / (l2 || 1)));
       }
-      const env = Math.sin(Math.PI * t);
-      _p.y -= sag * 4 * t * (1 - t);
-      const w = env * tautAmp;
-      const sw = shootFade * shootFade * 0.16 * env;
-      _p.x += Math.sin(time * 16 + t * 8.5 + phaseOffset) * w + Math.sin(t * 15 - swingAge * 44 + phaseOffset) * sw;
-      _p.y += Math.sin(t * 12 - swingAge * 38 + phaseOffset) * sw * 0.35;
-      _p.z += Math.cos(time * 14 + t * 7.2 + phaseOffset) * w + Math.cos(t * 15 - swingAge * 44 + phaseOffset) * sw;
+      _p.copy(_baseP);
+      const env = Math.sin(Math.PI * lt);
+      if (env > 1e-4) {
+        _p.y -= sag * 4 * lt * (1 - lt);
+        const w = env * tautAmp;
+        const sw = shootFade * shootFade * 0.16 * env;
+        _p.x += Math.sin(time * 16 + t * 8.5 + phaseOffset) * w + Math.sin(t * 15 - swingAge * 44 + phaseOffset) * sw;
+        _p.y += Math.sin(t * 12 - swingAge * 38 + phaseOffset) * sw * 0.35;
+        _p.z += Math.cos(time * 14 + t * 7.2 + phaseOffset) * w + Math.cos(t * 15 - swingAge * 44 + phaseOffset) * sw;
+        if (_webHits.length > 0) clampDisplacementAgainstBoxes(_baseP, _p, _webHits, 0.03);
+      }
+      if (_p.y < 0.03) _p.y = 0.03;
       pts[i].copy(_p);
     }
     _an.subVectors(_s, finalAnchor);

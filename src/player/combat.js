@@ -114,8 +114,19 @@ export function createCombat({
 
   const currentCharId = () => getCharacter?.() || 'incendio';
 
-  // Find best target in camera aim cone
-  function findAimTarget(maxDist, maxAngleRad, preferBoss = true) {
+  // Check whether the straight line from `from` to `to` is obstructed by a collider wall.
+  const _losDir = new THREE.Vector3();
+  function hasLineOfSight(from, to, margin = 0.45) {
+    if (!grid) return true;
+    _losDir.subVectors(to, from);
+    const d = _losDir.length();
+    if (d <= margin + 0.05) return true;
+    _losDir.divideScalar(d);
+    return !grid.raycast(from, _losDir, d - margin);
+  }
+
+  // Find best target in camera aim cone (optionally requiring line-of-sight from `losOrigin`)
+  function findAimTarget(maxDist, maxAngleRad, preferBoss = true, losOrigin = null) {
     const targets = getTargets();
     if (!targets || targets.length === 0) return null;
     camera.getWorldDirection(_camDir);
@@ -125,11 +136,13 @@ export function createCombat({
     for (let i = 0; i < targets.length; i++) {
       const t = targets[i];
       if (!t || t.defeated) continue;
-      _to.set(t.pos.x, t.pos.y + (t.height ?? 1.3) * 0.6, t.pos.z).sub(camera.position);
+      _hitPos.set(t.pos.x, t.pos.y + (t.height ?? 1.3) * 0.6, t.pos.z);
+      _to.subVectors(_hitPos, camera.position);
       const dist = _to.length();
       if (dist > maxDist || dist < 0.8) continue;
       const dot = _to.dot(_camDir) / dist;
       if (dot < minDot) continue;
+      if (losOrigin && !hasLineOfSight(losOrigin, _hitPos, (t.radius ?? 0.6) + 0.25)) continue;
       const score = dot * 30 - dist * 0.15 + (preferBoss && t.kind === 'boss' ? 4 : 0);
       if (score > bestScore) {
         bestScore = score;
@@ -327,8 +340,9 @@ export function createCombat({
     pullHitSurface = false;
 
     if (spec.kind === 'pull') {
-      // Lock onto boss or remote player in aim cone, else raycast city surface, else free aim point
-      const locked = findAimTarget(spec.range + 8, 0.44, true);
+      _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
+      // Lock onto boss or remote player in aim cone with clear line-of-sight, else raycast city surface, else free aim point
+      const locked = findAimTarget(spec.range + 8, 0.44, true, _origin);
       if (locked) {
         pullTargetRef = locked;
         pullTarget.set(locked.pos.x, locked.pos.y + (locked.height ?? 1.5) * 0.58, locked.pos.z);
@@ -338,13 +352,24 @@ export function createCombat({
       } else {
         const hit = grid.raycast(camera.position, _camDir, spec.range + 8);
         if (hit) {
-          pullTarget.copy(hit.point);
+          pullTarget.copy(hit.point).addScaledVector(hit.normal, 0.03);
           pullHasTarget = true;
           pullHitSurface = true;
         } else {
           pullTarget.copy(ctx.pos).addScaledVector(_camDir, 22);
           pullTarget.y = Math.max(1.2, pullTarget.y + 1.4);
           pullHasTarget = true;
+        }
+        // Verify line-of-sight from the hero's hand (not just the over-the-shoulder camera!)
+        _losDir.subVectors(pullTarget, _origin);
+        const pd = _losDir.length();
+        if (pd > 0.25) {
+          _losDir.divideScalar(pd);
+          const block = grid.raycast(_origin, _losDir, pd - 0.05);
+          if (block) {
+            pullTarget.copy(block.point).addScaledVector(block.normal, 0.03);
+            pullHitSurface = true;
+          }
         }
       }
       audio?.webPull?.(style.audioProfile, 'cast');
@@ -624,7 +649,8 @@ export function createCombat({
     hoverCheckTimer -= dt;
     if (hoverCheckTimer <= 0) {
       hoverCheckTimer = 0.08;
-      hoverLockTarget = findAimTarget(46, 0.42, true);
+      _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
+      hoverLockTarget = findAimTarget(46, 0.42, true, _origin);
     }
     if (hoverLockTarget && !activeSpec && !isSwinging?.()) {
       const style = getCharacterStyle(currentCharId());
@@ -674,13 +700,28 @@ export function createCombat({
       return false;
     }
 
-    // Keep pull target attached to moving entity while active
-    if (activeSpec.kind === 'pull' && pullTargetRef) {
-      pullTarget.set(
-        pullTargetRef.pos.x,
-        pullTargetRef.pos.y + (pullTargetRef.height ?? 1.5) * 0.58,
-        pullTargetRef.pos.z,
-      );
+    // Keep pull target attached to moving entity while active, clamping to any intervening wall
+    if (activeSpec.kind === 'pull' && pullHasTarget) {
+      _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
+      if (pullTargetRef) {
+        pullTarget.set(
+          pullTargetRef.pos.x,
+          pullTargetRef.pos.y + (pullTargetRef.height ?? 1.5) * 0.58,
+          pullTargetRef.pos.z,
+        );
+      }
+      _losDir.subVectors(pullTarget, _origin);
+      const pd = _losDir.length();
+      const margin = pullTargetRef ? (pullTargetRef.radius ?? 0.6) + 0.2 : 0.06;
+      if (pd > margin + 0.1) {
+        _losDir.divideScalar(pd);
+        const block = grid.raycast(_origin, _losDir, pd - margin);
+        if (block) {
+          pullTarget.copy(block.point).addScaledVector(block.normal, 0.03);
+          pullTargetRef = null;
+          pullHitSurface = true;
+        }
+      }
     }
 
     // Aerial plunge kicks in once windup passes

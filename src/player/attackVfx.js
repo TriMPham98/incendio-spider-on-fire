@@ -8,6 +8,8 @@ import {
   createWebSplatPool,
   createWebMistPool,
   getWebSilkStyle,
+  queryPolylineBoxes,
+  clampDisplacementAgainstBoxes,
 } from './webVisuals.js';
 
 // ===========================================================================
@@ -68,7 +70,7 @@ const DUST_COLORS = [
   [0.27, 0.27, 0.29], // dark asphalt grit
 ];
 
-export function createAttackVfx(scene) {
+export function createAttackVfx(scene, grid = null) {
   const energy = createEnergyVfx(scene);
 
   // ---- Realistic Web Sling & Pull strands (multi-filament braided spider silk)
@@ -76,7 +78,7 @@ export function createAttackVfx(scene) {
     createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
     createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
   ];
-  const pullSplats = createWebSplatPool(scene, 3);
+  const pullSplats = createWebSplatPool(scene, 3, grid);
   const pullMist = createWebMistPool(scene, 48);
 
   // Realistic 3D silk snare wrap around the pulled target (crisscrossed matte-sheen silk bands)
@@ -170,11 +172,14 @@ export function createAttackVfx(scene) {
   for (let i = 0; i <= WEB_SEGS; i++) webPath.push(new THREE.Vector3());
   const _start = new THREE.Vector3();
   const _end = new THREE.Vector3();
+  const _baseP = new THREE.Vector3();
   const _p = new THREE.Vector3();
   const _dir = new THREE.Vector3();
   const _side = new THREE.Vector3();
   const _up = new THREE.Vector3();
   const _wUp = new THREE.Vector3(0, 1, 0);
+  const _webHits = [];
+  const _segEnds = [_start, _end];
 
   let elapsed = 0;
   let lastBurstKey = '';
@@ -475,12 +480,29 @@ export function createAttackVfx(scene) {
     handObj.getWorldPosition(_start);
     _end.copy(target);
     _dir.subVectors(_end, _start);
-    const len = _dir.length();
+    let len = _dir.length();
     if (len < 0.05) {
       webStrands[slot].setVisible(false);
       return;
     }
     _dir.divideScalar(len);
+    // Never render a web-pull strand through an intervening wall
+    if (grid && len > 0.15) {
+      const hit = grid.raycast(_start, _dir, len - 0.05);
+      if (hit) {
+        _end.copy(hit.point).addScaledVector(hit.normal, 0.03);
+        _dir.subVectors(_end, _start);
+        len = _dir.length();
+        if (len < 0.05) {
+          webStrands[slot].setVisible(false);
+          return;
+        }
+        _dir.divideScalar(len);
+      }
+      queryPolylineBoxes(_segEnds, 2, 0.25, grid, _webHits);
+    } else {
+      _webHits.length = 0;
+    }
     _side.crossVectors(_dir, _wUp);
     if (_side.lengthSq() < 1e-4) _side.set(1, 0, 0);
     else _side.normalize();
@@ -494,7 +516,8 @@ export function createAttackVfx(scene) {
     for (let i = 0; i <= WEB_SEGS; i++) {
       const t = i / WEB_SEGS;
       const dist = t * len * castFrac;
-      _p.copy(_start).addScaledVector(_dir, dist);
+      _baseP.copy(_start).addScaledVector(_dir, dist);
+      _p.copy(_baseP);
       const env = Math.sin(Math.PI * t);
 
       if (style.webSpiral) {
@@ -511,6 +534,8 @@ export function createAttackVfx(scene) {
         _p.addScaledVector(_side, wave + sideSign * 0.035 * env);
         _p.addScaledVector(_up, -0.09 * env * (1 - tension));
       }
+      if (_webHits.length > 0 && env > 1e-4) clampDisplacementAgainstBoxes(_baseP, _p, _webHits, 0.03);
+      if (_p.y < 0.03) _p.y = 0.03;
       webPath[i].copy(_p);
     }
 

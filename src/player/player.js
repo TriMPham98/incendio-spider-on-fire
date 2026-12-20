@@ -316,7 +316,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   abilities.register(swing);
 
   let combatHudCb = null;
-  const attackVfx = createAttackVfx(scene);
+  const attackVfx = createAttackVfx(scene, grid);
   const jumpCtrl = createJump({
     grid,
     audio,

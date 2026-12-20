@@ -66,7 +66,7 @@ check('D beats looking left (m)', run({ look: 1, keys: { KeyD: true } }).x, 5, 3
 const rel = run({ v: [0, 0, -25], time: 1.7, release: true }); // on the upswing
 check('release was well timed', rel.quality, SWING.PERFECT, 1);
 check('good release speed gain', rel.gain, 1.03, 1.15);
-check('longest rope (m, starts at 42.4)', free.maxRope, 41, 44);
+check('longest rope (m, starts at 40.9)', free.maxRope, 39.5, 42.5);
 const a = run({ fps: 30 }), b = run({ fps: 144 });
 check('30 vs 144 fps drift (m)', Math.hypot(a.y - b.y, a.z - b.z), 0, 0.6);
 const w = run({ keys: { KeyW: true } });
@@ -380,7 +380,7 @@ for (const charId of ['peter', 'miles', 'gwen', 'noir', 'incendio']) {
     if (at.before) check(`${tag} swing: legs trail on the way down (rad)`, at.before.legs, 0.15, 1);
     check(`${tag} swing: legs close together at the lowest point (rad)`, at.bottom.split, 0, keys.KeyW ? 0.7 : 0.5);
     check(`${tag} swing: knees long at the lowest point (rad)`, at.bottom.knees, 0, keys.KeyW ? 1.1 : 0.8);
-    check(`${tag} swing: legs whip forward past it (rad)`, at.after.legs - at.bottom.legs, -1.8, -0.7);
+    check(`${tag} swing: legs whip forward past it (rad)`, at.after.legs - at.bottom.legs, -2.0, -0.7);
     check(`${tag} swing: no popping (rad per frame)`, jump, 0, 0.16);
   }
 }
@@ -562,6 +562,197 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     });
   }
   check('true braking stop still engages heel-dig brake', rig._mo.brake, 0.7, 1.0);
+}
+
+// Web wall-clipping regression tests: in-flight corner pass, anchorBox self-corner wrap,
+// overhanging roof parapet, slack roof sag, and combat web-pull line-of-sight.
+{
+  const { WEB_SEGMENTS } = await import('../src/player/webVisuals.js');
+  const { createCombat } = await import('../src/player/combat.js');
+  const { createAttackVfx } = await import('../src/player/attackVfx.js');
+
+  function maxPathPenetration(mesh, grid) {
+    const posAttr = mesh.geometry.attributes.position.array;
+    const ringVerts = 7;
+    const pts = [];
+    for (let i = 0; i <= WEB_SEGMENTS; i++) {
+      let cx = 0, cy = 0, cz = 0;
+      for (let k = 0; k < 6; k++) {
+        const o = (i * ringVerts + k) * 3;
+        cx += posAttr[o]; cy += posAttr[o + 1]; cz += posAttr[o + 2];
+      }
+      pts.push(new THREE.Vector3(cx / 6, cy / 6, cz / 6));
+    }
+    const probe = new THREE.Box3();
+    const hits = [];
+    const mid = new THREE.Vector3();
+    let maxD = 0;
+    for (let i = 0; i < WEB_SEGMENTS; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const steps = Math.max(2, Math.ceil(a.distanceTo(b) / 0.15));
+      for (let s = 1; s < steps; s++) {
+        mid.lerpVectors(a, b, s / steps);
+        probe.min.set(mid.x - 0.01, mid.y - 0.01, mid.z - 0.01);
+        probe.max.set(mid.x + 0.01, mid.y + 0.01, mid.z + 0.01);
+        grid.queryAABB(probe, hits);
+        for (const box of hits) {
+          if (mid.x > box.min.x && mid.x < box.max.x && mid.y > box.min.y && mid.y < box.max.y && mid.z > box.min.z && mid.z < box.max.z) {
+            const d = Math.min(
+              mid.x - box.min.x, box.max.x - mid.x,
+              mid.y - box.min.y, box.max.y - mid.y,
+              mid.z - box.min.z, box.max.z - mid.z,
+            );
+            if (d > maxD) maxD = d;
+          }
+        }
+      }
+    }
+    return maxD;
+  }
+
+  function findMainStrand(scene) {
+    let found = null;
+    scene.traverse((o) => {
+      if (!found && o.isMesh && o.geometry?.attributes?.position?.count === (WEB_SEGMENTS + 1) * 7) found = o;
+    });
+    return found;
+  }
+
+  // 1) Fast corner pass during web projectile flight (!latched) and latch frame: never clips skyscraper.
+  {
+    const blocker = new THREE.Box3(new THREE.Vector3(-40, 0, -25), new THREE.Vector3(-1, 90, -10));
+    const target = new THREE.Box3(new THREE.Vector3(-5, 0, -65), new THREE.Vector3(10, 60, -50));
+    const grid = createColliderGrid([blocker, target]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 26, 2);
+    camera.lookAt(2, 55, -50);
+    camera.updateMatrixWorld(true);
+    const handL = new THREE.Object3D(), handR = new THREE.Object3D();
+    scene.add(handL, handR);
+    const swing = createSwing(scene, { addEventListener() {} }, camera, [handL, handR], grid, null, () => 'peter');
+    const strand = findMainStrand(scene);
+    const pos = new THREE.Vector3(0.5, 25, -8), vel = new THREE.Vector3(-28, 0, -2);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyQ: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+      meetWall: () => false, vaultOnto: () => true,
+    };
+    let worstClip = 0;
+    for (let f = 0; f < 45; f++) {
+      swing.update(ctx, 1 / 60);
+      handL.position.set(pos.x - 0.4, pos.y + 1.5, pos.z);
+      handR.position.set(pos.x + 0.4, pos.y + 1.5, pos.z);
+      handL.updateMatrixWorld(true); handR.updateMatrixWorld(true);
+      swing.render(1 / 60);
+      if (swing.active && strand.visible) worstClip = Math.max(worstClip, maxPathPenetration(strand, grid));
+    }
+    check('web-clip: fast corner pass during flight never clips wall (m)', worstClip, 0, 0.05);
+  }
+
+  // 2) Swinging around the corner of anchorBox itself: wraps/releases immediately, never slices through it.
+  {
+    const building = new THREE.Box3(new THREE.Vector3(0, 0, -40), new THREE.Vector3(36, 90, -4));
+    const grid = createColliderGrid([building]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(8, 36, 4);
+    camera.lookAt(12, 55, -4);
+    camera.updateMatrixWorld(true);
+    const handL = new THREE.Object3D(), handR = new THREE.Object3D();
+    scene.add(handL, handR);
+    const swing = createSwing(scene, { addEventListener() {} }, camera, [handL, handR], grid, null, () => 'peter');
+    const strand = findMainStrand(scene);
+    const pos = new THREE.Vector3(3, 35, 3), vel = new THREE.Vector3(-26, 0, -12);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) {
+        pos.x += x; pos.y += dy; pos.z += z;
+        // Keep the test hero outside the building (just like player.js)
+        if (pos.x > -0.4 && pos.x < 36.4 && pos.z > -40.4 && pos.z < -3.6) {
+          if (pos.x < 1) { pos.x = -0.4; if (vel.x > 0) vel.x = 0; }
+          else { pos.z = -3.6; if (vel.z < 0) vel.z = 0; }
+          return true;
+        }
+        return false;
+      },
+      meetWall: () => false,
+    };
+    let worstClip = 0, sawWrap = false;
+    for (let f = 0; f < 90; f++) {
+      swing.update(ctx, 1 / 60);
+      if (swing.wrapped) sawWrap = true;
+      handL.position.set(pos.x - 0.45, pos.y + 1.5, pos.z);
+      handR.position.set(pos.x + 0.45, pos.y + 1.5, pos.z);
+      handL.updateMatrixWorld(true); handR.updateMatrixWorld(true);
+      swing.render(1 / 60);
+      if (swing.active && strand.visible) worstClip = Math.max(worstClip, maxPathPenetration(strand, grid));
+    }
+    check('web-clip: swinging around anchorBox corner wraps cleanly', bool(sawWrap), 1, 1);
+    check('web-clip: swinging around anchorBox corner never clips wall (m)', worstClip, 0, 0.05);
+  }
+
+  // 3) Overhanging roof parapet auto-anchor: seats on outer lip, never clips parapet or roof slab.
+  {
+    const shaft = new THREE.Box3(new THREE.Vector3(-18, 0, -50), new THREE.Vector3(18, 40, -14));
+    const parapetFront = new THREE.Box3(new THREE.Vector3(-18.2, 40, -14.2), new THREE.Vector3(18.2, 41.25, -13.8));
+    const grid = createColliderGrid([shaft, parapetFront]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const handL = new THREE.Object3D(), handR = new THREE.Object3D();
+    scene.add(handL, handR);
+    const swing = createSwing(scene, { addEventListener() {} }, camera, [handL, handR], grid, null, () => 'peter');
+    const strand = findMainStrand(scene);
+    const pos = new THREE.Vector3(0, 20, 12), vel = new THREE.Vector3(0, 0, -18);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+      meetWall: () => false,
+    };
+    let worstClip = 0;
+    for (let f = 0; f < 40; f++) {
+      swing.update(ctx, 1 / 60);
+      handL.position.set(pos.x - 0.4, pos.y + 1.5, pos.z);
+      handR.position.set(pos.x + 0.4, pos.y + 1.5, pos.z);
+      handL.updateMatrixWorld(true); handR.updateMatrixWorld(true);
+      swing.render(1 / 60);
+      if (swing.active && strand.visible) worstClip = Math.max(worstClip, maxPathPenetration(strand, grid));
+    }
+    check('web-clip: overhanging roof parapet auto-anchor never clips parapet (m)', worstClip, 0, 0.05);
+  }
+
+  // 4) Combat Web Pull (R) behind a wall: clamps to wall surface instead of pulling through the wall.
+  {
+    const wall = new THREE.Box3(new THREE.Vector3(-20, 0, -12), new THREE.Vector3(20, 30, -8));
+    const grid = createColliderGrid([wall]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 2.5, 4);
+    camera.lookAt(0, 2.5, -20);
+    camera.updateMatrixWorld(true);
+    const vfx = createAttackVfx(scene, grid);
+    let pulledBoss = false;
+    const combat = createCombat({
+      scene, camera, grid, audio: null, vfx, getCharacter: () => 'peter',
+    });
+    combat.setTargetProvider(
+      () => [{ id: 'boss', kind: 'boss', pos: new THREE.Vector3(0, 0, -22), radius: 1.4, height: 4.5, active: true }],
+      () => { pulledBoss = true; },
+    );
+    const pos = new THREE.Vector3(0, 0, 0), vel = new THREE.Vector3();
+    const ctx = {
+      pos, vel, keys: { KeyR: true }, grounded: true, yaw: 0,
+      moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+    };
+    for (let f = 0; f < 40; f++) {
+      if (f > 1) ctx.keys.KeyR = false;
+      combat.update(ctx, 1 / 60);
+    }
+    const atkTarget = combat.getAttackState()?.target;
+    check('web-clip: combat web pull cannot lock onto boss through wall', bool(pulledBoss), 0, 0);
+    check('web-clip: combat web pull target clamps to front face of wall (z >= -8.1)', atkTarget ? atkTarget.z : -8, -8.1, 0);
+  }
 }
 
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

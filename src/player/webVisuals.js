@@ -1099,9 +1099,126 @@ export function createWebMistPool(scene, maxParticles = 72) {
 }
 
 // ---------------------------------------------------------------------------
+// Wall-Clearance Helpers (Zero-Alloc) for Active, Detached, Pull & Remote Webs
+// ---------------------------------------------------------------------------
+const _segBox = new THREE.Box3();
+
+export function queryPolylineBoxes(pts, count, expand, grid, out) {
+  out.length = 0;
+  if (!grid || count <= 0) return out;
+  const p0 = pts[0];
+  let minX = p0.x, minY = p0.y, minZ = p0.z;
+  let maxX = p0.x, maxY = p0.y, maxZ = p0.z;
+  for (let i = 1; i < count; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x; else if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; else if (p.y > maxY) maxY = p.y;
+    if (p.z < minZ) minZ = p.z; else if (p.z > maxZ) maxZ = p.z;
+  }
+  _segBox.min.set(minX - expand, minY - expand, minZ - expand);
+  _segBox.max.set(maxX + expand, maxY + expand, maxZ + expand);
+  return grid.queryAABB(_segBox, out);
+}
+
+export function pushPointOutOfBoxes(p, boxes, pad = 0.03) {
+  let moved = false;
+  for (let pass = 0; pass < 2; pass++) {
+    let any = false;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      const minX = b.min.x - pad, maxX = b.max.x + pad;
+      const minY = b.min.y - pad, maxY = b.max.y + pad;
+      const minZ = b.min.z - pad, maxZ = b.max.z + pad;
+      if (p.x <= minX || p.x >= maxX || p.y <= minY || p.y >= maxY || p.z <= minZ || p.z >= maxZ) continue;
+      const dx0 = p.x - minX, dx1 = maxX - p.x;
+      const dy0 = p.y - minY, dy1 = maxY - p.y;
+      const dz0 = p.z - minZ, dz1 = maxZ - p.z;
+      let best = dx0, axis = 0, val = minX;
+      if (dx1 < best) { best = dx1; axis = 0; val = maxX; }
+      if (dy0 < best) { best = dy0; axis = 1; val = minY; }
+      if (dy1 < best) { best = dy1; axis = 1; val = maxY; }
+      if (dz0 < best) { best = dz0; axis = 2; val = minZ; }
+      if (dz1 < best) { best = dz1; axis = 2; val = maxZ; }
+      if (axis === 0) p.x = val;
+      else if (axis === 1) p.y = val;
+      else p.z = val;
+      any = true;
+      moved = true;
+    }
+    if (!any) break;
+  }
+  return moved;
+}
+
+/**
+ * Clamp `target` along the segment `base -> target` so it never crosses into any box in `boxes`.
+ * Keeps visual sag / wave / whip flush against walls and roofs instead of clipping through them.
+ */
+export function clampDisplacementAgainstBoxes(base, target, boxes, pad = 0.03) {
+  if (!boxes || boxes.length === 0) return false;
+  const dx = target.x - base.x;
+  const dy = target.y - base.y;
+  const dz = target.z - base.z;
+  let bestT = 1.0;
+
+  if (dx * dx + dy * dy + dz * dz > 1e-10) {
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      const minX = b.min.x - pad, maxX = b.max.x + pad;
+      const minY = b.min.y - pad, maxY = b.max.y + pad;
+      const minZ = b.min.z - pad, maxZ = b.max.z + pad;
+      let tmin = 0.0, tmax = bestT;
+
+      if (Math.abs(dx) < 1e-9) {
+        if (base.x < minX || base.x > maxX) continue;
+      } else {
+        let t1 = (minX - base.x) / dx, t2 = (maxX - base.x) / dx;
+        if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dy) < 1e-9) {
+        if (base.y < minY || base.y > maxY) continue;
+      } else {
+        let t1 = (minY - base.y) / dy, t2 = (maxY - base.y) / dy;
+        if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (Math.abs(dz) < 1e-9) {
+        if (base.z < minZ || base.z > maxZ) continue;
+      } else {
+        let t1 = (minZ - base.z) / dz, t2 = (maxZ - base.z) / dz;
+        if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+        if (t1 > tmin) tmin = t1;
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) continue;
+      }
+
+      if (tmin > 0 && tmin < bestT) bestT = tmin;
+    }
+  }
+
+  let clamped = false;
+  if (bestT < 1.0) {
+    target.set(base.x + dx * bestT, base.y + dy * bestT, base.z + dz * bestT);
+    clamped = true;
+  }
+  if (pushPointOutOfBoxes(target, boxes, pad)) clamped = true;
+  return clamped;
+}
+
+// ---------------------------------------------------------------------------
 // Detached Whipping Silk Trail Pool (Natural Drift & Curl on Web Release)
 // ---------------------------------------------------------------------------
-export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS) {
+export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS, grid = null) {
+  const _hits = [];
+  const _old = new THREE.Vector3();
+  const _mid = new THREE.Vector3();
   const trails = [];
   for (let i = 0; i < poolSize; i++) {
     const geo = createSilkTubeGeometry(segs, WISP_SIDES);
@@ -1186,22 +1303,58 @@ export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS) 
       tr.vel.z *= dragK;
       tr.vel.y = tr.vel.y * dragK - 11.0 * dt;
 
+      if (grid) {
+        const expand = Math.max(1.2, tr.vel.length() * dt + 0.85);
+        queryPolylineBoxes(tr.base, segs + 1, expand, grid, _hits);
+      } else {
+        _hits.length = 0;
+      }
+
       for (let j = 0; j <= segs; j++) {
         const t = j / segs;
         const b = tr.base[j];
+        _old.copy(b);
         // Loose hand end (t=0) whips freely; anchor end (t=1) stays pinned to wall
         const free = Math.pow(1 - t, 1.35);
         b.x += tr.vel.x * dt * free;
         b.y += tr.vel.y * dt * free - 2.6 * dt * Math.sin(Math.PI * t);
         b.z += tr.vel.z * dt * free;
+        if (b.y < 0.03) b.y = 0.03;
+        if (_hits.length > 0 && j < segs) {
+          clampDisplacementAgainstBoxes(_old, b, _hits, 0.035);
+          if (b.y < 0.03) b.y = 0.03;
+        }
         // Traveling whip & organic silk flutter
         const whip = Math.sin(t * 11.0 - u * 16.0 + tr.seed) * free * (0.55 * u);
         const curl = Math.cos(t * 18.0 + u * 9.0) * free * 0.14 * u;
         tr.cur[j].set(
           b.x + tr.wx * whip + curl,
-          b.y + whip * 0.3,
+          Math.max(0.03, b.y + whip * 0.3),
           b.z + tr.wz * whip - curl,
         );
+        if (_hits.length > 0 && j < segs) {
+          clampDisplacementAgainstBoxes(b, tr.cur[j], _hits, 0.035);
+          if (tr.cur[j].y < 0.03) tr.cur[j].y = 0.03;
+        }
+      }
+
+      // Prevent chord-cutting across 90-degree building corners between adjacent detached trail vertices
+      if (_hits.length > 0) {
+        for (let pass = 0; pass < 2; pass++) {
+          let adjusted = false;
+          for (let j = 0; j < segs; j++) {
+            const a = tr.cur[j], c = tr.cur[j + 1];
+            _mid.set((a.x + c.x) * 0.5, (a.y + c.y) * 0.5, (a.z + c.z) * 0.5);
+            _old.copy(_mid);
+            if (pushPointOutOfBoxes(_mid, _hits, 0.035)) {
+              const dx = _mid.x - _old.x, dy = _mid.y - _old.y, dz = _mid.z - _old.z;
+              a.x += dx; a.y += dy; a.z += dz;
+              if (j + 1 < segs) { c.x += dx; c.y += dy; c.z += dz; }
+              adjusted = true;
+            }
+          }
+          if (!adjusted) break;
+        }
       }
 
       const thin = tr.radius * (1.0 - u * 0.45);

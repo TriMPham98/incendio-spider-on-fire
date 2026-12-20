@@ -7,6 +7,9 @@ import {
   createWebSplatPool,
   createWebMistPool,
   createDetachedWebPool,
+  queryPolylineBoxes,
+  pushPointOutOfBoxes,
+  clampDisplacementAgainstBoxes,
 } from './webVisuals.js';
 
 // ---------------------------------------------------------------------------
@@ -138,8 +141,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const wrapSegLen = new Float32Array(MAX_WRAPS);
   let wrapCount = 0;
   let lastBlockY = 0;
-  const _poly = Array.from({ length: MAX_WRAPS + 2 }, () => new THREE.Vector3());
-  const _segLens = new Float32Array(MAX_WRAPS + 1);
+  const lastBlockPt = new THREE.Vector3();
+  const lastBlockN = new THREE.Vector3();
+  const _poly = Array.from({ length: MAX_WRAPS + 3 }, () => new THREE.Vector3());
+  const _segLens = new Float32Array(MAX_WRAPS + 2);
+  const _cornerSample = new Int32Array(MAX_WRAPS + 1);
   const preview = new THREE.Vector3();
   const previewSurface = new THREE.Vector3();
   const previewNormal = new THREE.Vector3(0, 1, 0);
@@ -155,7 +161,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const hand = new THREE.Vector3(), rr = new THREE.Vector3(), nn = new THREE.Vector3();
   const _d = new THREE.Vector3(), _f = new THREE.Vector3(), _p = new THREE.Vector3();
   const _s = new THREE.Vector3(), _s2 = new THREE.Vector3(), _e = new THREE.Vector3(), _c = new THREE.Vector3(), _bc = new THREE.Vector3();
+  const _nTmp = new THREE.Vector3(), _surf = new THREE.Vector3(), _baseP = new THREE.Vector3(), _vc = new THREE.Vector3();
+  const _probeBox = new THREE.Box3();
   const near = [];
+  const _probeHits = [];
+  const _renderHits = [];
   const candX = [0, 0, 0, 0], candY = [0, 0, 0, 0], candZ = [0, 0, 0, 0], candS = [0, 0, 0, 0], candB = [null, null, null, null];
 
   // ---------------------------------------------------------------- input
@@ -179,7 +189,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const strand2 = createWebStrand(scene, { segs: S, withRoots: true });
   const webSplats = createWebSplatPool(scene, 7, grid);
   const webMist = createWebMistPool(scene, 84);
-  const detachedWebs = createDetachedWebPool(scene, 3, S);
+  const detachedWebs = createDetachedWebPool(scene, 3, S, grid);
 
   // reticle on the anchor that would be picked (subtle crisp white-silver ring)
   const reticle = new THREE.Mesh(
@@ -216,17 +226,57 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let burstCursor = 0;
 
   // ---------------------------------------------------------------- queries
-  // Returns the blocking box between two points, or null. Hits on `ignoreBox` near the end are ignored.
-  function blocked(from, to, ignoreBox) {
+  function pointInsideAnyBox(p, margin = 0.005) {
+    _probeBox.min.set(p.x - 0.01, p.y - 0.01, p.z - 0.01);
+    _probeBox.max.set(p.x + 0.01, p.y + 0.01, p.z + 0.01);
+    grid.queryAABB(_probeBox, _probeHits);
+    for (let i = 0; i < _probeHits.length; i++) {
+      const b = _probeHits[i];
+      if (p.x > b.min.x + margin && p.x < b.max.x - margin &&
+          p.y > b.min.y + margin && p.y < b.max.y - margin &&
+          p.z > b.min.z + margin && p.z < b.max.z - margin) return b;
+    }
+    return null;
+  }
+
+  // Returns the blocking box between two points, or null.
+  // Only ignores tiny endpoint grazes (< 0.04 m from `to`, or < 0.16 m on `ignoreBox`)
+  // so webs never slice through walls, corners, or thin parapets.
+  function blocked(from, to, ignoreBox = null) {
     _d.subVectors(to, from);
     const d = _d.length();
-    if (d < 0.6) return null;
+    if (d < 0.12) return null;
     _d.divideScalar(d);
-    const h = grid.raycast(from, _d, d - 0.3);
+    const h = grid.raycast(from, _d, d - 0.04);
     if (!h) return null;
-    if (h.box === ignoreBox && h.distance > d - 3.5) return null;
+    if (h.box === ignoreBox && h.distance > d - 0.16) return null;
     lastBlockY = h.point.y;
+    lastBlockPt.copy(h.point);
+    lastBlockN.copy(h.normal);
     return h.box;
+  }
+
+  // Snap (cx, cz) onto the front-facing top perimeter edge of box `b` visible from `from`.
+  function snapToFrontEdge(from, b, cx, cz, out) {
+    let bestD2 = Infinity;
+    let bx = cx, bz = cz;
+    const clampedZ = Math.max(b.min.z, Math.min(b.max.z, cz));
+    const clampedX = Math.max(b.min.x, Math.min(b.max.x, cx));
+    if (from.x < b.min.x) {
+      const d2 = (b.min.x - cx) ** 2 + (clampedZ - cz) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; bx = b.min.x; bz = clampedZ; }
+    } else if (from.x > b.max.x) {
+      const d2 = (b.max.x - cx) ** 2 + (clampedZ - cz) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; bx = b.max.x; bz = clampedZ; }
+    }
+    if (from.z < b.min.z) {
+      const d2 = (clampedX - cx) ** 2 + (b.min.z - cz) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; bx = clampedX; bz = b.min.z; }
+    } else if (from.z > b.max.z) {
+      const d2 = (clampedX - cx) ** 2 + (b.max.z - cz) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; bx = clampedX; bz = b.max.z; }
+    }
+    out.set(bx, b.max.y, bz);
   }
 
   function pickAnchor(ctx, out) {
@@ -236,24 +286,54 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // 1) camera-center ray
     const hit = grid.raycast(camera.position, _f, P.MAX_RAY + 14);
     if (hit) {
-      _p.copy(hit.point).addScaledVector(hit.normal, 0.2);
-      const hb = hit.box;
+      let hb = hit.box;
+      _nTmp.copy(hit.normal);
+      _surf.copy(hit.point);
+      _p.copy(hit.point).addScaledVector(_nTmp, 0.16);
       // a facade hit near eye level makes a flat rope that drags you into the wall:
       // lift it up the face (toward the roof edge) so the rope hangs at a swingable angle
-      if (Math.abs(hit.normal.y) < 0.5) {
+      if (Math.abs(_nTmp.y) < 0.5) {
         const hd = Math.hypot(_p.x - hand.x, _p.z - hand.z);
         const reach = Math.sqrt(Math.max(0, P.MAX_RAY * P.MAX_RAY - hd * hd));
-        const ty = Math.min(hb.max.y + 0.3, hand.y + Math.min(reach - 1, hd * P.FACADE_RISE));
-        if (ty > _p.y) _p.y = ty;
+        const ty = Math.min(hb.max.y + 0.16, hand.y + Math.min(reach - 1, hd * P.FACADE_RISE));
+        if (ty > _p.y) {
+          _p.y = ty;
+          _surf.y = Math.min(hb.max.y, ty);
+        }
       }
-      const dist = _p.distanceTo(hand);
-      if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE && !blocked(hand, _p, hb)) {
-        out.copy(_p);
-        previewBox = hb;
-        previewNormal.copy(hit.normal);
-        previewSurface.copy(_p).addScaledVector(hit.normal, -0.2);
-        if (previewSurface.y > hb.max.y) previewSurface.y = hb.max.y;
-        return true;
+      // Verify hand -> _surf so lifting into a roof overhang/parapet or peeking around a corner
+      // snaps to the actual outer visible surface instead of clipping through it.
+      _d.subVectors(_surf, hand);
+      const sd = _d.length();
+      if (sd > 0.5) {
+        _d.divideScalar(sd);
+        const sh = grid.raycast(hand, _d, sd - 0.04);
+        if (sh) {
+          if (sd - sh.distance < 3.0) {
+            hb = sh.box;
+            _surf.copy(sh.point);
+            _nTmp.copy(sh.normal);
+            _p.copy(sh.point).addScaledVector(_nTmp, 0.16);
+          } else {
+            hb = null;
+          }
+        }
+      }
+      if (hb) {
+        previewSurface.copy(_surf).addScaledVector(_nTmp, 0.025);
+        if (pointInsideAnyBox(previewSurface, 0.005)) {
+          queryPolylineBoxes([previewSurface], 1, 0.25, grid, _probeHits);
+          pushPointOutOfBoxes(previewSurface, _probeHits, 0.025);
+          _p.copy(previewSurface).addScaledVector(_nTmp, 0.13);
+        }
+        const dist = _p.distanceTo(hand);
+        if (dist <= P.MAX_RAY && dist >= P.MIN_ROPE + 1 && _p.y > pos.y + P.RAY_MIN_RISE &&
+            !blocked(hand, _p, hb) && !blocked(hand, previewSurface, hb)) {
+          out.copy(_p);
+          previewBox = hb;
+          previewNormal.copy(_nTmp);
+          return true;
+        }
       }
     }
     // 2) auto: top edge / corner of a building above and ahead
@@ -299,23 +379,43 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       candS[j] = score; candX[j] = cx; candY[j] = y + 0.3; candZ[j] = cz; candB[j] = b;
     }
     for (let j = 0; j < nc; j++) {
-      _p.set(candX[j], candY[j], candZ[j]);
-      if (!blocked(hand, _p, candB[j])) {
-        out.copy(_p);
-        previewBox = candB[j];
-        const b = candB[j];
-        // Compute outward parapet/roof normal for a flush web splat on the building edge
-        let nx = 0, ny = 0, nz = 0;
-        if (Math.abs(candX[j] - b.min.x) < 0.08) nx = -1;
-        else if (Math.abs(candX[j] - b.max.x) < 0.08) nx = 1;
-        if (Math.abs(candZ[j] - b.min.z) < 0.08) nz = -1;
-        else if (Math.abs(candZ[j] - b.max.z) < 0.08) nz = 1;
-        if (nx === 0 && nz === 0) ny = 1;
-        else ny = 0.35;
-        previewNormal.set(nx, ny, nz).normalize();
-        previewSurface.set(candX[j], b.max.y - (ny < 0.8 ? 0.15 : 0.0), candZ[j]);
-        return true;
+      let b = candB[j];
+      let cx = candX[j], cz = candZ[j];
+      // Resolve interior roof picks or overhanging parapets onto the actual front-facing outer lip
+      for (let snap = 0; snap < 2; snap++) {
+        _p.set(cx, b.max.y + 0.16, cz);
+        const hb = blocked(hand, _p, null);
+        if (!hb) break;
+        const nearTop = hb === b || (hb.max.y >= b.max.y - 1.5 && hb.min.y <= b.max.y + 2.0 &&
+          lastBlockPt.distanceTo(_p) < 4.5);
+        if (!nearTop) break;
+        snapToFrontEdge(hand, hb, cx, cz, _surf);
+        b = hb;
+        cx = _surf.x;
+        cz = _surf.z;
       }
+      // Compute outward normal pointing toward the hero on the visible edge
+      let nx = 0, ny = 0, nz = 0;
+      if (Math.abs(cx - b.min.x) < 0.08 && hand.x <= b.min.x + 0.05) nx = -1;
+      else if (Math.abs(cx - b.max.x) < 0.08 && hand.x >= b.max.x - 0.05) nx = 1;
+      if (Math.abs(cz - b.min.z) < 0.08 && hand.z <= b.min.z + 0.05) nz = -1;
+      else if (Math.abs(cz - b.max.z) < 0.08 && hand.z >= b.max.z - 0.05) nz = 1;
+      if (nx === 0 && nz === 0) ny = 1;
+      else ny = 0.35;
+      _nTmp.set(nx, ny, nz).normalize();
+
+      // Seat both surface contact and physics anchor cleanly outside the edge (never buried in a parapet)
+      previewSurface.set(cx + nx * 0.025, b.max.y + (ny > 0.8 ? 0.025 : 0.015), cz + nz * 0.025);
+      _p.set(cx + nx * 0.14, b.max.y + (nx === 0 && nz === 0 ? 0.3 : 0.2), cz + nz * 0.14);
+
+      if (pointInsideAnyBox(previewSurface, 0.005)) continue;
+      if (blocked(hand, _p, b) || blocked(hand, previewSurface, b)) continue;
+      const dist = _p.distanceTo(hand);
+      if (dist > P.AUTO_RANGE + 4 || dist < P.MIN_ROPE) continue;
+      out.copy(_p);
+      previewBox = b;
+      previewNormal.copy(_nTmp);
+      return true;
     }
     return false;
   }
@@ -333,23 +433,24 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (hit.normal.y < -0.5) return false;
       downFloor = hit.normal.y > 0.5;
       downBox = hit.box;
-      downTarget.copy(hit.point).addScaledVector(hit.normal, downFloor ? 0.05 : 0.2);
+      downTarget.copy(hit.point).addScaledVector(hit.normal, downFloor ? 0.05 : 0.18);
       downNormal.copy(hit.normal);
-      downSurface.copy(hit.point);
+      downSurface.copy(hit.point).addScaledVector(hit.normal, 0.025);
     } else if (street > 0 && street <= range) {
       downFloor = true;
       downBox = null;
       downTarget.copy(camera.position).addScaledVector(_f, street);
       downTarget.y = 0.05;
       downNormal.set(0, 1, 0);
-      downSurface.set(downTarget.x, 0.0, downTarget.z);
+      downSurface.set(downTarget.x, 0.02, downTarget.z);
       const { minX, maxX, minZ, maxZ } = WORLD.land; // the asphalt runs on past the arena
       if (downTarget.x < minX || downTarget.x > maxX || downTarget.z < minZ || downTarget.z > maxZ) return false;
     } else return false;
     hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
     const dist = hand.distanceTo(downTarget), drop = pos.y - downTarget.y;
     return dist >= P.ZIP_DOWN_MIN && dist <= P.MAX_RAY && drop >= P.ZIP_DOWN_DROP
-      && drop >= dist * P.ZIP_DOWN_SLOPE && !blocked(hand, downTarget, downBox);
+      && drop >= dist * P.ZIP_DOWN_SLOPE && !blocked(hand, downTarget, downBox)
+      && !blocked(hand, downSurface, downBox);
   }
 
   function attach(ctx, p, box, zip, down = false) {
@@ -488,48 +589,85 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     audio?.vault?.(getCharId());
   }
 
-  // rope line-of-sight; wrap around vertical building edges or roof corners (up to MAX_WRAPS), or release.
+  // Find the shortest unobstructed corner/edge bend around `hb` between `from` and `to`.
+  function findWrapCorner(from, to, hb, ignoreToBox, out, checkSurface = false, minSeg = 0.25) {
+    const sideY = THREE.MathUtils.clamp(lastBlockY, hb.min.y + 0.6, hb.max.y + 0.18);
+    const roofY = hb.max.y + 0.18;
+    const tryBoth = Math.abs(roofY - sideY) > 1.2;
+    const hitX = lastBlockPt.x, hitZ = lastBlockPt.z;
+    const hitNx = lastBlockN.x, hitNz = lastBlockN.z;
+    let bestCost = Infinity, bx = 0, by = 0, bz = 0;
+
+    const tryCand = (cx, cy, cz) => {
+      _c.set(cx, cy, cz);
+      const seg = _c.distanceTo(to);
+      if (seg < minSeg) return;
+      const cost = from.distanceTo(_c) + seg;
+      if (cost >= bestCost) return;
+      if (pointInsideAnyBox(_c, 0.005)) return;
+      if (blocked(from, _c, null) || blocked(_c, to, ignoreToBox)) return;
+      if (checkSurface && blocked(_c, anchorSurface, anchorBox)) return;
+      bestCost = cost; bx = cx; by = cy; bz = cz;
+    };
+
+    const count = tryBoth ? 8 : 4;
+    for (let k = 0; k < count; k++) {
+      const cy = k < 4 ? sideY : roofY;
+      tryCand(
+        (k & 1) ? hb.max.x + 0.14 : hb.min.x - 0.14,
+        cy,
+        (k & 2) ? hb.max.z + 0.14 : hb.min.z - 0.14,
+      );
+    }
+    // Horizontal roof-edge wrap points right above the hit face (avoids snapping sideways across wide roofs)
+    if (Math.abs(hitNx) > 0.5) {
+      tryCand(
+        hitNx > 0 ? hb.max.x + 0.14 : hb.min.x - 0.14,
+        roofY,
+        THREE.MathUtils.clamp(hitZ, hb.min.z - 0.14, hb.max.z + 0.14),
+      );
+    }
+    if (Math.abs(hitNz) > 0.5) {
+      tryCand(
+        THREE.MathUtils.clamp(hitX, hb.min.x - 0.14, hb.max.x + 0.14),
+        roofY,
+        hitNz > 0 ? hb.max.z + 0.14 : hb.min.z - 0.14,
+      );
+    }
+    if (bestCost === Infinity) return false;
+    out.set(bx, by, bz);
+    return true;
+  }
+
+  // rope line-of-sight; wrap around vertical building edges or roof edges/corners (up to MAX_WRAPS), or release.
+  // Runs both while the web is in flight (!latched) and while latched so fast swings never clip through walls.
   function checkRope() {
-    if (!latched || zipWebReleased) return true;
-    const hb = blocked(hand, anchor, wrapCount === 0 ? anchorBox : null);
-    if (hb) {
+    if (zipWebReleased) return true;
+    for (let iter = 0; iter <= MAX_WRAPS; iter++) {
+      const toBox = wrapCount === 0 ? anchorBox : null;
+      let hb = blocked(hand, anchor, toBox);
+      if (!hb && wrapCount === 0) hb = blocked(hand, anchorSurface, anchorBox);
+      if (!hb) break;
       if (wrapCount >= MAX_WRAPS || zipDown) return false;
-      const sideY = THREE.MathUtils.clamp(lastBlockY, hb.min.y + 0.6, hb.max.y + 0.18);
-      const roofY = hb.max.y + 0.18;
-      const tryBoth = Math.abs(roofY - sideY) > 1.2;
-      let bestCost = Infinity, bx = 0, by = 0, bz = 0;
-      const count = tryBoth ? 8 : 4;
-      for (let k = 0; k < count; k++) {
-        const cy = k < 4 ? sideY : roofY;
-        _c.set(
-          (k & 1) ? hb.max.x + 0.14 : hb.min.x - 0.14,
-          cy,
-          (k & 2) ? hb.max.z + 0.14 : hb.min.z - 0.14,
-        );
-        const seg = _c.distanceTo(anchor);
-        if (seg < 0.8) continue;
-        const cost = hand.distanceTo(_c) + seg;
-        if (cost >= bestCost) continue;
-        if (blocked(hand, _c, null) || blocked(_c, anchor, wrapCount === 0 ? anchorBox : null)) continue;
-        bestCost = cost; bx = _c.x; by = _c.y; bz = _c.z;
-      }
-      if (bestCost === Infinity) return false;
-      _c.set(bx, by, bz);
-      const seg = _c.distanceTo(anchor);
-      wraps[wrapCount].copy(_c);
+      if (!findWrapCorner(hand, anchor, hb, toBox, _vc, wrapCount === 0, 0.25)) return false;
+      const seg = _vc.distanceTo(anchor);
+      wraps[wrapCount].copy(_vc);
       wrapSegLen[wrapCount] = seg;
       wrapCount++;
-      L = Math.max(P.MIN_ROPE * 0.6, L - seg);
-      anchor.copy(_c);
+      if (latched) L = Math.max(P.MIN_ROPE * 0.6, L - seg);
+      anchor.copy(_vc);
       wrapped = true;
-    } else if (wrapCount > 0) {
+    }
+    // Unwrap cleanly once line-of-sight to the previous pivot (and surface) is completely clear again
+    while (wrapCount > 0) {
       const prevPivot = wrapCount > 1 ? wraps[wrapCount - 2] : finalAnchor;
-      if (!blocked(hand, prevPivot, wrapCount === 1 ? anchorBox : null)) {
-        wrapCount--;
-        L += wrapSegLen[wrapCount];
-        anchor.copy(prevPivot);
-        wrapped = wrapCount > 0;
-      }
+      const prevBox = wrapCount === 1 ? anchorBox : null;
+      if (blocked(hand, prevPivot, prevBox)) break;
+      if (wrapCount === 1 && blocked(hand, anchorSurface, anchorBox)) break;
+      wrapCount--;
+      if (latched) L += wrapSegLen[wrapCount];
+      anchor.copy(prevPivot);
+      wrapped = wrapCount > 0;
     }
     return true;
   }
@@ -923,6 +1061,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       }
     }
 
+    // Re-verify rope line-of-sight AFTER movement so the rendered web on this frame never clips through walls
+    hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    if (!checkRope()) { if (zipping) needRepress = true; else fireSpent = true; release(ctx, true); return false; }
+
     // brushing a facade slides along it; staying on it turns into a wall-run or a cling
     const onWall = contact && (!zipping || zipWebReleased) && !easy;
     wallT = onWall ? wallT + dt : 0;
@@ -1088,21 +1230,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     const hint = releaseHint * releaseHint; // subtle silk specular catch in the optimal release window
 
-    // polyline: wrist nozzle -> wraps[wrapCount-1] -> ... -> wraps[0] -> flush surface anchor
-    const polyN = wrapCount + 2;
     const endPt = anchorSurface;
-    _poly[0].copy(_s);
-    for (let w = 0; w < wrapCount; w++) _poly[w + 1].copy(wraps[wrapCount - 1 - w]);
-    _poly[polyN - 1].copy(endPt);
-    let fullLen = 0;
-    for (let w = 0; w < polyN - 1; w++) {
-      const sl = _poly[w].distanceTo(_poly[w + 1]);
-      _segLens[w] = sl;
-      fullLen += sl;
-    }
-    const total = fullLen * extend;
-    lastPathLen = Math.max(0.5, total);
-
     const slack = Math.max(0, L - hand.distanceTo(anchor));
     const sag = latched
       ? Math.min(2.4, 0.06 + slack * 0.45) * (1 - tension * 0.92)
@@ -1120,34 +1248,118 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       ? (1 - 0.35 * extend)
       : (latchAge < 0.16 ? Math.exp(-latchAge * 18) * 0.65 : 0);
 
-    const samplePoly = (u, out) => {
-      let rem = u;
+    // Clamp a wrist point so it never starts inside a wall, then build a wall-safe sampled silk path.
+    const buildStrandPath = (wristPt, targetPt, outPath, waveAmp, wavePhase, flutterBase, fFreqA, fFreqB, seedOff, perpSign, withPluck) => {
+      // 1) Ensure wrist start is on the clear side of any wall relative to body center `hand`
+      _d.subVectors(wristPt, hand);
+      const wd = _d.length();
+      if (wd > 0.04) {
+        _d.divideScalar(wd);
+        const wh = grid.raycast(hand, _d, wd);
+        if (wh) wristPt.copy(wh.point).addScaledVector(wh.normal, 0.04);
+      }
+      if (pointInsideAnyBox(wristPt, 0.005)) {
+        queryPolylineBoxes([wristPt], 1, 0.25, grid, _probeHits);
+        pushPointOutOfBoxes(wristPt, _probeHits, 0.035);
+      }
+
+      // 2) Assemble straight polyline: wrist -> wraps[wrapCount-1..0] -> targetPt
+      let polyN = wrapCount + 2;
+      _poly[0].copy(wristPt);
+      for (let w = 0; w < wrapCount; w++) _poly[w + 1].copy(wraps[wrapCount - 1 - w]);
+      _poly[polyN - 1].copy(targetPt);
+
+      // If wrist offset relative to body center caused the first span to clip a corner, bend cleanly around it
+      const firstToBox = wrapCount === 0 ? anchorBox : null;
+      const whb = blocked(_poly[0], _poly[1], firstToBox);
+      if (whb) {
+        if (findWrapCorner(_poly[0], _poly[1], whb, firstToBox, _vc, false, 0.08)) {
+          for (let w = polyN; w > 1; w--) _poly[w].copy(_poly[w - 1]);
+          _poly[1].copy(_vc);
+          polyN++;
+        } else {
+          for (let k = 1; k <= 4; k++) {
+            _poly[0].lerpVectors(wristPt, hand, k * 0.25);
+            if (!blocked(_poly[0], _poly[1], firstToBox)) break;
+          }
+        }
+      }
+
+      let fullLen = 0;
+      for (let w = 0; w < polyN - 1; w++) {
+        const sl = _poly[w].distanceTo(_poly[w + 1]);
+        _segLens[w] = sl;
+        fullLen += sl;
+      }
+      const total = fullLen * extend;
+      if (fullLen < 1e-4 || total < 1e-4) {
+        for (let i = 0; i <= S; i++) outPath[i].copy(_poly[0]);
+        return 0.5;
+      }
+
+      // 3) Find active segments covered by `total` (handling partial flight `extend < 1`)
+      let rem = total;
+      let activeSegs = 0;
+      let lastSegFrac = 1;
       for (let w = 0; w < polyN - 1; w++) {
         const sl = _segLens[w];
+        activeSegs = w + 1;
         if (rem <= sl || w === polyN - 2) {
-          out.lerpVectors(_poly[w], _poly[w + 1], sl > 1e-4 ? Math.min(1, rem / sl) : 1);
-          return;
+          lastSegFrac = sl > 1e-4 ? Math.min(1, rem / sl) : 1;
+          break;
         }
         rem -= sl;
       }
+
+      // Query colliders ONCE for the entire polyline + max displacement envelope
+      queryPolylineBoxes(_poly, activeSegs + 1, sag + 0.45, grid, _renderHits);
+
+      // 4) Assign integer sample ranges per active segment so every wrap corner lands on an exact vertex
+      let iCursor = 0;
+      let lenCursor = 0;
+      for (let w = 0; w < activeSegs; w++) {
+        const segLen = w === activeSegs - 1 ? _segLens[w] * lastSegFrac : _segLens[w];
+        lenCursor += segLen;
+        const remainingSegs = activeSegs - 1 - w;
+        const iEnd = w === activeSegs - 1
+          ? S
+          : THREE.MathUtils.clamp(Math.round((lenCursor / total) * S), iCursor + 1, S - remainingSegs);
+        const span = Math.max(1, iEnd - iCursor);
+        const pA = _poly[w];
+        if (w === activeSegs - 1 && lastSegFrac < 0.9999) {
+          _vc.lerpVectors(_poly[w], _poly[w + 1], lastSegFrac);
+        } else {
+          _vc.copy(_poly[w + 1]);
+        }
+        const segSag = sag * (segLen / fullLen);
+
+        for (let i = iCursor; i <= iEnd; i++) {
+          const lt = (i - iCursor) / span;
+          const t = i / S;
+          _baseP.lerpVectors(pA, _vc, lt);
+          _p.copy(_baseP);
+          // Per-segment envelope vanishes at 0 and 1 so wrap corners stay locked outside building edges
+          const segEnv = Math.sin(Math.PI * lt);
+          if (segEnv > 1e-4) {
+            _p.y -= segSag * 4 * lt * (1 - lt);
+            const shootWave = shootEnv > 0.005 ? Math.sin(t * 15 - age * 52 + wavePhase) * segEnv * waveAmp * shootEnv : 0;
+            const pluck = withPluck ? Math.sin(Math.PI * 2 * lt) * catchVib : 0;
+            const windFlutter = segEnv * (flutterBase * (1 - tension * 0.90) + 0.002);
+            _p.x += Math.sin(time * fFreqA + t * 8.5 + shotSeed + seedOff) * windFlutter + perpX * perpSign * (shootWave * 0.75 + pluck);
+            _p.y += shootWave * 0.32 + pluck * 0.35;
+            _p.z += Math.cos(time * fFreqB + t * 7.2 + shotSeed + seedOff) * windFlutter + perpZ * perpSign * (shootWave * 0.75 + pluck);
+            if (_renderHits.length > 0) clampDisplacementAgainstBoxes(_baseP, _p, _renderHits, 0.035);
+          }
+          if (_p.y < 0.03) _p.y = 0.03;
+          outPath[i].copy(_p);
+        }
+        iCursor = iEnd;
+      }
+
+      return Math.max(0.5, total);
     };
 
-    for (let i = 0; i <= S; i++) {
-      const t = i / S;
-      samplePoly(t * total, _p);
-      _p.y -= sag * 4 * t * (1 - t);
-      const env = Math.sin(Math.PI * t);
-      // Crisp traveling pressurized whip wave during shoot & initial catch
-      const shootWave = shootEnv > 0.005 ? Math.sin(t * 15 - age * 52) * env * 0.21 * shootEnv : 0;
-      const pluck = Math.sin(Math.PI * 2 * t) * catchVib;
-      // Gentle wind flutter when slack; razor-straight when taut under load
-      const windFlutter = env * (0.032 * (1 - tension * 0.90) + 0.002);
-
-      _p.x += Math.sin(time * 16 + t * 8.5 + shotSeed) * windFlutter + perpX * (shootWave * 0.75 + pluck);
-      _p.y += shootWave * 0.32 + pluck * 0.35;
-      _p.z += Math.cos(time * 14 + t * 7.2 + shotSeed) * windFlutter + perpZ * (shootWave * 0.75 + pluck);
-      path[i].copy(_p);
-    }
+    lastPathLen = buildStrandPath(_s, endPt, path, 0.21, 0, 0.032, 16, 14, 0, 1, true);
 
     strand1.update({
       pts: path,
@@ -1165,30 +1377,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (zipping) {
       const otherHand = handObjs[1 - swingHand] || handObjs[0];
       otherHand.getWorldPosition(_s2);
-      _poly[0].copy(_s2);
-      // Slight lateral offset at the surface splat so twin zip lines grip side-by-side naturally
-      _bc.set(endPt.x + perpX * 0.16, endPt.y, endPt.z + perpZ * 0.16);
-      _poly[polyN - 1].copy(_bc);
-      let fullLen2 = 0;
-      for (let w = 0; w < polyN - 1; w++) {
-        const sl = _poly[w].distanceTo(_poly[w + 1]);
-        _segLens[w] = sl;
-        fullLen2 += sl;
+      // Offset twin zip grip along the surface tangent (never pushing into the wall!)
+      _nTmp.set(perpX, 0, perpZ);
+      _nTmp.addScaledVector(anchorNormal, -_nTmp.dot(anchorNormal));
+      if (_nTmp.lengthSq() > 1e-4) _nTmp.normalize();
+      else _nTmp.set(0, 0, 0);
+      _bc.copy(endPt).addScaledVector(_nTmp, 0.16);
+      const lastPrev = wrapCount > 0 ? wraps[0] : hand;
+      if (pointInsideAnyBox(_bc, 0.005) || blocked(lastPrev, _bc, anchorBox)) {
+        _bc.copy(endPt).addScaledVector(_nTmp, -0.16);
+        if (pointInsideAnyBox(_bc, 0.005) || blocked(lastPrev, _bc, anchorBox)) {
+          _bc.copy(endPt);
+        }
       }
-      const total2 = fullLen2 * extend;
-      lastPath2Len = Math.max(0.5, total2);
-      for (let i = 0; i <= S; i++) {
-        const t = i / S;
-        samplePoly(t * total2, _p);
-        _p.y -= sag * 4 * t * (1 - t);
-        const env = Math.sin(Math.PI * t);
-        const shootWave = shootEnv > 0.005 ? Math.sin(t * 15 - age * 52 + 1.2) * env * 0.18 * shootEnv : 0;
-        const windFlutter = env * (0.028 * (1 - tension * 0.90) + 0.002);
-        _p.x += Math.sin(time * 17 + t * 8.1 + shotSeed + 2.0) * windFlutter - perpX * shootWave * 0.75;
-        _p.y += shootWave * 0.30;
-        _p.z += Math.cos(time * 15 + t * 6.9 + shotSeed + 2.0) * windFlutter - perpZ * shootWave * 0.75;
-        path2[i].copy(_p);
-      }
+      lastPath2Len = buildStrandPath(_s2, _bc, path2, 0.18, 1.2, 0.028, 17, 15, 2.0, -1, false);
       strand2.update({
         pts: path2,
         length: lastPath2Len,
