@@ -280,6 +280,7 @@ export function createCombatHud() {
           <span class="ch-tag" data-tag="special">Special</span>
         </div>
         <div class="ch-row" data-row="jump">
+          <span class="ch-cd" data-cd="jump"></span>
           <kbd class="ch-key">SPC</kbd>
           <span class="ch-name" data-name="jump">Venom Leap</span>
           <span class="ch-tag" data-tag="jump">Air Ready</span>
@@ -308,6 +309,7 @@ export function createCombatHud() {
   const tagJump = root.querySelector('[data-tag="jump"]');
   const cdPull = root.querySelector('[data-cd="pull"]');
   const cdSpecial = root.querySelector('[data-cd="special"]');
+  const cdJump = root.querySelector('[data-cd="jump"]');
   const meterWeb = root.querySelector('[data-meter="web"]');
   const meterFocus = root.querySelector('[data-meter="focus"]');
   const fillWeb = root.querySelector('[data-fill="web"]');
@@ -398,6 +400,8 @@ export function createCombatHud() {
 
     if (state.isAir) {
       setText(tagJump, state.jumpAirReady ? '2x Jump' : 'Used');
+    } else if (state.jumpCharging) {
+      setText(tagJump, (state.jumpCharge ?? 0) >= 0.99 ? 'Max Leap' : 'Charge');
     } else if (state.jumpChain > 0) {
       setText(tagJump, `Flow x${state.jumpChain + 1}`);
     } else {
@@ -408,6 +412,7 @@ export function createCombatHud() {
       || state.activeKind === 'dash' || state.activeKind === 'heavy' || state.activeKind === 'pull_chain';
     const pullBlocked = state.pullCdFrac > 0.01 || Boolean(state.pullNeedsWeb);
     const specialBlocked = state.specialCdFrac > 0.01 || Boolean(state.specialNeedsFocus);
+    const chargeMax = Boolean(state.jumpCharging) && (state.jumpCharge ?? 0) >= 0.99;
     setClass(rowMelee, 'active', meleeKinds);
     setClass(rowMelee, 'cooling', Boolean(state.meleeRecovering) && !meleeKinds);
     setClass(rowPull, 'active', state.activeKind === 'pull');
@@ -416,7 +421,8 @@ export function createCombatHud() {
     setClass(rowSpecial, 'active', state.activeKind === 'special');
     setClass(rowSpecial, 'ready', !specialBlocked);
     setClass(rowSpecial, 'cooling', specialBlocked);
-    setClass(rowJump, 'active', state.jumpActive);
+    setClass(rowJump, 'active', state.jumpActive || Boolean(state.jumpCharging));
+    setClass(rowJump, 'ready', chargeMax);
     setClass(rowJump, 'cooling', state.isAir && !state.jumpAirReady);
 
     setScaleX(cdPull, state.pullCdFrac);
@@ -424,6 +430,7 @@ export function createCombatHud() {
       ? state.specialCdFrac
       : (state.specialNeedsFocus && res ? res.focusFrac : 0);
     setScaleX(cdSpecial, specialFill);
+    setScaleX(cdJump, state.jumpCharging ? (state.jumpCharge ?? 0) : 0);
 
     for (let i = 0; i < pips.length; i++) {
       setClass(pips[i], 'hidden', i >= comboMax);

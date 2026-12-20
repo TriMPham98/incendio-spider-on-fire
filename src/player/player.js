@@ -57,8 +57,8 @@ const SIDE_STEP = 0.7; // m a fast-moving body is deflected around an edge it cl
 const RUN_HOP = 2; // deepest protrusion a wall-run kicks out around
 const ACCEL_WALK = 22, ACCEL_SPRINT = 26, BRAKE = 38; // m/s^2 on foot (athletic weight, not instant snap)
 const OVERSPEED = 12.6; // m/s above which traction blends smoothly into a high-speed carve/skid
-const ROLL_IMPACT = 14, ROLL_SPEED = 9; // m/s down / forward that turn a landing into a roll
-const HARD_LAND = 22; // m/s down that costs a recovery when there is no forward speed
+const ROLL_IMPACT = 14.5, ROLL_SPEED = 9; // m/s down / forward that turn a landing into a roll
+const HARD_LAND = 24.5; // m/s down that costs a recovery when there is no forward speed (above max super-jump landing)
 const DODGE_SPEED = 18.0; // m/s active evade / parkour roll burst
 const DODGE_TIME = 0.36; // s active evade roll duration (snappier than heavy landing ROLL_TIME)
 const DODGE_CD = 0.55; // s cooldown between active dodges
@@ -162,7 +162,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
   let impact = 0;
   let tilt = 0;
   let diving = false, spread = 0; // free-fall posture: Shift dives, holding Space opens up
-  let diveCam = 0, spreadCam = 0;
+  let diveCam = 0, spreadCam = 0, chargeCam = 0;
+  let chargeDustAcc = 0;
   let flipT = -1;
   let lastFlipAngle = 0;
   let lastSprint = false;
@@ -344,6 +345,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       state.jumpAirReady = ji.airReady;
       state.jumpChain = ji.chain;
       state.jumpActive = jumpCtrl.active;
+      state.jumpCharging = ji.charging;
+      state.jumpCharge = ji.charge;
       state.resources = resources.getHudState();
       if (!state.callout && ji.callout) state.callout = ji.callout;
       combatHudCb(state);
@@ -507,6 +510,15 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       s.jp = jumpCtrl.activeId;
       s.ju = r3(jumpCtrl.progress);
       s.jq = jumpCtrl.seq;
+      const je = jumpCtrl.getJumpState()?.env;
+      if (je?.kind) {
+        s.je = je.kind === 'slingshot' ? 's' : je.kind === 'web' ? 'w' : 'g';
+        s.jh = je.hand;
+        s.jax = r2(je.a.x); s.jay = r2(je.a.y); s.jaz = r2(je.a.z);
+        if (je.kind === 'slingshot') {
+          s.jbx = r2(je.b.x); s.jby = r2(je.b.y); s.jbz = r2(je.b.z);
+        }
+      }
     }
     if (!grounded && !climbing && !swinging) {
       if (diving) s.dv = 1;
@@ -1526,14 +1538,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       audio.land(prof, impact, 'hard');
       attackVfx.dustBurst(pos, _upVec, Math.min(1.2, impact / 26), 'land');
     } else if (impact > 7) {
-      if (impact > 8 && h > 1) {
-        // Medium landings absorb a small share of horizontal speed into the knees
-        const bleed = 0.04 + 0.08 * Math.min(1, (impact - 8) / (ROLL_IMPACT - 8));
+      if (impact > 15.5 && h > 1 && !hasInput) {
+        // Un-steered heavy hops absorb a small share of horizontal speed; moving hops preserve flow
+        const bleed = 0.05 + 0.08 * Math.min(1, (impact - 15.5) / (HARD_LAND - 15.5));
         vel.x *= 1 - bleed; vel.z *= 1 - bleed;
       }
       audio.land(prof, impact, 'normal');
-      if (impact > 9) {
-        attackVfx.dustBurst(pos, _upVec, Math.min(0.75, (impact - 6) / 18), 'land');
+      if (impact > 8.5) {
+        attackVfx.dustBurst(pos, _upVec, Math.min(0.85, (impact - 6) / 16), 'land');
       }
     } else if (impact > 2.2) {
       audio.land(prof, impact, 'soft');
@@ -1567,7 +1579,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       vel.x = dx * nv; vel.z = dz * nv;
       return;
     }
-    const speed = (sprint ? SPRINT : WALK) * (recoverT > 0 ? 0.25 : 1);
+    const chg = jumpCtrl.charge;
+    const chargeScale = chg > 0 ? 1 - chg * (sprint ? 0.28 : 0.42) : 1;
+    const speed = (sprint ? SPRINT : WALK) * (recoverT > 0 ? 0.25 : 1) * chargeScale;
     const ex = _move.x * speed - vel.x, ez = _move.z * speed - vel.z;
     const e = Math.hypot(ex, ez);
     if (e < 1e-6) return;
@@ -1697,9 +1711,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       }
     }
 
-    // Active Dodge / Parkour Roll on ground (also cancels hard-land recovery) or quick-detach off walls
+    // Active Dodge / Parkour Roll on ground (also cancels hard-land recovery & jump charge) or quick-detach off walls
     if (dodgeBuffer > 0 && dodgeCd <= 0 && !swing.active && !combat.active && mantleT < 0) {
       if (grounded && !dodgeActive) {
+        jumpCtrl.cancelCharge();
         startDodgeRoll(hasInput, recoverT > 0);
       } else if (climbing || wallRun) {
         const nx = wallN.x, nz = wallN.z;
@@ -1720,9 +1735,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     // a jump pressed while recovering or mantling fires as soon as the hero is ready
     const dodgeLock = dodgeActive && tumbleT >= 0 && tumbleT < dodgeDur * 0.62;
     let jump = !pointLaunched && jumpQueued && recoverT <= 0 && mantleT < 0 && !dodgeLock;
+    let fromRoll = false;
     if (jump) {
       jumpQueued = false;
-      if (tumbleT >= 0) { tumbleT = -1; dodgeActive = false; } // crisp roll-jump chain
+      if (tumbleT >= 0) { tumbleT = -1; dodgeActive = false; fromRoll = true; } // crisp roll-jump chain
     }
     ctx.jumpPressed = jump;
 
@@ -1748,6 +1764,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: true, combatActive: false });
         updateClimb(dt, fz, rx, jump, hasInput, sprint);
       } else {
+        const wasPerching = perching;
         const leapt = jump && grounded && perching && leapOffLedge(hasInput);
         if (jump) { perching = false; stillT = 0; }
         const jr = jumpCtrl.updateFree(dt, {
@@ -1759,6 +1776,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           hasInput,
           sprint,
           yaw,
+          fromPerch: wasPerching,
+          fromRoll,
         });
         if (jr.jumped) grounded = false;
         if (jr.jumped) springT = 0;
@@ -1768,12 +1787,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
           attackVfx.dustBurst(_dustPos, wallN, 0.75, 'wall');
           resources.onWallKick();
         }
+        if (jr.charging && jr.charge > 0.42 && grounded) {
+          chargeDustAcc += dt * (4.5 + 5.5 * jr.charge);
+          if (chargeDustAcc >= 1) {
+            chargeDustAcc -= Math.floor(chargeDustAcc);
+            attackVfx.dustBurst(pos, null, 0.25 + 0.25 * jr.charge, 'skid');
+          }
+        } else {
+          chargeDustAcc = 0;
+        }
 
         const speed = sprint ? SPRINT : WALK;
         if (grounded) {
           if (!perching || !updatePerch(dt, hasInput)) {
             updateGroundVelocity(dt, hasInput, sprint);
-            if (hasInput || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
+            if (hasInput || jr.charging || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
             else findPerch(dt);
           }
         } else {
@@ -1790,6 +1818,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
         vel.y -= GRAVITY * jr.gravityScale * dt;
 
         moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
+
+        // Stepped off a roof edge while charging: auto-launch immediately on this frame (zero dip!)
+        if (jr.charging && !grounded) {
+          if (jumpCtrl.releaseCharge(pos, vel, _move, hasInput, sprint, rig.legR.pivot.rotation.x < rig.legL.pivot.rotation.x)) {
+            springT = 0;
+          }
+        }
 
         if (wallContact && noClimbTimer === 0 && wallBox && wallBox.max.y - pos.y > STEP_UP) {
           const into = hasInput ? -_move.dot(wallN) : 0; // 1 = steering straight at the wall
@@ -1933,6 +1968,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       else if (tumbleT >= 0) { moveId = MOVE.ROLL; moveU = Math.min(1, tumbleT / dodgeDur); }
       else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
       else if (sliding) moveId = MOVE.SLIDE;
+      else if (grounded && jumpCtrl.charging) { moveId = MOVE.CHARGE; moveU = jumpCtrl.chargeVisual; }
       else if (perching && grounded && Math.abs(perchGap) < 0.25) moveId = MOVE.PERCH;
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
@@ -2090,7 +2126,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     if (!swinging && !combat.active) {
       if (climbing) gaitMode = 'climb';
       else if (wallRun) gaitMode = 'wallrun';
-      else if (grounded && moveId === MOVE.NONE && hSpeed > 0.5 && (rig._mo?.brake ?? 0) < 0.5) gaitMode = 'run';
+      else if (grounded && (moveId === MOVE.NONE || moveId === MOVE.CHARGE) && hSpeed > 0.5 && (rig._mo?.brake ?? 0) < 0.5) gaitMode = 'run';
     }
     footfalls.update(gaitMode, runSpeed, skin.wanted || 'incendio');
     skin.update(dt);
@@ -2593,8 +2629,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
     perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
     camPivot.y += motion * swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
 
+    const wantChargeCam = grounded && jumpCtrl.charging ? jumpCtrl.chargeVisual : 0;
+    chargeCam += (wantChargeCam - chargeCam) * (1 - Math.exp(-dt * (wantChargeCam > chargeCam ? 10 : 14)));
     idleFrame += ((grounded && speed3 < 0.4 && !combat.active ? 1 : 0) - idleFrame) * (1 - Math.exp(-dt * 2));
-    camPivot.y -= 0.28 * idleFrame + 0.19 * perchCam;
+    camPivot.y -= 0.28 * idleFrame + 0.19 * perchCam + 0.36 * chargeCam;
     camPivot.y += motion * (0.18 * trick - 0.16 * diveCam);
     if (inspecting) {
       camPivot.copy(pos);
@@ -2602,7 +2640,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], onTime
       lead.set(0, 0, 0);
     }
     const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
-      + motion * (sf * 4 + swingCamPull + diveCam * 0.9 - 0.9 * idleFrame - 0.55 * perchCam + releaseLag * 1.35 + 0.65 * trick);
+      + motion * (sf * 4 + swingCamPull + diveCam * 0.9 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
     let want = camMax;
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
     if (hit) want = Math.min(want, hit.distance - 0.35);

@@ -7,6 +7,7 @@ import {
   createWebStrand,
   createWebSplatPool,
   createWebMistPool,
+  createDetachedWebPool,
   getWebSilkStyle,
   queryPolylineBoxes,
   clampDisplacementAgainstBoxes,
@@ -78,8 +79,9 @@ export function createAttackVfx(scene, grid = null) {
     createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
     createWebStrand(scene, { segs: WEB_SEGS, withRoots: true }),
   ];
-  const pullSplats = createWebSplatPool(scene, 3, grid);
-  const pullMist = createWebMistPool(scene, 48);
+  const pullSplats = createWebSplatPool(scene, 5, grid);
+  const pullMist = createWebMistPool(scene, 64);
+  const jumpDetached = createDetachedWebPool(scene, 2, WEB_SEGS, grid);
 
   // Realistic 3D silk snare wrap around the pulled target (crisscrossed matte-sheen silk bands)
   const snareGroup = new THREE.Group();
@@ -167,9 +169,16 @@ export function createAttackVfx(scene, grid = null) {
   scene.add(dustPts);
   let dCursor = 0;
 
-  // Scratch vectors & path buffer
+  // Scratch vectors & path buffers
   const webPath = [];
-  for (let i = 0; i <= WEB_SEGS; i++) webPath.push(new THREE.Vector3());
+  const jumpPath1 = [];
+  const jumpPath2 = [];
+  for (let i = 0; i <= WEB_SEGS; i++) {
+    webPath.push(new THREE.Vector3());
+    jumpPath1.push(new THREE.Vector3());
+    jumpPath2.push(new THREE.Vector3());
+  }
+  let jumpLen1 = 0, jumpLen2 = 0;
   const _start = new THREE.Vector3();
   const _end = new THREE.Vector3();
   const _baseP = new THREE.Vector3();
@@ -184,6 +193,9 @@ export function createAttackVfx(scene, grid = null) {
   let elapsed = 0;
   let lastBurstKey = '';
   let lastJumpBurstKey = '';
+  let lastJumpWebCastKey = '';
+  let lastJumpWebLatchKey = '';
+  let lastJumpWebReleaseKey = '';
   let lastPullCastKey = '';
   let lastPullLatchKey = '';
   let lastSlamKey = '';
@@ -472,7 +484,7 @@ export function createAttackVfx(scene, grid = null) {
     }
     if (_launch.lengthSq() < 1e-4) _launch.copy(_wUp);
     _launch.normalize();
-    if (kind === 'air') energy.plume(origin, charId, _launch, 2.3, 0.42);
+    if (kind === 'air' || kind === 'charge') energy.plume(origin, charId, _launch, 2.3, 0.42);
     else energy.plume(origin, charId, _launch, 1.5, 0.3);
   }
 
@@ -555,6 +567,84 @@ export function createAttackVfx(scene, grid = null) {
     });
   }
 
+  function renderJumpWebStrand(slot, handObj, target, normal, style, u, sideSign, pathBuf) {
+    handObj.getWorldPosition(_start);
+    _end.copy(target);
+    _dir.subVectors(_end, _start);
+    let len = _dir.length();
+    if (len < 0.05) {
+      webStrands[slot].setVisible(false);
+      return 0;
+    }
+    _dir.divideScalar(len);
+    if (grid && len > 0.15) {
+      const hit = grid.raycast(_start, _dir, len - 0.05);
+      if (hit) {
+        _end.copy(hit.point).addScaledVector(hit.normal, 0.03);
+        _dir.subVectors(_end, _start);
+        len = _dir.length();
+        if (len < 0.05) {
+          webStrands[slot].setVisible(false);
+          return 0;
+        }
+        _dir.divideScalar(len);
+      }
+      queryPolylineBoxes(_segEnds, 2, 0.25, grid, _webHits);
+    } else {
+      _webHits.length = 0;
+    }
+    _side.crossVectors(_dir, _wUp);
+    if (_side.lengthSq() < 1e-4) _side.set(1, 0, 0);
+    else _side.normalize();
+    _up.crossVectors(_side, _dir).normalize();
+
+    const castFrac = Math.min(1, u / 0.11);
+    const tension = u >= 0.11 ? Math.min(1, (u - 0.11) / 0.08) : 0;
+    const pullFade = u > 0.28 ? Math.max(0, 1 - (u - 0.28) / 0.09) : 1;
+
+    for (let i = 0; i <= WEB_SEGS; i++) {
+      const t = i / WEB_SEGS;
+      const dist = t * len * castFrac;
+      _baseP.copy(_start).addScaledVector(_dir, dist);
+      _p.copy(_baseP);
+      const env = Math.sin(Math.PI * t);
+      if (env > 1e-4) {
+        if (style.webSpiral) {
+          const twist = t * 11 - elapsed * 18 + sideSign * Math.PI;
+          const amp = (tension > 0.5 ? 0.032 : 0.11) * env;
+          _p.addScaledVector(_side, Math.cos(twist) * amp);
+          _p.addScaledVector(_up, Math.sin(twist) * amp);
+        } else {
+          const wave = tension > 0.4
+            ? Math.sin(t * 20 + elapsed * 54) * 0.02 * env * (1 - tension * 0.5)
+            : Math.sin(t * 12 - u * 42) * 0.13 * env;
+          _p.addScaledVector(_side, wave + sideSign * 0.03 * env);
+          _p.addScaledVector(_up, -0.07 * env * (1 - tension));
+        }
+        if (_webHits.length > 0) clampDisplacementAgainstBoxes(_baseP, _p, _webHits, 0.03);
+      }
+      if (_p.y < 0.03) _p.y = 0.03;
+      pathBuf[i].copy(_p);
+    }
+
+    if (normal && normal.lengthSq() > 0.1) _nrm.copy(normal);
+    else _nrm.copy(_dir).negate();
+    webStrands[slot].update({
+      pts: pathBuf,
+      length: Math.max(0.3, len * castFrac),
+      extend: castFrac,
+      tension,
+      sheenBoost: tension * 0.45,
+      opacity: pullFade > 0.02 ? 0.96 * pullFade : 0,
+      time: elapsed,
+      charId: style.id,
+      anchorNormal: _nrm,
+      seed: slot * 3.1 + 1.2,
+      wispScale: style.webSpiral ? 1.25 : 1.0,
+    });
+    return len * castFrac;
+  }
+
   function update(dt, { rootPos, facing, gauntlets, attack, jump, charId, grounded = true }) {
     elapsed += dt;
     _move.subVectors(rootPos, _prevRoot);
@@ -565,6 +655,7 @@ export function createAttackVfx(scene, grid = null) {
     if (grounded) _lastGround.copy(rootPos);
     pullSplats.update(dt);
     pullMist.update(dt);
+    jumpDetached.update(dt);
 
     // 1. Particle pool simulation (skip GPU upload when empty)
     let anyParticles = false;
@@ -777,15 +868,58 @@ export function createAttackVfx(scene, grid = null) {
       lastBurstKey = '';
     }
 
-    // 2b. Active jump trick VFX (plume on remote air/chain trick start; no particles)
+    // 2b. Active jump trick VFX (plume on remote air/chain trick start + environmental web-snap / slingshot strands!)
     const jumpSpec = jump ? getJumpTrick(jump.id) : null;
     if (jumpSpec) {
       const jKey = `${jump.id}:${jump.seq ?? 0}`;
+      const jStyle = getCharacterStyle(jumpSpec.char ?? charId);
+      const env = jump.env;
       if (jKey !== lastJumpBurstKey) {
         lastJumpBurstKey = jKey;
         if (jump.remote) {
           _p.set(rootPos.x, rootPos.y + 0.25, rootPos.z);
-          jumpBurst(_p, jumpSpec.char ?? charId, jumpSpec.kind, _rootVel);
+          jumpBurst(_p, jStyle.id, jumpSpec.kind, _rootVel);
+          if (env?.kind === 'ground') {
+            dustBurst(env.a, env.nA, 0.95, 'land');
+            triggerShockwave(env.a, jStyle.id, 2.8, 0.42, false);
+          }
+        }
+      }
+      if (!atkSpec && env && gauntlets && (env.kind === 'web' || env.kind === 'slingshot')) {
+        const ju = Math.min(1, Math.max(0, jump.u ?? 0));
+        const dual = env.kind === 'slingshot';
+        const h0 = dual ? gauntlets[0] : gauntlets[env.hand === 0 ? 0 : 1];
+        const h1 = dual ? gauntlets[1] : null;
+        if (jKey !== lastJumpWebCastKey) {
+          lastJumpWebCastKey = jKey;
+          jumpLen1 = 0; jumpLen2 = 0;
+          if (h0) {
+            h0.getWorldPosition(_start);
+            _dir.subVectors(env.a, _start);
+            pullMist.emitMuzzle(_start, _dir, _rootVel, 9);
+          }
+          if (dual && h1) {
+            h1.getWorldPosition(_start);
+            _dir.subVectors(env.b, _start);
+            pullMist.emitMuzzle(_start, _dir, _rootVel, 9);
+          }
+        }
+        if (ju < 0.36) {
+          if (h0) jumpLen1 = renderJumpWebStrand(0, h0, env.a, env.nA, jStyle, ju, dual ? -1 : 0, jumpPath1);
+          if (dual && h1) jumpLen2 = renderJumpWebStrand(1, h1, env.b, env.nB, jStyle, ju, 1, jumpPath2);
+          if (ju >= 0.10 && jKey !== lastJumpWebLatchKey) {
+            lastJumpWebLatchKey = jKey;
+            pullSplats.spawn(env.a, env.nA, { charId: jStyle.id, scale: 0.85, life: 2.2, pinned: false });
+            pullMist.emitImpact(env.a, env.nA, 10);
+            if (dual) {
+              pullSplats.spawn(env.b, env.nB, { charId: jStyle.id, scale: 0.85, life: 2.2, pinned: false });
+              pullMist.emitImpact(env.b, env.nB, 10);
+            }
+          }
+        } else if (jKey !== lastJumpWebReleaseKey) {
+          lastJumpWebReleaseKey = jKey;
+          if (jumpLen1 > 0.5) jumpDetached.spawn(jumpPath1, _rootVel, { charId: jStyle.id, length: jumpLen1, dur: 0.45 });
+          if (dual && jumpLen2 > 0.5) jumpDetached.spawn(jumpPath2, _rootVel, { charId: jStyle.id, length: jumpLen2, dur: 0.45 });
         }
       }
     } else {
@@ -800,6 +934,7 @@ export function createAttackVfx(scene, grid = null) {
     webStrands[1].dispose();
     pullSplats.dispose();
     pullMist.dispose();
+    jumpDetached.dispose();
     snareBandGeo.dispose(); snareMat.dispose();
     pGeo.dispose(); pMat.dispose(); sparkTex.dispose();
     dustGeo.dispose(); dustMat.dispose();

@@ -342,7 +342,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let jumpId = null;
   const jumpClock = createPoseClock();
   let jumpSeq = 0;
-  const _jumpState = { id: null, u: 0, seq: 0, remote: true };
+  const jumpEnv = {
+    kind: null,
+    hand: 0,
+    a: new THREE.Vector3(),
+    b: new THREE.Vector3(),
+    nA: new THREE.Vector3(0, 1, 0),
+    nB: new THREE.Vector3(0, 1, 0),
+  };
+  const _jumpState = { id: null, u: 0, seq: 0, env: null, remote: true };
   let moveId = MOVE.NONE;
   let moveU = 0;
   const moveClock = createPoseClock();
@@ -410,8 +418,19 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       jumpClock.sync(s.ju || 0, jumpId !== s.jp || jumpSeq !== seq || dist > 20);
       jumpId = s.jp;
       jumpSeq = seq;
+      if (s.je === 's' || s.je === 'w' || s.je === 'g') {
+        jumpEnv.kind = s.je === 's' ? 'slingshot' : s.je === 'w' ? 'web' : 'ground';
+        jumpEnv.hand = s.jh ?? 0;
+        jumpEnv.a.set(s.jax ?? s.x, s.jay ?? s.y, s.jaz ?? s.z);
+        if (s.je === 's') jumpEnv.b.set(s.jbx ?? s.x, s.jby ?? s.y, s.jbz ?? s.z);
+        jumpEnv.nA.set(0, 1, 0);
+        jumpEnv.nB.set(0, 1, 0);
+      } else {
+        jumpEnv.kind = null;
+      }
     } else {
       jumpId = null;
+      jumpEnv.kind = null;
     }
 
     if (swinging) {
@@ -529,10 +548,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (jumpId) {
       const jSpec = getJumpTrick(jumpId);
       if (jSpec) {
-        const jumpU = jumpClock.advance(dt, jSpec.duration / (1 + 0.24 * (rig.tuck ?? 0)));
+        const spinBoost = jSpec.kind === 'ground' || jSpec.kind === 'charge' ? 0 : 0.24 * (rig.tuck ?? 0);
+        const jumpU = jumpClock.advance(dt, jSpec.duration / (1 + spinBoost));
         _jumpState.id = jumpId;
         _jumpState.u = jumpU;
         _jumpState.seq = jumpSeq;
+        _jumpState.env = jumpEnv.kind ? jumpEnv : null;
         jumpState = _jumpState;
         if (jumpU >= 1 && sincePacket > 0.12) jumpId = null;
       } else {

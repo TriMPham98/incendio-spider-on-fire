@@ -16,7 +16,10 @@ import { airKick } from './physics.js';
 
 const COYOTE_TIME = 0.14;
 const BUFFER_TIME = 0.15;
-const CHAIN_WINDOW = 0.44;
+const CHAIN_WINDOW = 0.48;
+const CHARGE_GRACE = 0.12;   // s quick tap coil before visible charge begins (no speed penalty)
+const CHARGE_TIME = 0.58;    // s after grace to reach full super-jump charge (total ~0.70 s)
+const CHARGE_TRICK_MIN = 0.28; // charge level at which the hero fires their signature super-leap
 const WALL_KICK_DIST = 1.05; // raycast reach from center (RADIUS 0.4 + 0.65m margin)
 const WALL_KICK_CD = 0.22;
 const MAX_AIR_REDIRECT_CAP = 52;
@@ -32,6 +35,20 @@ const _fwd = new THREE.Vector3();
 
 // 6 horizontal probe directions (forward, back, left, right, + diagonals)
 const PROBE_ANGLES = [0, Math.PI, Math.PI * 0.5, -Math.PI * 0.5, Math.PI * 0.25, -Math.PI * 0.25];
+
+// Forward-elevated ray fan [azimuth rad (+right), elevation rad (+up)] for mid-air environmental web-snaps
+const AIR_ENV_RAYS = [
+  [-1.25, 0.36], [1.25, 0.36],
+  [-0.85, 0.42], [0.85, 0.42],
+  [-0.50, 0.48], [0.50, 0.48],
+  [0.0, 0.38], [0.0, 0.62],
+  [-1.05, 0.68], [1.05, 0.68],
+  [-0.45, 0.20], [0.45, 0.20], [0.0, 0.16],
+];
+const AIR_WEB_MIN = 2.2;
+const AIR_WEB_MAX = 36;
+const AIR_SLING_MAX = 28;
+const AIR_GROUND_MAX = 8.5;
 
 export function createJump({
   grid,
@@ -49,6 +66,13 @@ export function createJump({
   let wallKickCd = 0;
   let hasLastWall = false;
   let sameWallUsed = false;
+
+  // Grounded hold-to-charge super-jump state
+  let charging = false;
+  let chargeTimer = 0;
+  let chargeNotifiedStart = false;
+  let chargeNotifiedFull = false;
+  let groundJumpAir = false; // true during a terrestrial jump arc for crisp apex hang & descent
 
   // Rhythm chain state (escalates 0 -> 1 -> 2 -> 3 on chained landings)
   let chain = 0;
@@ -69,13 +93,32 @@ export function createJump({
   let calloutText = '';
   let calloutTimer = 0;
 
-  const _jumpState = { id: null, u: 0, seq: 0 };
+  // Environmental anchor attached to the active air jump (reused, zero per-frame allocations)
+  const _env = {
+    kind: null, // 'slingshot' | 'web' | 'ground' | null
+    hand: 0,    // 0 = armL (model right), 1 = armR (model left), 2 = both
+    a: new THREE.Vector3(),
+    b: new THREE.Vector3(),
+    nA: new THREE.Vector3(0, 1, 0),
+    nB: new THREE.Vector3(0, 1, 0),
+  };
+  const _candL = new THREE.Vector3(), _candLN = new THREE.Vector3();
+  const _candR = new THREE.Vector3(), _candRN = new THREE.Vector3();
+  const _candAny = new THREE.Vector3(), _candAnyN = new THREE.Vector3();
+
+  const _jumpState = { id: null, u: 0, seq: 0, env: null };
 
   const currentCharId = () => getCharacter?.() || 'incendio';
 
-  function startTrick(id, showCallout = false) {
+  function clearEnv() {
+    _env.kind = null;
+    _env.hand = 0;
+  }
+
+  function startTrick(id, showCallout = false, keepEnv = false) {
     const spec = getJumpTrick(id);
     if (!spec) return;
+    if (!keepEnv) clearEnv();
     trickId = id;
     trickSpec = spec;
     trickElapsed = 0;
@@ -90,6 +133,31 @@ export function createJump({
     trickId = null;
     trickSpec = null;
     trickElapsed = 0;
+    clearEnv();
+  }
+
+  function clearCharge() {
+    charging = false;
+    chargeTimer = 0;
+    chargeNotifiedStart = false;
+    chargeNotifiedFull = false;
+  }
+
+  // Raw 0..1 charge past the tap grace window, and eased power curve 0..1.
+  function chargeRaw() {
+    if (!charging || chargeTimer <= CHARGE_GRACE) return 0;
+    return Math.min(1, (chargeTimer - CHARGE_GRACE) / CHARGE_TIME);
+  }
+  function chargePower() {
+    const r = chargeRaw();
+    return r <= 0 ? 0 : 1 - Math.pow(1 - r, 1.55);
+  }
+  // Visual crouch coil 0..1 (begins gently during the 120ms tap grace so even taps show athletic coil).
+  function chargeVisual() {
+    if (!charging) return 0;
+    if (chargeTimer <= CHARGE_GRACE) return (chargeTimer / CHARGE_GRACE) * 0.24;
+    const r = Math.min(1, (chargeTimer - CHARGE_GRACE) / CHARGE_TIME);
+    return 0.24 + 0.76 * (1 - Math.pow(1 - r, 1.35));
   }
 
   function reset() {
@@ -101,6 +169,8 @@ export function createJump({
     wallKickCd = 0;
     hasLastWall = false;
     sameWallUsed = false;
+    groundJumpAir = false;
+    clearCharge();
     chain = 0;
     chainTimer = 0;
     wasGrounded = false;
@@ -123,6 +193,8 @@ export function createJump({
     floatTimer = 0;
     coyoteTimer = 0;
     bufferTimer = 0;
+    groundJumpAir = false;
+    clearCharge();
     if (preserveFlow !== null) jumpedThisAir = preserveFlow;
     clearTrick();
   }
@@ -160,12 +232,16 @@ export function createJump({
     return bestHit;
   }
 
-  function doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead) {
+  function doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge = 0, fromRoll = false } = {}) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
+    const isCharged = charge >= CHARGE_TRICK_MIN;
 
-    // Build flow chain if jumping right after landing from a previous jump
-    if (chainTimer > 0) {
+    // Build flow chain if jumping right after landing from a previous jump (or springing out of a roll)
+    if (isCharged) {
+      chain = 0;
+      chainTrickStep = 0;
+    } else if (chainTimer > 0 || fromRoll) {
       chain = Math.min(3, chain + 1);
       chainTrickStep++;
     } else {
@@ -175,32 +251,42 @@ export function createJump({
     chainTimer = 0;
     coyoteTimer = 0;
     bufferTimer = 0;
+    clearCharge();
     jumpedThisAir = true;
+    groundJumpAir = true;
 
     const hSpeed = Math.hypot(vel.x, vel.z);
     // Cap physical velocity boost at 2.2 steps so chain 3+ stays crisp & controllable while rotating fresh tricks
     const physChain = Math.min(2.2, chain);
-    const vy = profile.groundVy + physChain * profile.chainVyStep + (sprint && hSpeed > 7 ? 0.55 : 0);
+    const baseVy = profile.groundVy + (profile.chargeVy - profile.groundVy) * charge;
+    const vy = baseVy + physChain * profile.chainVyStep
+      + (sprint && hSpeed > 7 ? 0.6 : 0)
+      + (fromRoll ? 1.1 : 0);
     vel.y = vy;
 
-    // Forward boost when moving
+    // Forward leap surge when moving (standing charge jumps go cleanly vertical!)
     if (hasInput) {
-      const boost = (sprint ? profile.sprintFwdBoost : 0.9) + physChain * profile.chainFwdStep;
-      const targetH = Math.max(hSpeed, (sprint ? 12 : 6) + boost);
+      const baseBoost = (sprint ? profile.sprintFwdBoost : 1.55) + physChain * profile.chainFwdStep;
+      const chargeBoost = (profile.chargeFwdBoost ?? 7.5) * charge;
+      const boost = baseBoost + chargeBoost;
+      const baseSpd = sprint ? 12 : 6.4;
+      const targetH = Math.min(21.5, Math.max(hSpeed, baseSpd + boost));
       const curDot = vel.x * moveDir.x + vel.z * moveDir.z;
       if (curDot < targetH) {
-        const add = Math.min(boost + 2.4, targetH - curDot);
+        const add = Math.min(boost + 3.2, targetH - curDot);
         vel.x += moveDir.x * add;
         vel.z += moveDir.z * add;
       }
     }
 
-    holdTimer = profile.holdDuration;
-    floatTimer = 0;
+    holdTimer = isCharged ? profile.holdDuration * 0.65 : profile.holdDuration;
+    floatTimer = isCharged ? profile.airFloatDuration * 0.55 : 0;
 
-    // Keep the running stride on a normal takeoff. Save tricks for linked jumps.
+    // Keep the running stride on a normal takeoff. Use signature super-leap on charged jumps and tricks on linked jumps.
     let chosenId;
-    if (chain >= 1) {
+    if (isCharged && profile.chargeTrick) {
+      chosenId = profile.chargeTrick;
+    } else if (chain >= 1) {
       const pool = profile.chainTricks;
       chosenId = pool[(chainTrickStep - 1) % pool.length];
     } else {
@@ -208,14 +294,24 @@ export function createJump({
       chosenId = profile.groundHops[lead];
       hopIdx = 1 - lead;
     }
-    startTrick(chosenId, chain >= 2);
+    startTrick(chosenId, isCharged ? charge >= 0.72 : chain >= 2);
 
-    if (chain >= 1) {
-      _burstPos.set(pos.x, pos.y + 0.12, pos.z);
+    _burstPos.set(pos.x, pos.y + 0.08, pos.z);
+    if (isCharged) {
+      vfx.dustBurst?.(_burstPos, null, 0.75 + 0.75 * charge, 'land');
+      vfx.jumpBurst?.(_burstPos, charId, charge >= 0.72 ? 'air' : 'chain', vel);
+      if (charge >= 0.68) vfx.slipstreamBurst?.(pos, vel, charId, 0.55 + 0.45 * charge);
+      audio.jump?.(charId, 'charge', { charge });
+      onFovKick?.(profile.fovKickGround + 4.8 * charge);
+      onShake?.(0.03 + 0.065 * charge);
+    } else if (chain >= 1) {
+      vfx.dustBurst?.(_burstPos, null, 0.55 + 0.12 * chain, 'land');
       vfx.jumpBurst?.(_burstPos, charId, 'chain', vel);
       audio.jump?.(charId, 'chain', { chainLevel: chain });
-      onFovKick?.(profile.fovKickGround + chain * 1.1);
+      onFovKick?.(profile.fovKickGround + chain * 1.15);
+      onShake?.(0.025 + 0.01 * chain);
     } else {
+      vfx.dustBurst?.(_burstPos, null, 0.42 + (sprint ? 0.16 : 0), 'skid');
       audio.jump?.(charId, 'ground');
       onFovKick?.(profile.fovKickGround);
     }
@@ -353,6 +449,92 @@ export function createJump({
     onShake?.(profile.shakeAir);
   }
 
+  // Scan the surrounding city geometry for real anchors to incorporate into the second jump:
+  //   1. 'slingshot': flanking buildings on both left and right (twin-web canyon slingshot!)
+  //   2. 'web':       a single building facade / cornice / parapet ahead-above (single-arm web snap!)
+  //   3. 'ground':    a street or rooftop within 8.5 m directly below (surface push-off wave!)
+  //   4. null:        high open sky / empty world
+  function findAirEnv(pos, fwdX, fwdZ) {
+    clearEnv();
+    const rx = -fwdZ, rz = fwdX; // world right of horizontal travel direction
+    _probeOrigin.set(pos.x, pos.y + 1.35, pos.z);
+
+    let scoreL = -Infinity, scoreR = -Infinity, scoreAny = -Infinity;
+    let sideAny = 0;
+
+    for (let i = 0; i < AIR_ENV_RAYS.length; i++) {
+      const az = AIR_ENV_RAYS[i][0], el = AIR_ENV_RAYS[i][1];
+      const ce = Math.cos(el), se = Math.sin(el);
+      const ca = Math.cos(az), sa = Math.sin(az);
+      _probeDir.set((fwdX * ca + rx * sa) * ce, se, (fwdZ * ca + rz * sa) * ce);
+      const hit = grid.raycast(_probeOrigin, _probeDir, AIR_WEB_MAX);
+      if (!hit || hit.distance < AIR_WEB_MIN) continue;
+      const dy = hit.point.y - _probeOrigin.y;
+      if (dy < -0.25) continue;
+
+      const dx = hit.point.x - pos.x, dz = hit.point.z - pos.z;
+      const invD = 1 / Math.max(1, hit.distance);
+      const fwdDot = (dx * fwdX + dz * fwdZ) * invD;
+      const sideDot = (dx * rx + dz * rz) * invD; // + = character right, - = character left
+      const score = 2.0 * Math.max(-0.2, fwdDot)
+        + 0.22 * Math.min(Math.max(0, dy), 12)
+        - 0.14 * Math.abs(hit.distance - 13)
+        + (Math.abs(hit.normal.y) < 0.5 ? 0.5 : 0);
+
+      if (score > scoreAny) {
+        scoreAny = score;
+        sideAny = sideDot;
+        _candAny.copy(hit.point);
+        _candAnyN.copy(hit.normal);
+      }
+      if (hit.distance <= AIR_SLING_MAX) {
+        if (sideDot > 0.22 && score > scoreR) {
+          scoreR = score;
+          _candR.copy(hit.point);
+          _candRN.copy(hit.normal);
+        } else if (sideDot < -0.22 && score > scoreL) {
+          scoreL = score;
+          _candL.copy(hit.point);
+          _candLN.copy(hit.normal);
+        }
+      }
+    }
+
+    if (scoreR > -Infinity && scoreL > -Infinity && _candR.distanceToSquared(_candL) > 16) {
+      _env.kind = 'slingshot';
+      _env.hand = 2; // armL (model right) -> a (right building), armR (model left) -> b (left building)
+      _env.a.copy(_candR);
+      _env.nA.copy(_candRN);
+      _env.b.copy(_candL);
+      _env.nB.copy(_candLN);
+      return _env;
+    }
+    if (scoreAny > -Infinity) {
+      _env.kind = 'web';
+      _env.hand = sideAny >= 0 ? 0 : 1; // 0 = armL (right hand), 1 = armR (left hand)
+      _env.a.copy(_candAny);
+      _env.nA.copy(_candAnyN);
+      return _env;
+    }
+
+    // No building above/around: check for a solid roof or street directly beneath to push off
+    let floorY = pos.y <= AIR_GROUND_MAX ? 0 : -Infinity;
+    _probeOrigin.set(pos.x, pos.y + 0.15, pos.z);
+    _probeDir.set(0, -1, 0);
+    const downHit = grid.raycast(_probeOrigin, _probeDir, AIR_GROUND_MAX + 0.15);
+    if (downHit && downHit.normal.y > 0.5 && downHit.point.y > floorY) {
+      floorY = downHit.point.y;
+    }
+    if (floorY > -Infinity && pos.y - floorY <= AIR_GROUND_MAX) {
+      _env.kind = 'ground';
+      _env.hand = -1;
+      _env.a.set(pos.x, floorY, pos.z);
+      _env.nA.set(0, 1, 0);
+      return _env;
+    }
+    return null;
+  }
+
   function doAirJump(pos, vel, moveDir, hasInput, yaw, facing) {
     const charId = currentCharId();
     const profile = getJumpProfile(charId);
@@ -360,6 +542,8 @@ export function createJump({
     airJumpsLeft = Math.max(0, airJumpsLeft - 1);
     bufferTimer = 0;
     coyoteTimer = 0;
+    groundJumpAir = false;
+    clearCharge();
     jumpedThisAir = true;
 
     // Direction: WASD input > existing horizontal heading > camera forward
@@ -372,8 +556,13 @@ export function createJump({
       _fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
     }
 
+    // Incorporate the surrounding city: twin-web canyon slingshot, single-web facade snap, or ground push-off
+    const env = findAirEnv(pos, _fwd.x, _fwd.z);
+    const envFwdBonus = env?.kind === 'slingshot' ? 2.2 : env?.kind === 'web' ? 1.1 : 0;
+    const envUpBonus = env?.kind === 'slingshot' ? 1.0 : env?.kind === 'web' ? 0.85 : 0;
+
     // Preserve fast swing momentum while granting a punchy character directional surge!
-    const targetH = Math.min(MAX_AIR_REDIRECT_CAP, Math.max(curH * 0.96 + 2.4, profile.airFwd));
+    const targetH = Math.min(MAX_AIR_REDIRECT_CAP, Math.max(curH * 0.96 + 2.4 + envFwdBonus, profile.airFwd + envFwdBonus));
     if (hasInput && curH > 2) {
       // Kick existing momentum toward the input direction, as far as one push can
       const blend = 0.72;
@@ -387,7 +576,8 @@ export function createJump({
       vel.z = _fwd.z * targetH;
     }
 
-    vel.y = Math.max(vel.y * 0.3 + profile.airVy * 0.85, profile.airVy);
+    const baseAirVy = profile.airVy + envUpBonus;
+    vel.y = Math.max(vel.y * 0.3 + baseAirVy * 0.85, baseAirVy);
 
     holdTimer = profile.holdDuration;
     floatTimer = profile.airFloatDuration;
@@ -401,20 +591,31 @@ export function createJump({
     const airTrickId = reversing && profile.reverseTrick
       ? profile.reverseTrick
       : aPool[airTrickIdx++ % aPool.length];
-    startTrick(airTrickId, true);
+    startTrick(airTrickId, true, Boolean(env));
+    if (env?.kind === 'slingshot') {
+      calloutText = `${profile.airLabel} · Slingshot`;
+      calloutTimer = 0.85;
+    }
     _burstPos.set(pos.x, pos.y + 0.3, pos.z);
     vfx.jumpBurst?.(_burstPos, charId, 'air', vel);
-    audio.jump?.(charId, 'air');
-    onFovKick?.(profile.fovKickAir);
-    onShake?.(profile.shakeAir);
+    if (env?.kind === 'ground') {
+      vfx.dustBurst?.(env.a, env.nA, 0.95, 'land');
+      vfx.triggerShockwave?.(env.a, charId, 2.8, 0.42, false);
+    }
+    audio.jump?.(charId, 'air', { envKind: env?.kind ?? 'none', envAnchor: env?.a ?? null });
+    onFovKick?.(profile.fovKickAir + (env?.kind === 'slingshot' ? 1.8 : env?.kind === 'web' ? 0.9 : 0));
+    onShake?.(profile.shakeAir + (env?.kind === 'slingshot' ? 0.025 : 0));
     return true;
   }
 
   /**
    * Per-frame jump logic called from player.js when not swinging/climbing/attacking.
-   * Returns { jumped: boolean, gravityScale: number, airControl: number }.
+   * Returns { jumped, wallKicked, charged, charging, charge, chargeVisual, gravityScale, airControl }.
    */
-  function updateFree(dt, { tuck = 0, pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint, yaw, facing = yaw + Math.PI, rightAhead }) {
+  function updateFree(dt, {
+    tuck = 0, pos, vel, grounded, jumpPressed, spaceHeld, moveDir, hasInput, sprint,
+    yaw, facing = yaw + Math.PI, rightAhead, fromPerch = false, fromRoll = false,
+  }) {
     wallKickCd = Math.max(0, wallKickCd - dt);
     calloutTimer = Math.max(0, calloutTimer - dt);
 
@@ -430,6 +631,7 @@ export function createJump({
       airJumpsLeft = 1;
       holdTimer = 0;
       floatTimer = 0;
+      groundJumpAir = false;
       hasLastWall = false;
       sameWallUsed = false;
       if (trickSpec) clearTrick();
@@ -445,10 +647,48 @@ export function createJump({
 
     let jumped = false;
     let wallKicked = false;
+    let chargedLaunch = false;
 
-    if (bufferTimer > 0) {
+    // Active grounded hold-to-charge state: release Space (or step off a roof lip!) to launch
+    if (charging) {
+      if (!grounded) {
+        // Ran off a ledge while coiled: auto-launch immediately using current charge!
+        const pwr = chargePower();
+        chargedLaunch = pwr >= CHARGE_TRICK_MIN;
+        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge: pwr });
+      } else if (!spaceHeld) {
+        const pwr = chargePower();
+        chargedLaunch = pwr >= CHARGE_TRICK_MIN;
+        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge: pwr });
+      } else {
+        chargeTimer += dt;
+        const raw = chargeRaw();
+        if (raw > 0.04 && !chargeNotifiedStart) {
+          chargeNotifiedStart = true;
+          audio.jumpCharge?.(currentCharId(), 'start');
+        }
+        if (raw >= 0.999 && !chargeNotifiedFull) {
+          chargeNotifiedFull = true;
+          audio.jumpCharge?.(currentCharId(), 'full');
+          _burstPos.set(pos.x, pos.y + 0.1, pos.z);
+          vfx.dustBurst?.(_burstPos, null, 0.38, 'skid');
+        }
+      }
+    } else if (bufferTimer > 0) {
       if (grounded || coyoteTimer > 0) {
-        jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead);
+        // Instant launch on: flow-chain bounce, coyote-time edge save, perch takeoff, roll-jump,
+        // pre-landing buffered jump (!jumpPressed while landing), or tap without hold (!spaceHeld).
+        // Fresh Space press held on flat ground enters quick takeoff coil -> hold-to-charge super-jump.
+        const canCharge = grounded && jumpPressed && Boolean(spaceHeld) && chainTimer <= 0 && !fromPerch && !fromRoll;
+        if (canCharge) {
+          charging = true;
+          chargeTimer = 0;
+          chargeNotifiedStart = false;
+          chargeNotifiedFull = false;
+          bufferTimer = 0;
+        } else {
+          jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { fromRoll });
+        }
       } else if (jumpPressed) {
         // Falling inches above a floor: keep Space buffered for the landing/chain jump
         // instead of burning the double-jump right before touchdown.
@@ -461,6 +701,7 @@ export function createJump({
               _wallN.copy(hit.normal);
               const sameWall = hasLastWall && sameWallUsed && _wallN.dot(_lastWallN) > 0.82;
               if (!sameWall) {
+                groundJumpAir = false;
                 wallKicked = doWallKick(vel, _wallN, moveDir, hasInput, false);
                 jumped = wallKicked;
               }
@@ -476,14 +717,18 @@ export function createJump({
 
     // Advance active trick clock
     if (trickSpec) {
-      trickElapsed += dt * (1 + 0.24 * tuck);
+      // Only tuck-accelerate flips/spins, never ground/charge jump arcs
+      const spinBoost = trickSpec.kind === 'ground' || trickSpec.kind === 'charge' ? 0 : 0.24 * tuck;
+      trickElapsed += dt * (1 + spinBoost);
       if (trickElapsed >= trickSpec.duration) clearTrick();
     }
 
-    // Compute dynamic gravity scale for variable arc & character apex float
+    // Compute dynamic gravity scale: crisp apex hang + snappy terrestrial descent,
+    // fading back to 1.0 on tall skyscraper falls so high-altitude freefall stays untouched.
     const profile = getJumpProfile(currentCharId());
     let gravityScale = 1.0;
     if (!grounded) {
+      if (vel.y < -18) groundJumpAir = false;
       if (floatTimer > 0) {
         floatTimer = Math.max(0, floatTimer - dt);
         // Strongest float near the apex so Gwen feels like she's gliding on air
@@ -495,9 +740,33 @@ export function createJump({
       } else if (!spaceHeld) {
         holdTimer = 0;
       }
+      if (groundJumpAir) {
+        const absVy = Math.abs(vel.y);
+        if (absVy < 3.2) {
+          // Iconic brief Spider-Man hang-time right across the apex
+          const apexW = 1 - absVy / 3.2;
+          const apexG = 1 + ((profile.apexGravity ?? 0.70) - 1) * apexW;
+          gravityScale = Math.min(gravityScale, apexG);
+        } else if (vel.y < -3.2 && !spaceHeld) {
+          // Snappy pull back down from terrestrial hops, fading back to 1.0 before skyscraper terminal speeds
+          const fade = Math.max(0, Math.min(1, (18 + vel.y) / 6));
+          const ramp = Math.min(1, (-vel.y - 3.2) / 5.0);
+          gravityScale = Math.max(gravityScale, 1 + ((profile.fallGravity ?? 1.18) - 1) * ramp * fade);
+        }
+      }
     }
 
-    return { jumped, wallKicked, gravityScale, airControl: profile.airControl };
+    const airCtrl = groundJumpAir ? (profile.airControl * 1.3) : profile.airControl;
+    return {
+      jumped,
+      wallKicked,
+      charged: chargedLaunch,
+      charging,
+      charge: chargeRaw(),
+      chargeVisual: chargeVisual(),
+      gravityScale,
+      airControl: airCtrl,
+    };
   }
 
   /**
@@ -513,6 +782,7 @@ export function createJump({
       return;
     }
     if (combatActive) {
+      clearCharge();
       if (trickSpec) clearTrick();
       if (grounded) {
         airJumpsLeft = 1;
@@ -532,6 +802,7 @@ export function createJump({
     _jumpState.id = trickId;
     _jumpState.u = Math.min(1, trickElapsed / trickSpec.duration);
     _jumpState.seq = seq;
+    _jumpState.env = _env.kind ? _env : null;
     return _jumpState;
   }
 
@@ -541,6 +812,8 @@ export function createJump({
       airLabel: profile.airLabel,
       airReady: airJumpsLeft > 0,
       chain,
+      charging: charging && chargeTimer > CHARGE_GRACE * 0.5,
+      charge: chargeRaw(),
       activeTrick: trickSpec?.label ?? null,
       callout: calloutTimer > 0 ? calloutText : '',
     };
@@ -553,6 +826,11 @@ export function createJump({
       const pool = profile.manualTricks ?? profile.chainTricks;
       startTrick(pool[index % pool.length], true);
     },
+    cancelCharge: clearCharge,
+    releaseCharge(pos, vel, moveDir, hasInput, sprint, rightAhead) {
+      if (!charging) return false;
+      return doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge: chargePower() });
+    },
     updateFree,
     tickPassive,
     doWallKick,
@@ -564,6 +842,9 @@ export function createJump({
     getJumpState,
     getHudInfo,
     get active() { return Boolean(trickSpec); },
+    get charging() { return charging; },
+    get charge() { return chargeRaw(); },
+    get chargeVisual() { return chargeVisual(); },
     get reversing() { return trickSpec?.kind === 'air' && trickId === getJumpProfile(currentCharId()).reverseTrick; },
     get activeId() { return trickId; },
     get progress() { return trickSpec ? Math.min(1, trickElapsed / trickSpec.duration) : 0; },

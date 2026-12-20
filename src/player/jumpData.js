@@ -39,24 +39,29 @@ const TAU = Math.PI * 2;
 export const JUMP_PROFILES = {
   miles: {
     id: 'miles',
-    groundVy: 10.2,         // snappy street-parkour spring
-    sprintFwdBoost: 2.8,    // forward burst when jumping out of a sprint
-    chainVyStep: 0.88,      // extra lift per rhythm-chained jump
-    chainFwdStep: 1.35,     // extra forward pop per chain step
-    airVy: 11.8,            // Venom Leap upward launch
-    airFwd: 10.2,           // explosive forward Venom surge
+    groundVy: 12.35,        // snappy superhuman street-parkour spring (~3.1 m)
+    chargeVy: 20.2,         // full-charge Venom catapult (~9.0 m)
+    sprintFwdBoost: 3.4,    // forward burst when jumping out of a sprint
+    chargeFwdBoost: 8.5,    // huge forward street-clearing surge on charged leap
+    chainVyStep: 0.95,      // extra lift per rhythm-chained jump
+    chainFwdStep: 1.55,     // extra forward pop per chain step
+    apexGravity: 0.72,      // crisp hang beat right at the apex
+    fallGravity: 1.20,      // snappy pull back down from terrestrial hops
+    airVy: 12.2,            // Venom Leap upward launch
+    airFwd: 10.6,           // explosive forward Venom surge
     airLabel: 'Venom Leap',
-    wallKickVy: 11.2,
-    wallKickPush: 10.5,
+    wallKickVy: 11.6,
+    wallKickPush: 10.8,
     holdGravity: 0.72,      // crisp variable-arc lift while holding Space
     holdDuration: 0.24,
     airFloatGravity: 0.78,  // brief hang after Venom Leap
     airFloatDuration: 0.26,
-    airControl: 18,         // agile parkour mid-air redirection
-    fovKickGround: 2.2,
+    airControl: 19,         // agile parkour mid-air redirection
+    fovKickGround: 2.8,
     fovKickAir: 6.5,
     shakeAir: 0.08,
     groundHops: ['miles_pop', 'miles_skip_hop'],
+    chargeTrick: 'miles_venom_vault',
     chainTricks: ['miles_vault_twist', 'miles_side_flip', 'miles_cork'],
     airTricks: ['miles_venom_leap', 'miles_venom_flip'],
     wallTricks: ['miles_wall_rebound', 'miles_wall_pop'],
@@ -67,24 +72,29 @@ export const JUMP_PROFILES = {
   },
   gwen: {
     id: 'gwen',
-    groundVy: 10.6,         // light, quick takeoff
-    sprintFwdBoost: 2.2,
-    chainVyStep: 0.95,
-    chainFwdStep: 1.2,
-    airVy: 12.4,            // vault lift
-    airFwd: 7.8,            // silky horizontal glide
+    groundVy: 12.85,        // light, soaring athletic takeoff (~3.4 m)
+    chargeVy: 21.0,         // full-charge Silk Vault (~9.8 m)
+    sprintFwdBoost: 2.8,
+    chargeFwdBoost: 7.4,
+    chainVyStep: 1.0,
+    chainFwdStep: 1.35,
+    apexGravity: 0.62,      // lightest, most suspended apex beat
+    fallGravity: 1.14,      // silky controlled descent
+    airVy: 12.8,            // vault lift
+    airFwd: 8.2,            // silky horizontal glide
     airLabel: 'Silk Vault',
-    wallKickVy: 11.7,
-    wallKickPush: 9.8,
+    wallKickVy: 12.0,
+    wallKickPush: 10.0,
     holdGravity: 0.62,      // subtly lighter hang-time while holding Space
     holdDuration: 0.34,
     airFloatGravity: 0.60,  // clean apex suspension without moon-gravity float
     airFloatDuration: 0.36,
-    airControl: 20,         // effortless aerial redirection
-    fovKickGround: 2.3,
+    airControl: 21,         // effortless aerial redirection
+    fovKickGround: 2.9,
     fovKickAir: 5.5,
     shakeAir: 0.05,
     groundHops: ['gwen_stride_hop', 'gwen_switch_hop'],
+    chargeTrick: 'gwen_silk_soar',
     chainTricks: ['gwen_half_turn', 'gwen_ribbon_tuck', 'gwen_aerial_turn'],
     airTricks: ['gwen_silk_vault'],
     reverseTrick: 'gwen_silk_layout',
@@ -96,24 +106,29 @@ export const JUMP_PROFILES = {
   },
   noir: {
     id: 'noir',
-    groundVy: 10.5,         // powerful rooftop stalker leap
-    sprintFwdBoost: 2.0,
-    chainVyStep: 0.80,
-    chainFwdStep: 1.0,
-    airVy: 13.0,            // highest vertical vault (fire-escape & gargoyle perch)
-    airFwd: 6.5,
+    groundVy: 12.55,        // powerful rooftop stalker leap (~3.2 m)
+    chargeVy: 21.6,         // highest vertical gargoyle super-vault (~10.2 m)
+    sprintFwdBoost: 2.6,
+    chargeFwdBoost: 6.4,
+    chainVyStep: 0.88,
+    chainFwdStep: 1.15,
+    apexGravity: 0.76,      // heavier, weighted apex
+    fallGravity: 1.24,      // drops with pulp-hero authority
+    airVy: 13.2,            // highest vertical air vault
+    airFwd: 6.8,
     airLabel: 'Gargoyle Rise',
-    wallKickVy: 12.0,
-    wallKickPush: 11.2,     // heavy alleyway ricochet
+    wallKickVy: 12.2,
+    wallKickPush: 11.4,     // heavy alleyway ricochet
     holdGravity: 0.76,
     holdDuration: 0.22,
     airFloatGravity: 0.70,  // controlled brooding apex hang
     airFloatDuration: 0.28,
-    airControl: 15,
-    fovKickGround: 2.4,
+    airControl: 16,
+    fovKickGround: 3.0,
     fovKickAir: 6.8,
     shakeAir: 0.10,
     groundHops: ['noir_prowl', 'noir_stalk_step'],
+    chargeTrick: 'noir_gargoyle_leap',
     chainTricks: ['noir_hurdle', 'noir_shoulder_tuck', 'noir_gargoyle_flip'],
     airTricks: ['noir_grapple_rise'],
     reverseTrick: 'noir_shadow_vault',
@@ -125,24 +140,29 @@ export const JUMP_PROFILES = {
   },
   peter: {
     id: 'peter',
-    groundVy: 10.5,         // crisp veteran Spider-Man spring
-    sprintFwdBoost: 2.6,    // strong forward acrobatic vault
-    chainVyStep: 0.90,      // smooth escalating combo bounce
-    chainFwdStep: 1.32,
-    airVy: 12.3,            // iconic Web-Zip Flip lift
-    airFwd: 9.0,            // nimble classic forward burst
+    groundVy: 12.65,        // crisp veteran Spider-Man spring (~3.3 m)
+    chargeVy: 20.8,         // iconic comic-book Super-Leap (~9.5 m)
+    sprintFwdBoost: 3.2,    // strong forward acrobatic vault
+    chargeFwdBoost: 7.8,
+    chainVyStep: 0.96,      // smooth escalating combo bounce
+    chainFwdStep: 1.48,
+    apexGravity: 0.68,      // signature classic comic-cover hang beat
+    fallGravity: 1.18,
+    airVy: 12.6,            // iconic Web-Zip Flip lift
+    airFwd: 9.4,            // nimble classic forward burst
     airLabel: 'Web-Zip Flip',
-    wallKickVy: 11.8,
-    wallKickPush: 10.8,     // springy Queens rooftop wall rebound
+    wallKickVy: 12.0,
+    wallKickPush: 11.0,     // springy Queens rooftop wall rebound
     holdGravity: 0.66,      // effortless veteran aerial hang
     holdDuration: 0.29,
     airFloatGravity: 0.68,  // clean comic-book pose apex
     airFloatDuration: 0.32,
-    airControl: 21,         // razor-sharp classic mid-air control
-    fovKickGround: 2.3,
+    airControl: 22,         // razor-sharp classic mid-air control
+    fovKickGround: 2.9,
     fovKickAir: 6.4,
     shakeAir: 0.07,
     groundHops: ['peter_spider_hop', 'peter_rooftop_bound'],
+    chargeTrick: 'peter_super_leap',
     chainTricks: ['peter_front_tuck', 'peter_twist_flip'],
     manualTricks: ['peter_backflip', 'peter_front_tuck', 'peter_twist_flip'],
     airTricks: ['peter_web_zip'],
@@ -155,24 +175,29 @@ export const JUMP_PROFILES = {
   },
   incendio: {
     id: 'incendio',
-    groundVy: 10.2,
-    sprintFwdBoost: 2.4,
-    chainVyStep: 0.85,
-    chainFwdStep: 1.2,
-    airVy: 12.3,
-    airFwd: 8.6,
+    groundVy: 12.45,
+    chargeVy: 20.4,
+    sprintFwdBoost: 3.0,
+    chargeFwdBoost: 7.6,
+    chainVyStep: 0.92,
+    chainFwdStep: 1.38,
+    apexGravity: 0.70,
+    fallGravity: 1.18,
+    airVy: 12.5,
+    airFwd: 9.0,
     airLabel: 'Solar Boost',
-    wallKickVy: 11.4,
-    wallKickPush: 10.0,
+    wallKickVy: 11.8,
+    wallKickPush: 10.4,
     holdGravity: 0.68,
     holdDuration: 0.28,
     airFloatGravity: 0.70,
     airFloatDuration: 0.32,
-    airControl: 17,
-    fovKickGround: 2.2,
+    airControl: 18,
+    fovKickGround: 2.8,
     fovKickAir: 6.2,
     shakeAir: 0.08,
     groundHops: ['incendio_spring', 'incendio_stride'],
+    chargeTrick: 'incendio_solar_vault',
     chainTricks: ['incendio_barrel', 'incendio_tuck_spin', 'incendio_flare_flip'],
     airTricks: ['incendio_solar_boost'],
     reverseTrick: 'incendio_ember_backflip',
@@ -203,21 +228,24 @@ const ZERO_JUMP_POSE = {
 // Give the limb springs time to reach the launch pose before the fastest rotation.
 const FRONT_DRIVE = { t: 0.16, flipPitch: 0.38, lArm: -0.38, rArm: -0.64, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.52, rFore: -0.58, lLeg: -1.36, rLeg: -0.65, lLegZ: -0.26, rLegZ: 0.18, lKnee: 1.86, rKnee: 1.32, lFoot: 0.44, rFoot: 0.54, lean: 0.34, headX: 0.12, bob: 0.05 };
 const BACK_DRIVE = { t: 0.16, flipPitch: -0.38, lArm: -2.42, rArm: -2.28, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.52, rFore: -0.58, lLeg: -1.36, rLeg: 0.36, lLegZ: -0.26, rLegZ: 0.18, lKnee: 1.86, rKnee: 0.38, lFoot: 0.44, rFoot: 0.54, lean: -0.24, headX: -0.28, bob: 0.05 };
-const SPIN_DRIVE = { t: 0.16, hipsY: 0.42, lArm: -2.3, rArm: 0.45, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.52, rFore: -0.58, lLeg: -1.36, rLeg: 0.36, lLegZ: -0.26, rLegZ: 0.18, lKnee: 1.86, rKnee: 0.38, lFoot: 0.44, rFoot: 0.54, lean: 0.04, headX: 0.12, bob: 0.05 };
 
-// Gwen leads with a shoulder, folds the trailing heel late, then reaches for the ground.
+// Gwen leads with a long push-off toe extension, suspends cleanly at the apex, then reaches for the ground.
 // Mirror the whole stride so the takeoff can follow either foot of the run.
 const GWEN_READY = {
-  lArm: -1.14, rArm: -0.48, lArmZ: -0.68, rArmZ: 0.54, lFore: -0.66, rFore: -0.87,
-  lLeg: -0.74, rLeg: 0.06, lLegZ: -0.18, rLegZ: 0.12, lKnee: 1.14, rKnee: 0.62,
-  lFoot: 0.08, rFoot: 0.24, lean: 0.18, twist: -0.12, headX: -0.08,
+  lArm: -0.96, rArm: -0.58, lArmZ: -0.74, rArmZ: 0.60, lFore: -0.68, rFore: -0.82,
+  lLeg: -0.62, rLeg: -0.14, lLegZ: -0.18, rLegZ: 0.14, lKnee: 1.06, rKnee: 0.84,
+  lFoot: -0.06, rFoot: 0.14, lean: 0.18, twist: -0.08, headX: 0.08,
 };
 const GWEN_STRIDE = [
-  { t: 0, lArm: 0.42, rArm: -0.8, lArmZ: -0.26, rArmZ: 0.22, lFore: -0.92, rFore: -1.24, lLeg: -0.72, rLeg: 0.42, lKnee: 1.24, rKnee: 0.4, lean: 0.34, twist: 0.14, bob: -0.09 },
-  { t: 0.25, lArm: 0.68, rArm: -1.44, lArmZ: -0.42, rArmZ: 0.24, lFore: -0.54, rFore: -0.82, lLeg: -1.32, rLeg: 0.38, lLegZ: -0.22, rLegZ: 0.08, lKnee: 1.62, rKnee: 0.28, lFoot: 0.1, rFoot: 0.46, lean: 0.22, twist: 0.32, hipsY: -0.17, torsoZ: -0.1, headX: -0.14, bob: 0.04 },
-  { t: 0.52, lArm: 0.12, rArm: -1.6, lArmZ: -0.82, rArmZ: 0.46, lFore: -0.46, rFore: -0.42, lLeg: -1.12, rLeg: 0.06, lLegZ: -0.33, rLegZ: 0.16, lKnee: 1.78, rKnee: 1.16, lFoot: 0.24, rFoot: 0.34, lean: 0.28, twist: 0.08, hipsY: -0.06, torsoZ: -0.16, headX: -0.1, bob: 0.02 },
-  { t: 0.78, lArm: -0.68, rArm: -0.92, lArmZ: -0.88, rArmZ: 0.62, lFore: -0.74, rFore: -0.54, lLeg: -0.64, rLeg: -0.44, lLegZ: -0.2, rLegZ: 0.24, lKnee: 1.02, rKnee: 1.34, lFoot: -0.08, rFoot: 0.22, lean: 0.16, twist: -0.16, hipsY: 0.1, headX: 0.04 },
-  { t: 1, ...GWEN_READY, lLeg: -0.34, rLeg: -0.72, lKnee: 0.6, rKnee: 1.08 },
+  // Explosive push-off extension: back leg drives straight off pointed toes, lead knee punches up
+  { t: 0, lArm: 0.56, rArm: -1.42, lArmZ: -0.32, rArmZ: 0.26, lFore: -0.78, rFore: -0.68, lLeg: -1.16, rLeg: 0.56, lLegZ: -0.18, rLegZ: 0.08, lKnee: 1.48, rKnee: 0.14, lFoot: 0.22, rFoot: 0.68, lean: 0.18, twist: 0.26, headX: -0.14, bob: 0.04 },
+  // Rising stag extension: long balletic split-line, shoulder leading, chin lifted
+  { t: 0.28, lArm: 0.64, rArm: -1.68, lArmZ: -0.52, rArmZ: 0.34, lFore: -0.50, rFore: -0.44, lLeg: -1.42, rLeg: 0.44, lLegZ: -0.24, rLegZ: 0.10, lKnee: 1.72, rKnee: 0.32, lFoot: 0.42, rFoot: 0.66, lean: 0.14, twist: 0.30, hipsY: -0.16, torsoZ: -0.10, headX: -0.14, bob: 0.07 },
+  // Suspended apex: trailing heel folds gracefully late, arms open wide in clean balance
+  { t: 0.56, lArm: -0.12, rArm: -1.48, lArmZ: -0.94, rArmZ: 0.66, lFore: -0.48, rFore: -0.46, lLeg: -1.14, rLeg: -0.06, lLegZ: -0.30, rLegZ: 0.18, lKnee: 1.76, rKnee: 1.32, lFoot: 0.36, rFoot: 0.50, lean: 0.20, twist: 0.04, hipsY: -0.04, torsoZ: -0.12, headX: -0.04, bob: 0.04 },
+  // Descent reach: front foot swings underneath to spot the pavement
+  { t: 0.82, lArm: -0.72, rArm: -0.94, lArmZ: -0.84, rArmZ: 0.66, lFore: -0.72, rFore: -0.58, lLeg: -0.68, rLeg: -0.34, lLegZ: -0.20, rLegZ: 0.20, lKnee: 1.08, rKnee: 1.24, lFoot: -0.12, rFoot: 0.18, lean: 0.20, twist: -0.12, hipsY: 0.06, headX: 0.10, bob: 0.01 },
+  { t: 1, ...GWEN_READY, lLeg: -0.56, rLeg: -0.32, lKnee: 1.04, rKnee: 0.96 },
 ];
 function mirrorStride(pose) {
   const mirrored = {};
@@ -230,20 +258,48 @@ function mirrorStride(pose) {
 }
 const GWEN_SWITCH = GWEN_STRIDE.map(mirrorStride);
 
-// Let the drive knee drop as the trailing heel folds up. The shoulders follow later.
-const PETER_APEX = {
-  t: 0.64, lArm: -0.32, rArm: -1.12, lArmZ: -0.92, rArmZ: 0.68, lFore: -0.86, rFore: -0.54,
-  lLeg: -0.94, rLeg: -0.24, lLegZ: -0.42, rLegZ: 0.28, lKnee: 1.52, rKnee: 1.42,
-  lFoot: 0.08, rFoot: 0.38, lean: 0.24, twist: -0.1, headX: -0.1, bob: 0.02,
-};
-const MILES_APEX = { ...PETER_APEX, lArm: 0.14, rArm: -1.36, lArmZ: -1.12, rLeg: -0.06, rKnee: 1.56, torsoZ: -0.2, twist: -0.22 };
-const NOIR_APEX = { ...PETER_APEX, lArm: -0.54, rArm: -0.86, lArmZ: -0.62, rLeg: -0.68, rKnee: 1.6, lean: 0.36, headX: 0.06 };
-const INCENDIO_APEX = { ...PETER_APEX, lArm: -0.48, rArm: -1.44, rLeg: 0.08, rKnee: 1.18, lean: 0.14, twist: 0.08 };
+// Full-arc character-distinct ground hops (0.0 toe-off -> 0.28 rise -> 0.56 apex -> 0.84 descend -> 1.0 landing-ready)
+const MILES_HOP = [
+  { t: 0.0, lArm: 0.62, rArm: -1.48, lArmZ: -0.36, rArmZ: 0.34, lFore: -0.88, rFore: -0.62, lLeg: -1.12, rLeg: 0.54, lLegZ: -0.24, rLegZ: 0.10, lKnee: 1.48, rKnee: 0.16, lFoot: 0.12, rFoot: 0.56, lean: 0.22, twist: 0.26, headX: -0.12, bob: 0.04 },
+  { t: 0.28, lArm: 0.58, rArm: -1.82, lArmZ: -0.68, rArmZ: 0.40, lFore: -0.76, rFore: -0.52, lLeg: -1.34, rLeg: 0.24, lLegZ: -0.34, rLegZ: 0.16, lKnee: 1.92, rKnee: 0.68, lFoot: 0.24, rFoot: 0.36, lean: 0.18, twist: 0.28, torsoZ: -0.12, hipsY: -0.14, headX: -0.08, lLegY: -0.24, rLegY: 0.08, bob: 0.07 },
+  { t: 0.56, lArm: 0.16, rArm: -1.32, lArmZ: -1.14, rArmZ: 0.72, lFore: -0.92, rFore: -0.58, lLeg: -1.04, rLeg: -0.08, lLegZ: -0.44, rLegZ: 0.26, lKnee: 1.66, rKnee: 1.54, lFoot: 0.10, rFoot: 0.34, lean: 0.20, twist: -0.20, torsoZ: -0.18, hipsY: 0.06, headX: -0.04, lLegY: -0.18, rLegY: 0.14, bob: 0.03 },
+  { t: 0.84, lArm: -0.76, rArm: -0.82, lArmZ: -0.78, rArmZ: 0.76, lFore: -0.74, rFore: -0.78, lLeg: -0.72, rLeg: -0.22, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.24, rKnee: 0.96, lFoot: -0.14, rFoot: 0.10, lean: 0.22, twist: -0.08, torsoZ: -0.05, headX: 0.12, bob: 0.0 },
+  { t: 1.0, lArm: -0.96, rArm: -0.68, lArmZ: -0.56, rArmZ: 0.62, lFore: -0.72, rFore: -0.76, lLeg: -0.62, rLeg: -0.26, lLegZ: -0.22, rLegZ: 0.22, lKnee: 1.12, rKnee: 0.88, lFoot: -0.18, rFoot: -0.12, lean: 0.22, twist: 0, headX: 0.14, bob: 0 },
+];
+const MILES_HOP_ALT = MILES_HOP.map(mirrorStride);
+
+const NOIR_HOP = [
+  { t: 0.0, lArm: 0.64, rArm: -1.04, lArmZ: -0.26, rArmZ: 0.36, lFore: -1.06, rFore: -0.88, lLeg: -1.08, rLeg: 0.50, lLegZ: -0.20, rLegZ: 0.14, lKnee: 1.48, rKnee: 0.22, lFoot: 0.04, rFoot: 0.36, lean: 0.30, twist: 0.18, headX: 0.04, bob: 0.03 },
+  { t: 0.28, lArm: 0.42, rArm: -1.26, lArmZ: -0.46, rArmZ: 0.38, lFore: -0.94, rFore: -1.08, lLeg: -1.26, rLeg: -0.18, lLegZ: -0.32, rLegZ: 0.18, lKnee: 1.84, rKnee: 0.98, lFoot: -0.04, rFoot: 0.18, lean: 0.38, twist: 0.20, headX: 0.12, lLegY: -0.20, rLegY: 0.10, bob: 0.05 },
+  { t: 0.56, lArm: -0.52, rArm: -0.86, lArmZ: -0.58, rArmZ: 0.62, lFore: -1.16, rFore: -1.06, lLeg: -1.10, rLeg: -0.62, lLegZ: -0.34, rLegZ: 0.30, lKnee: 1.76, rKnee: 1.62, lFoot: -0.08, rFoot: 0.06, lean: 0.42, twist: -0.06, headX: 0.12, lLegY: -0.18, rLegY: 0.18, bob: 0.02 },
+  { t: 0.84, lArm: -0.82, rArm: -0.56, lArmZ: -0.54, rArmZ: 0.60, lFore: -1.06, rFore: -0.96, lLeg: -0.78, rLeg: -0.34, lLegZ: -0.28, rLegZ: 0.26, lKnee: 1.32, rKnee: 1.12, lFoot: -0.14, rFoot: -0.08, lean: 0.34, twist: 0, headX: 0.14, bob: 0.0 },
+  { t: 1.0, lArm: -0.94, rArm: -0.54, lArmZ: -0.50, rArmZ: 0.56, lFore: -1.04, rFore: -0.92, lLeg: -0.70, rLeg: -0.28, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.24, rKnee: 1.02, lFoot: -0.16, rFoot: -0.10, lean: 0.30, twist: 0, headX: 0.14, bob: 0 },
+];
+const NOIR_HOP_ALT = NOIR_HOP.map(mirrorStride);
+
+const PETER_HOP = [
+  { t: 0.0, lArm: 0.58, rArm: -1.52, lArmZ: -0.34, rArmZ: 0.32, lFore: -0.82, rFore: -0.56, lLeg: -1.18, rLeg: 0.56, lLegZ: -0.24, rLegZ: 0.12, lKnee: 1.58, rKnee: 0.14, lFoot: 0.24, rFoot: 0.62, lean: 0.22, twist: 0.22, headX: -0.14, bob: 0.04 },
+  // Iconic classic comic Spider-Man vault: lead knee high & turned out, trailing leg long, web wrist ready
+  { t: 0.28, lArm: 0.44, rArm: -1.78, lArmZ: -0.62, rArmZ: 0.38, lFore: -0.76, rFore: -0.54, lLeg: -1.48, rLeg: 0.38, lLegZ: -0.40, rLegZ: 0.18, lKnee: 2.04, rKnee: 0.48, lFoot: 0.40, rFoot: 0.54, lean: 0.28, twist: 0.22, headX: -0.10, lLegY: -0.30, rLegY: 0.12, bob: 0.07 },
+  { t: 0.56, lArm: -0.42, rArm: -1.24, lArmZ: -0.96, rArmZ: 0.76, lFore: -0.84, rFore: -0.56, lLeg: -1.18, rLeg: -0.20, lLegZ: -0.46, rLegZ: 0.32, lKnee: 1.82, rKnee: 1.48, lFoot: 0.22, rFoot: 0.42, lean: 0.30, twist: -0.10, headX: -0.02, lLegY: -0.28, rLegY: 0.20, bob: 0.03 },
+  { t: 0.84, lArm: -0.96, rArm: -0.72, lArmZ: -0.72, rArmZ: 0.72, lFore: -0.72, rFore: -0.76, lLeg: -0.76, rLeg: -0.24, lLegZ: -0.28, rLegZ: 0.24, lKnee: 1.28, rKnee: 0.96, lFoot: -0.14, rFoot: 0.08, lean: 0.24, twist: 0.04, headX: 0.12, lLegY: -0.12, rLegY: 0.10, bob: 0 },
+  { t: 1.0, lArm: -1.04, rArm: -0.68, lArmZ: -0.54, rArmZ: 0.58, lFore: -0.68, rFore: -0.74, lLeg: -0.66, rLeg: -0.26, lLegZ: -0.22, rLegZ: 0.22, lKnee: 1.14, rKnee: 0.88, lFoot: -0.18, rFoot: -0.10, lean: 0.22, twist: 0, headX: 0.14, bob: 0 },
+];
+const PETER_HOP_ALT = PETER_HOP.map(mirrorStride);
+
+const INCENDIO_HOP = [
+  { t: 0.0, lArm: 0.56, rArm: -1.46, lArmZ: -0.34, rArmZ: 0.34, lFore: -0.74, rFore: -0.54, lLeg: -1.14, rLeg: 0.54, lLegZ: -0.22, rLegZ: 0.12, lKnee: 1.50, rKnee: 0.16, lFoot: 0.22, rFoot: 0.58, lean: 0.20, twist: 0.22, headX: -0.12, bob: 0.04 },
+  { t: 0.28, lArm: 0.48, rArm: -1.78, lArmZ: -0.60, rArmZ: 0.38, lFore: -0.68, rFore: -0.50, lLeg: -1.36, rLeg: 0.30, lLegZ: -0.34, rLegZ: 0.14, lKnee: 1.86, rKnee: 0.52, lFoot: 0.38, rFoot: 0.48, lean: 0.18, twist: 0.22, headX: -0.08, lLegY: -0.22, rLegY: 0.10, bob: 0.07 },
+  { t: 0.56, lArm: -0.46, rArm: -1.36, lArmZ: -0.92, rArmZ: 0.72, lFore: -0.76, rFore: -0.52, lLeg: -1.02, rLeg: -0.08, lLegZ: -0.38, rLegZ: 0.26, lKnee: 1.58, rKnee: 1.28, lFoot: 0.20, rFoot: 0.38, lean: 0.20, twist: 0.06, headX: -0.02, lLegY: -0.16, rLegY: 0.14, bob: 0.03 },
+  { t: 0.84, lArm: -0.94, rArm: -0.76, lArmZ: -0.68, rArmZ: 0.68, lFore: -0.66, rFore: -0.70, lLeg: -0.68, rLeg: -0.22, lLegZ: -0.24, rLegZ: 0.22, lKnee: 1.16, rKnee: 0.90, lFoot: -0.12, rFoot: 0.06, lean: 0.20, twist: 0, headX: 0.10, bob: 0 },
+  { t: 1.0, lArm: -1.04, rArm: -0.72, lArmZ: -0.52, rArmZ: 0.56, lFore: -0.62, rFore: -0.68, lLeg: -0.60, rLeg: -0.24, lLegZ: -0.20, rLegZ: 0.20, lKnee: 1.08, rKnee: 0.86, lFoot: -0.16, rFoot: -0.10, lean: 0.18, twist: 0, headX: 0.12, bob: 0 },
+];
+const INCENDIO_HOP_ALT = INCENDIO_HOP.map(mirrorStride);
 
 // ===========================================================================
 // Keyframed 3D Jump Tricks
 // Each trick has:
-//   id, char, kind ('ground'|'chain'|'air'|'wall'|'leap'|'boost'), label, duration (s),
+//   id, char, kind ('ground'|'charge'|'chain'|'air'|'wall'|'leap'|'boost'), label, duration (s),
 //   w (spring stiffness), z (damping),
 //   vfx ('pop'|'ring'|'burst'|'silk'|'venom'|'shadow'|'flare'),
 //   keys: [ { t: 0..1, ...poseOverrides } ]
@@ -254,38 +310,43 @@ export const JUMP_TRICKS = {
   // -------------------------------------------------------------------------
   miles_pop: {
     id: 'miles_pop', char: 'miles', kind: 'ground',
-    label: 'Parkour Pop', duration: 0.52, w: 22, z: 0.78,
+    label: 'Parkour Pop', duration: 0.86, w: 22, z: 0.78,
     vfx: 'pop',
-    keys: [
-      // Coiled sneaker push-off
-      { t: 0.0, lArm: 0.42, rArm: -1.25, lArmZ: -0.28, rArmZ: 0.30, lFore: -0.95, rFore: -0.75, lLeg: -0.85, rLeg: 0.42, lKnee: 1.42, rKnee: 0.28, lFoot: -0.1, rFoot: 0.45, lean: 0.22, twist: 0.24, bob: -0.12 },
-      // Loose asymmetric knee tuck, relaxed trailing arm, casual street poise
-      { t: 0.34, lArm: 0.58, rArm: -1.78, lArmZ: -0.54, rArmZ: 0.32, lFore: -0.72, rFore: -0.56, lLeg: -1.28, rLeg: 0.22, lLegZ: -0.34, rLegZ: 0.12, lKnee: 1.85, rKnee: 0.62, lFoot: 0.28, rFoot: 0.32, lean: 0.18, twist: 0.24, torsoZ: -0.1, bob: 0.05, headX: -0.08, lLegY: -0.24, rLegY: 0.08 },
-      MILES_APEX,
-      { t: 1.0, lArm: -1.18, rArm: -0.72, lArmZ: -0.40, rArmZ: 0.50, lFore: -0.45, rFore: -0.58, lLeg: -0.55, rLeg: 0.25, lKnee: 0.85, rKnee: 0.40, lFoot: 0.12, rFoot: 0.16, lean: 0.12, twist: 0, bob: 0 },
-    ],
+    keys: MILES_HOP,
   },
   miles_skip_hop: {
     id: 'miles_skip_hop', char: 'miles', kind: 'ground',
-    label: 'Street Stride', duration: 0.52, w: 22, z: 0.78,
+    label: 'Street Stride', duration: 0.86, w: 22, z: 0.78,
     vfx: 'pop',
+    keys: MILES_HOP_ALT,
+  },
+  miles_venom_vault: {
+    id: 'miles_venom_vault', char: 'miles', kind: 'charge',
+    label: 'Venom Catapult', duration: 1.08, w: 25, z: 0.74,
+    vfx: 'venom',
     keys: [
-      // Opposite-lead springy hop so consecutive jumps feel natural & loose
-      { t: 0.0, lArm: -1.18, rArm: 0.40, lArmZ: -0.26, rArmZ: 0.30, lFore: -0.75, rFore: -0.95, lLeg: 0.40, rLeg: -0.82, lKnee: 0.30, rKnee: 1.38, lFoot: 0.42, rFoot: -0.08, lean: 0.20, twist: -0.22, bob: -0.11 },
-      { t: 0.34, lArm: -1.78, rArm: 0.58, lArmZ: -0.32, rArmZ: 0.54, lFore: -0.56, rFore: -0.72, lLeg: 0.26, rLeg: -1.22, lLegZ: -0.12, rLegZ: 0.34, lKnee: 0.58, rKnee: 1.78, lFoot: 0.3, rFoot: 0.28, lean: 0.16, twist: -0.24, torsoZ: 0.1, bob: 0.05, headX: -0.06, lLegY: -0.08, rLegY: 0.24 },
-      mirrorStride(MILES_APEX),
-      { t: 1.0, lArm: -1.15, rArm: -0.75, lArmZ: -0.40, rArmZ: 0.50, lFore: -0.45, rFore: -0.58, lLeg: -0.50, rLeg: 0.24, lKnee: 0.80, rKnee: 0.42, lFoot: 0.12, rFoot: 0.16, lean: 0.12, twist: 0, bob: 0 },
+      // Explosive upward rocket launch off sneakers (zero vertical spin)
+      { t: 0.0, flipPitch: 0, lArm: -2.38, rArm: -2.08, lArmZ: -0.34, rArmZ: 0.38, lFore: -0.36, rFore: -0.48, lLeg: -0.92, rLeg: 0.58, lLegZ: -0.24, rLegZ: 0.14, lKnee: 1.24, rKnee: 0.14, lFoot: 0.34, rFoot: 0.66, lean: -0.06, headX: -0.20, bob: 0.08 },
+      // Iconic loose Spider-Verse mid-air parkour crouch-vault: chest pitched forward, wide asymmetric knees
+      { t: 0.28, flipPitch: 0.36, bodyRoll: -0.16, lArm: -1.68, rArm: 0.58, lArmZ: -0.54, rArmZ: 0.88, lFore: -0.58, rFore: -0.74, lLeg: -1.58, rLeg: -0.46, lLegZ: -0.46, rLegZ: 0.36, lKnee: 2.14, rKnee: 1.48, lFoot: 0.38, rFoot: 0.44, lean: 0.44, twist: 0.24, torsoZ: -0.14, headX: -0.14, lLegY: -0.34, rLegY: 0.22, bob: 0.10 },
+      // Suspended Brooklyn swagger at apex
+      { t: 0.58, flipPitch: 0.16, bodyRoll: -0.06, lArm: -0.52, rArm: -1.36, lArmZ: -1.04, rArmZ: 0.76, lFore: -0.82, rFore: -0.54, lLeg: -1.32, rLeg: -0.34, lLegZ: -0.44, rLegZ: 0.32, lKnee: 1.88, rKnee: 1.54, lFoot: 0.22, rFoot: 0.36, lean: 0.34, twist: -0.18, torsoZ: -0.12, headX: -0.04, lLegY: -0.26, rLegY: 0.20, bob: 0.05 },
+      // Unfold gracefully into a street-ready drop
+      { t: 0.84, flipPitch: 0, bodyRoll: 0, lArm: -0.96, rArm: -0.72, lArmZ: -0.76, rArmZ: 0.78, lFore: -0.74, rFore: -0.80, lLeg: -0.84, rLeg: -0.22, lLegZ: -0.28, rLegZ: 0.24, lKnee: 1.34, rKnee: 0.96, lFoot: -0.12, rFoot: 0.12, lean: 0.24, twist: -0.06, headX: 0.14, bob: 0.01 },
+      { t: 1.0, flipPitch: 0, bodyRoll: 0, lArm: -1.00, rArm: -0.68, lArmZ: -0.58, rArmZ: 0.64, lFore: -0.76, rFore: -0.82, lLeg: -0.68, rLeg: -0.26, lLegZ: -0.22, rLegZ: 0.22, lKnee: 1.18, rKnee: 0.90, lFoot: -0.18, rFoot: -0.10, lean: 0.22, twist: 0, headX: 0.16, bob: 0 },
     ],
   },
   miles_vault_twist: {
     id: 'miles_vault_twist', char: 'miles', kind: 'chain',
-    label: 'Parkour 360', duration: 0.62, w: 26, z: 0.75,
+    label: 'Brooklyn Webster', duration: 0.64, w: 28, z: 0.75,
     vfx: 'venom',
     keys: [
-      { t: 0.0, hipsY: 0, lArm: -1.05, rArm: 0.48, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.95, rFore: -0.95, lLeg: -1.02, rLeg: 0.32, lKnee: 1.55, rKnee: 0.42, lean: 0.24, bodyRoll: 0.10, bob: -0.10 },
-      { t: 0.38, hipsY: Math.PI * 0.96, lArm: -0.68, rArm: -1.68, lArmZ: -0.92, rArmZ: 0.58, lFore: -0.92, rFore: -0.48, lLeg: -1.42, rLeg: -0.42, lLegZ: -0.22, rLegZ: 0.20, lKnee: 2.02, rKnee: 1.18, lFoot: 0.40, rFoot: 0.36, lean: 0.22, bodyRoll: 0.32, bob: 0.10 },
-      { t: 0.74, hipsY: TAU * 0.93, lArm: -1.35, rArm: -0.88, lArmZ: -0.72, rArmZ: 0.80, lFore: -0.38, rFore: -0.55, lLeg: -0.85, rLeg: 0.24, lKnee: 1.28, rKnee: 0.45, lFoot: 0.20, rFoot: 0.24, lean: 0.14, bodyRoll: 0.12, bob: 0.04 },
-      { t: 1.0, hipsY: TAU, lArm: -1.12, rArm: -0.82, lArmZ: -0.44, rArmZ: 0.50, lFore: -0.42, rFore: -0.48, lLeg: -0.48, rLeg: 0.22, lKnee: 0.78, rKnee: 0.38, lean: 0.10, bodyRoll: 0, bob: 0 },
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.45, rArm: 0.45, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.78, rFore: -0.85, lLeg: -1.08, rLeg: 0.46, lKnee: 1.55, rKnee: 0.34, lean: 0.28, bob: 0.02 },
+      // Compact off-axis parkour Webster front tuck over the shoulder
+      { ...FRONT_DRIVE, bodyRoll: 0.22 },
+      { t: 0.42, flipPitch: Math.PI * 1.02, bodyRoll: 0.38, lArm: -0.74, rArm: -0.62, lArmZ: -0.24, rArmZ: 0.24, lFore: -1.68, rFore: -1.58, lLeg: -1.78, rLeg: -1.46, lLegZ: -0.26, rLegZ: 0.22, lKnee: 2.26, rKnee: 1.98, lFoot: 0.42, rFoot: 0.40, lean: 0.54, headX: 0.28, bob: 0.08 },
+      { t: 0.76, flipPitch: Math.PI * 1.90, bodyRoll: 0.14, lArm: -1.32, rArm: -0.68, lArmZ: -0.76, rArmZ: 0.82, lFore: -0.46, rFore: -0.66, lLeg: -1.04, rLeg: 0.16, lKnee: 1.48, rKnee: 0.56, lFoot: 0.16, rFoot: 0.24, lean: 0.22, headX: -0.06, bob: 0.03 },
+      { t: 1.0, flipPitch: TAU, bodyRoll: 0, lArm: -1.04, rArm: -0.74, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.66, rFore: -0.72, lLeg: -0.64, rLeg: -0.18, lKnee: 1.10, rKnee: 0.80, lean: 0.20, headX: 0.10, bob: 0 },
     ],
   },
   miles_side_flip: {
@@ -313,16 +374,18 @@ export const JUMP_TRICKS = {
   },
   miles_venom_leap: {
     id: 'miles_venom_leap', char: 'miles', kind: 'air',
-    label: 'Venom Leap', duration: 0.68, w: 30, z: 0.74,
+    label: 'Venom Leap', duration: 0.78, w: 28, z: 0.74,
     vfx: 'venom',
     keys: [
-      // Tight bio-electric gather
-      { t: 0.0, flipPitch: 0, hipsY: 0, lArm: -0.82, rArm: -0.82, lArmZ: 0.38, rArmZ: -0.38, lFore: -1.55, rFore: -1.55, lLeg: -1.32, rLeg: -1.12, lKnee: 1.92, rKnee: 1.75, lean: 0.44, bob: -0.18 },
-      // Punchy parkour upward surge: lead knee driving high, natural athletic arm reach
-      { ...SPIN_DRIVE, hipsY: 0.28, flipPitch: 0.1 },
-      { t: 0.32, flipPitch: Math.PI * 0.10, hipsY: Math.PI * 0.48, lArm: -2.25, rArm: 0.48, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.32, rFore: -0.82, lLeg: -1.42, rLeg: 0.52, lLegZ: -0.24, rLegZ: 0.2, lKnee: 1.92, rKnee: 0.4, lFoot: 0.42, rFoot: 0.48, lean: -0.12, twist: 0.34, bob: 0.14 },
-      { t: 0.64, flipPitch: 0, hipsY: Math.PI * 1.68, lArm: -1.55, rArm: -0.88, lArmZ: -0.88, rArmZ: 0.90, lFore: -0.40, rFore: -0.56, lLeg: -1.12, rLeg: 0.30, lLegZ: -0.20, rLegZ: 0.20, lKnee: 1.52, rKnee: 0.52, lFoot: 0.24, rFoot: 0.30, lean: 0.16, twist: -0.18, bob: 0.06 },
-      { t: 1.0, flipPitch: 0, hipsY: TAU, lArm: -1.18, rArm: -0.84, lArmZ: -0.46, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.54, rLeg: 0.24, lKnee: 0.85, rKnee: 0.38, lean: 0.12, twist: 0, bob: 0 },
+      // Tight bio-electric mid-air gather (explosive coil, zero ballerina spin)
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -0.86, rArm: -0.86, lArmZ: 0.32, rArmZ: -0.32, lFore: -1.58, rFore: -1.58, lLeg: -1.38, rLeg: -1.14, lLegZ: -0.24, rLegZ: 0.22, lKnee: 1.98, rKnee: 1.78, lean: 0.52, bob: -0.10 },
+      // Bio-electric Venom blast surge: chest pitched forward, lead knee punched high, back arm whipped wide
+      { t: 0.26, flipPitch: 0.42, bodyRoll: -0.16, lArm: -1.82, rArm: 0.64, lArmZ: -0.46, rArmZ: 0.92, lFore: -0.48, rFore: -0.68, lLeg: -1.58, rLeg: 0.22, lLegZ: -0.42, rLegZ: 0.24, lKnee: 2.12, rKnee: 1.18, lFoot: 0.36, rFoot: 0.48, lean: 0.46, twist: 0.28, torsoZ: -0.14, headX: -0.16, lLegY: -0.32, rLegY: 0.18, bob: 0.12 },
+      // Iconic loose Spider-Verse crouch-soar across the apex
+      { t: 0.58, flipPitch: 0.18, bodyRoll: -0.06, lArm: -0.58, rArm: -1.34, lArmZ: -0.98, rArmZ: 0.78, lFore: -0.78, rFore: -0.56, lLeg: -1.30, rLeg: -0.36, lLegZ: -0.42, rLegZ: 0.30, lKnee: 1.88, rKnee: 1.56, lFoot: 0.20, rFoot: 0.34, lean: 0.36, twist: -0.18, torsoZ: -0.10, headX: -0.04, lLegY: -0.24, rLegY: 0.18, bob: 0.06 },
+      // Clean athletic landing/swing-ready unfold
+      { t: 0.84, flipPitch: 0, bodyRoll: 0, lArm: -0.98, rArm: -0.74, lArmZ: -0.72, rArmZ: 0.74, lFore: -0.72, rFore: -0.78, lLeg: -0.84, rLeg: -0.24, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.34, rKnee: 0.98, lFoot: -0.10, rFoot: 0.10, lean: 0.24, twist: -0.06, headX: 0.12, bob: 0.01 },
+      { t: 1.0, flipPitch: 0, bodyRoll: 0, lArm: -1.04, rArm: -0.72, lArmZ: -0.54, rArmZ: 0.60, lFore: -0.74, rFore: -0.78, lLeg: -0.68, rLeg: -0.24, lLegZ: -0.22, rLegZ: 0.22, lKnee: 1.16, rKnee: 0.88, lFoot: -0.14, rFoot: -0.08, lean: 0.20, twist: 0, headX: 0.12, bob: 0 },
     ],
   },
   miles_venom_flip: {
@@ -343,9 +406,9 @@ export const JUMP_TRICKS = {
     label: 'Wall Rebound', duration: 0.58, w: 28, z: 0.75,
     vfx: 'venom',
     keys: [
-      { t: 0.0, hipsY: 0, bodyRoll: -0.36, lArm: -1.48, rArm: 0.35, lArmZ: -0.72, rArmZ: 0.68, lFore: -0.45, rFore: -1.1, lLeg: -1.15, rLeg: 0.58, lKnee: 1.65, rKnee: 0.28, lean: -0.12, twist: -0.42 },
-      { t: 0.46, hipsY: Math.PI, bodyRoll: 0.28, lArm: -0.68, rArm: -1.62, lArmZ: -0.92, rArmZ: 0.82, lFore: -0.72, rFore: -0.38, lLeg: -1.35, rLeg: -0.30, lKnee: 1.85, rKnee: 0.95, lFoot: 0.40, rFoot: 0.40, lean: 0.18, twist: 0.26 },
-      { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -1.15, rArm: -0.85, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.50, rLeg: 0.22, lKnee: 0.78, rKnee: 0.38, lean: 0.10, twist: 0 },
+      { t: 0.0, bodyRoll: -0.42, hipsY: -0.32, lArm: -1.52, rArm: 0.48, lArmZ: -0.68, rArmZ: 0.72, lFore: -0.45, rFore: -1.04, lLeg: -1.24, rLeg: 0.58, lKnee: 1.72, rKnee: 0.24, lean: 0.16, twist: -0.36 },
+      { t: 0.46, bodyRoll: 0.22, hipsY: 0.24, lArm: -0.62, rArm: -1.56, lArmZ: -0.88, rArmZ: 0.74, lFore: -0.78, rFore: -0.46, lLeg: -1.42, rLeg: -0.28, lLegZ: -0.34, rLegZ: 0.22, lKnee: 1.94, rKnee: 1.18, lFoot: 0.34, rFoot: 0.38, lean: 0.32, twist: 0.26 },
+      { t: 1.0, bodyRoll: 0, hipsY: 0, lArm: -1.06, rArm: -0.78, lArmZ: -0.52, rArmZ: 0.56, lFore: -0.62, rFore: -0.68, lLeg: -0.64, rLeg: -0.14, lKnee: 1.08, rKnee: 0.76, lean: 0.18, twist: 0 },
     ],
   },
   miles_wall_pop: {
@@ -364,11 +427,26 @@ export const JUMP_TRICKS = {
   // -------------------------------------------------------------------------
   gwen_stride_hop: {
     id: 'gwen_stride_hop', char: 'gwen', kind: 'ground',
-    label: 'Quick Stride', duration: 0.56, w: 26, z: 0.72, vfx: 'silk', keys: GWEN_STRIDE,
+    label: 'Quick Stride', duration: 0.90, w: 24, z: 0.74, vfx: 'silk', keys: GWEN_STRIDE,
   },
   gwen_switch_hop: {
     id: 'gwen_switch_hop', char: 'gwen', kind: 'ground',
-    label: 'Light Switch', duration: 0.56, w: 26, z: 0.72, vfx: 'silk', keys: GWEN_SWITCH,
+    label: 'Light Switch', duration: 0.90, w: 24, z: 0.74, vfx: 'silk', keys: GWEN_SWITCH,
+  },
+  gwen_silk_soar: {
+    id: 'gwen_silk_soar', char: 'gwen', kind: 'charge',
+    label: 'Silk Bound', duration: 1.14, w: 24, z: 0.72, vfx: 'silk',
+    keys: [
+      // Long soaring balletic push-off
+      { t: 0.0, lArm: -2.35, rArm: -1.95, lArmZ: -0.42, rArmZ: 0.54, lFore: -0.28, rFore: -0.34, lLeg: -0.96, rLeg: 0.64, lLegZ: -0.16, rLegZ: 0.10, lKnee: 1.18, rKnee: 0.12, lFoot: 0.66, rFoot: 0.78, lean: -0.14, twist: 0.16, headX: -0.20, bob: 0.08 },
+      // Extended grand stag leap rising cleanly
+      { t: 0.30, lArm: -1.78, rArm: 0.36, lArmZ: -0.82, rArmZ: 0.88, lFore: -0.32, rFore: -0.42, lLeg: -1.46, rLeg: 0.58, lLegZ: -0.24, rLegZ: 0.14, lKnee: 1.88, rKnee: 0.24, lFoot: 0.72, rFoot: 0.82, lean: -0.06, twist: 0.28, torsoZ: -0.12, headX: -0.16, bob: 0.10 },
+      // Weightless suspended stag tuck at apex
+      { t: 0.58, lArm: -0.74, rArm: -1.42, lArmZ: -1.16, rArmZ: 0.98, lFore: -0.42, rFore: -0.46, lLeg: -1.24, rLeg: -0.14, lLegZ: -0.34, rLegZ: 0.22, lKnee: 1.92, rKnee: 1.56, lFoot: 0.60, rFoot: 0.68, lean: 0.16, twist: -0.14, torsoZ: 0.08, headX: -0.04, bob: 0.05 },
+      // Graceful descent preparation
+      { t: 0.84, lArm: -0.84, rArm: -0.78, lArmZ: -0.84, rArmZ: 0.72, lFore: -0.68, rFore: -0.62, lLeg: -0.72, rLeg: -0.26, lLegZ: -0.20, rLegZ: 0.20, lKnee: 1.18, rKnee: 1.06, lFoot: -0.08, rFoot: 0.20, lean: 0.20, twist: -0.08, headX: 0.10, bob: 0.01 },
+      { t: 1.0, ...GWEN_READY, lLeg: -0.58, rLeg: -0.30, lKnee: 1.06, rKnee: 0.94 },
+    ],
   },
   gwen_half_turn: {
     id: 'gwen_half_turn', char: 'gwen', kind: 'chain',
@@ -394,13 +472,13 @@ export const JUMP_TRICKS = {
   },
   gwen_aerial_turn: {
     id: 'gwen_aerial_turn', char: 'gwen', kind: 'chain',
-    label: 'Aerial Turn', duration: 0.7, w: 27, z: 0.74, vfx: 'silk',
+    label: 'Aerial Tuck', duration: 0.70, w: 27, z: 0.74, vfx: 'silk',
     keys: [
       GWEN_STRIDE[0],
-      { ...SPIN_DRIVE, lArm: -1.32, twist: 0.44, bodyRoll: -0.18 },
-      { t: 0.45, hipsY: 3.6, bodyRoll: -0.48, lArm: -0.48, rArm: -1.14, lArmZ: -0.3, rArmZ: 0.28, lFore: -1.36, rFore: -1.06, lLeg: -0.66, rLeg: -1.48, lLegZ: -0.16, rLegZ: 0.26, lKnee: 1.42, rKnee: 1.92, lFoot: 0.36, rFoot: 0.18, lean: 0.42, twist: 0.24, headY: 0.35 },
-      { ...GWEN_SWITCH[3], hipsY: 6.04, twist: -0.32, lArm: -1.36, rArm: 0.26 },
-      { t: 1, ...GWEN_READY, hipsY: TAU },
+      { ...FRONT_DRIVE, bodyRoll: -0.24 },
+      { t: 0.45, flipPitch: Math.PI * 1.04, bodyRoll: -0.56, lArm: -0.64, rArm: -0.96, lArmZ: -0.28, rArmZ: 0.28, lFore: -1.44, rFore: -1.32, lLeg: -1.52, rLeg: -1.68, lLegZ: -0.20, rLegZ: 0.24, lKnee: 2.04, rKnee: 2.18, lFoot: 0.42, rFoot: 0.36, lean: 0.48, twist: 0.22, headX: 0.20 },
+      { ...GWEN_SWITCH[3], flipPitch: 5.96, bodyRoll: -0.12, lArm: -1.36, rArm: 0.26 },
+      { t: 1, ...GWEN_READY, flipPitch: TAU, bodyRoll: 0 },
     ],
   },
   gwen_silk_vault: {
@@ -432,11 +510,10 @@ export const JUMP_TRICKS = {
     label: 'Silk Rebound', duration: 0.60, w: 28, z: 0.74,
     vfx: 'silk',
     keys: [
-      { ...GWEN_STRIDE[0], bodyRoll: 0.28, rArm: -1.86 },
-      { ...GWEN_STRIDE[1], hipsY: 0.86, bodyRoll: 0.12, twist: 0.4 },
-      { ...GWEN_SWITCH[2], hipsY: 3.92, bodyRoll: -0.32, lArm: -0.88, rArm: -0.24, rKnee: 1.92, lean: 0.38 },
-      { ...GWEN_SWITCH[3], hipsY: 5.94, lArm: -1.38 },
-      { t: 1, ...GWEN_READY, hipsY: TAU },
+      { ...GWEN_STRIDE[0], bodyRoll: 0.38, hipsY: 0.32, rArm: -1.86 },
+      { ...GWEN_STRIDE[1], bodyRoll: -0.26, hipsY: -0.28, lArm: -0.88, rArm: -1.42, twist: 0.36 },
+      { ...GWEN_SWITCH[2], bodyRoll: -0.12, hipsY: -0.10, lArm: -0.82, rArm: -0.54, rKnee: 1.88, lean: 0.34 },
+      { t: 1, ...GWEN_READY, bodyRoll: 0, hipsY: 0 },
     ],
   },
   gwen_wall_vault: {
@@ -456,27 +533,30 @@ export const JUMP_TRICKS = {
   // -------------------------------------------------------------------------
   noir_prowl: {
     id: 'noir_prowl', char: 'noir', kind: 'ground',
-    label: 'Rooftop Prowl', duration: 0.54, w: 22, z: 0.82,
+    label: 'Rooftop Prowl', duration: 0.86, w: 21, z: 0.82,
     vfx: 'shadow',
-    keys: [
-      // Heavy coiled launch, elbows tight, chin low (no theatrical hat-touch every hop)
-      { t: 0, lArm: 0.62, rArm: -0.74, lArmZ: -0.24, rArmZ: 0.38, lFore: -1.18, rFore: -0.95, lLeg: -0.88, rLeg: 0.48, lKnee: 1.38, rKnee: 0.38, lFoot: -0.08, rFoot: 0.28, lean: 0.3, bob: -0.15, headX: 0.1 },
-      // Compact brooding airborne crouch
-      { t: 0.34, lArm: 0.48, rArm: -1.22, lArmZ: -0.54, rArmZ: 0.32, lFore: -0.72, rFore: -1.1, lLeg: -1.16, rLeg: -0.42, lLegZ: -0.34, rLegZ: 0.12, lKnee: 1.7, rKnee: 1.02, lFoot: -0.06, rFoot: 0.14, lean: 0.34, twist: 0.24, bob: 0.04, headX: 0.14, lLegY: -0.24, rLegY: 0.08 },
-      NOIR_APEX,
-      { t: 1.0, lArm: -0.92, rArm: -0.45, lArmZ: -0.42, rArmZ: 0.52, lFore: -0.88, rFore: -0.78, lLeg: -0.62, rLeg: 0.16, lKnee: 0.98, rKnee: 0.54, lean: 0.24, twist: 0, bob: 0, headX: 0.08 },
-    ],
+    keys: NOIR_HOP,
   },
   noir_stalk_step: {
     id: 'noir_stalk_step', char: 'noir', kind: 'ground',
-    label: 'Alley Bound', duration: 0.54, w: 22, z: 0.82,
+    label: 'Alley Bound', duration: 0.86, w: 21, z: 0.82,
+    vfx: 'shadow',
+    keys: NOIR_HOP_ALT,
+  },
+  noir_gargoyle_leap: {
+    id: 'noir_gargoyle_leap', char: 'noir', kind: 'charge',
+    label: 'Gargoyle Vault', duration: 1.12, w: 22, z: 0.82,
     vfx: 'shadow',
     keys: [
-      // Long low-profile gap-clearing bound
-      { t: 0, lArm: -0.74, rArm: 0.62, lArmZ: -0.32, rArmZ: 0.28, lFore: -0.92, rFore: -1.15, lLeg: 0.46, rLeg: -0.86, lKnee: 0.4, rKnee: 1.34, lFoot: 0.26, rFoot: -0.08, lean: 0.32, bob: -0.14, headX: 0.1 },
-      { t: 0.34, lArm: -1.22, rArm: 0.48, lArmZ: -0.32, rArmZ: 0.54, lFore: -1.1, rFore: -0.72, lLeg: -0.22, rLeg: -1.12, lLegZ: -0.12, rLegZ: 0.34, lKnee: 0.88, rKnee: 1.64, lFoot: 0.12, rFoot: -0.06, lean: 0.36, twist: -0.24, bob: 0.03, headX: 0.14, lLegY: -0.08, rLegY: 0.24 },
-      mirrorStride(NOIR_APEX),
-      { t: 1.0, lArm: -0.92, rArm: -0.45, lArmZ: -0.42, rArmZ: 0.52, lFore: -0.88, rFore: -0.78, lLeg: -0.62, rLeg: 0.16, lKnee: 0.98, rKnee: 0.54, lean: 0.24, twist: 0, bob: 0, headX: 0.08 },
+      // Heavy vertical rooftop push-off, trenchcoat flaring back
+      { t: 0.0, lArm: -2.18, rArm: -1.86, lArmZ: -0.36, rArmZ: 0.42, lFore: -0.68, rFore: -0.74, lLeg: -1.04, rLeg: 0.48, lLegZ: -0.24, rLegZ: 0.18, lKnee: 1.46, rKnee: 0.22, lFoot: 0.12, rFoot: 0.38, lean: 0.16, headX: -0.10, bob: 0.06 },
+      // Brooding gargoyle climb: driving knee high, arms wide like dark wings
+      { t: 0.30, lArm: -0.96, rArm: -1.24, lArmZ: -0.96, rArmZ: 1.02, lFore: -0.98, rFore: -0.94, lLeg: -1.46, rLeg: -0.44, lLegZ: -0.36, rLegZ: 0.26, lKnee: 1.98, rKnee: 1.24, lFoot: -0.04, rFoot: 0.14, lean: 0.38, twist: 0.14, headX: 0.12, lLegY: -0.22, rLegY: 0.16, bob: 0.08 },
+      // Compact predatory apex crouch poised to drop onto any rooftop
+      { t: 0.58, lArm: -0.72, rArm: -0.64, lArmZ: -0.78, rArmZ: 0.82, lFore: -1.24, rFore: -1.16, lLeg: -1.38, rLeg: -1.04, lLegZ: -0.38, rLegZ: 0.36, lKnee: 2.02, rKnee: 1.82, lFoot: -0.10, rFoot: -0.06, lean: 0.52, twist: -0.08, headX: 0.18, lLegY: -0.24, rLegY: 0.24, bob: 0.04 },
+      // Unfold slightly into heavy 3-point landing readiness
+      { t: 0.84, lArm: -0.92, rArm: -0.48, lArmZ: -0.58, rArmZ: 0.66, lFore: -1.02, rFore: -0.94, lLeg: -0.92, rLeg: -0.44, lLegZ: -0.30, rLegZ: 0.28, lKnee: 1.48, rKnee: 1.22, lFoot: -0.16, rFoot: -0.10, lean: 0.40, headX: 0.16, bob: 0 },
+      { t: 1.0, lArm: -0.96, rArm: -0.52, lArmZ: -0.50, rArmZ: 0.58, lFore: -1.02, rFore: -0.90, lLeg: -0.74, rLeg: -0.32, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.28, rKnee: 1.08, lFoot: -0.18, rFoot: -0.12, lean: 0.32, headX: 0.14, bob: 0 },
     ],
   },
   noir_hurdle: {
@@ -528,15 +608,16 @@ export const JUMP_TRICKS = {
   },
   noir_grapple_rise: {
     id: 'noir_grapple_rise', char: 'noir', kind: 'air',
-    label: 'Gargoyle Rise', duration: 0.66, w: 26, z: 0.80,
+    label: 'Gargoyle Rise', duration: 0.74, w: 25, z: 0.80,
     vfx: 'shadow',
     keys: [
-      // Direct heavy vertical hoist & tight pivot — zero flash, pure force
-      { t: 0.0, hipsY: 0, lArm: -2.55, rArm: 0.45, lArmZ: -0.14, rArmZ: 0.45, lFore: -0.25, rFore: -1.15, lLeg: -0.85, rLeg: 0.42, lKnee: 1.25, rKnee: 0.45, lean: 0.08, bob: -0.12 },
-      SPIN_DRIVE,
-      { t: 0.40, hipsY: Math.PI * 0.95, lArm: -0.95, rArm: -0.85, lArmZ: -0.45, rArmZ: 0.52, lFore: -1.35, rFore: -1.25, lLeg: -1.35, rLeg: -0.78, lKnee: 1.92, rKnee: 1.42, lean: 0.34, bob: 0.12 },
-      { t: 0.74, hipsY: TAU * 0.94, lArm: -1.05, rArm: -0.65, lArmZ: -0.60, rArmZ: 0.65, lFore: -1.05, rFore: -0.95, lLeg: -1.12, rLeg: -0.35, lKnee: 1.62, rKnee: 0.95, lean: 0.36, headX: 0.16, bob: 0.06 },
-      { t: 1.0, hipsY: TAU, lArm: -0.92, rArm: -0.52, lArmZ: -0.50, rArmZ: 0.58, lFore: -0.88, rFore: -0.78, lLeg: -0.68, rLeg: 0.10, lKnee: 1.02, rKnee: 0.54, lean: 0.26, headX: 0.10, bob: 0 },
+      // Direct heavy vertical hoist — grappling arm reaches high, zero ballerina spin
+      { t: 0.0, flipPitch: 0, lArm: -2.48, rArm: 0.48, lArmZ: -0.18, rArmZ: 0.48, lFore: -0.28, rFore: -1.12, lLeg: -0.96, rLeg: 0.44, lKnee: 1.42, rKnee: 0.38, lean: 0.14, bob: -0.06 },
+      // Heavy forward-pitched gargoyle surge: driving knee high, brooding compact silhouette
+      { t: 0.28, flipPitch: 0.34, lArm: -1.42, rArm: 0.38, lArmZ: -0.68, rArmZ: 0.82, lFore: -0.96, rFore: -1.08, lLeg: -1.52, rLeg: -0.46, lLegZ: -0.36, rLegZ: 0.28, lKnee: 2.04, rKnee: 1.32, lFoot: -0.04, rFoot: 0.14, lean: 0.44, twist: 0.22, headX: 0.12, bob: 0.10 },
+      // Compact predatory apex crouch ready to drop onto a rooftop
+      { t: 0.62, flipPitch: 0.16, lArm: -0.78, rArm: -0.62, lArmZ: -0.68, rArmZ: 0.72, lFore: -1.22, rFore: -1.12, lLeg: -1.32, rLeg: -0.82, lLegZ: -0.34, rLegZ: 0.32, lKnee: 1.92, rKnee: 1.62, lFoot: -0.10, rFoot: -0.04, lean: 0.46, twist: -0.10, headX: 0.16, bob: 0.04 },
+      { t: 1.0, flipPitch: 0, lArm: -0.94, rArm: -0.52, lArmZ: -0.50, rArmZ: 0.58, lFore: -1.02, rFore: -0.90, lLeg: -0.74, rLeg: -0.28, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.26, rKnee: 1.04, lFoot: -0.16, rFoot: -0.10, lean: 0.30, headX: 0.14, bob: 0 },
     ],
   },
   noir_alley_ricochet: {
@@ -544,9 +625,9 @@ export const JUMP_TRICKS = {
     label: 'Alley Ricochet', duration: 0.60, w: 26, z: 0.80,
     vfx: 'shadow',
     keys: [
-      { t: 0.0, hipsY: 0, bodyRoll: 0.38, lArm: -1.05, rArm: -1.55, lArmZ: -0.58, rArmZ: 0.65, lFore: -1.25, rFore: -0.55, lLeg: -1.25, rLeg: 0.50, lKnee: 1.60, rKnee: 0.28, lean: 0.28 },
-      { t: 0.46, hipsY: Math.PI, bodyRoll: -0.24, lArm: -1.28, rArm: 0.28, lArmZ: -0.72, rArmZ: 0.78, lFore: -0.92, rFore: -1.08, lLeg: -1.18, rLeg: -0.55, lKnee: 1.78, rKnee: 1.18, lean: 0.34 },
-      { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -0.92, rArm: -0.50, lArmZ: -0.46, rArmZ: 0.56, lFore: -0.86, rFore: -0.78, lLeg: -0.64, rLeg: 0.15, lKnee: 1.00, rKnee: 0.54, lean: 0.24 },
+      { t: 0.0, bodyRoll: 0.42, hipsY: 0.28, lArm: -1.08, rArm: -1.56, lArmZ: -0.58, rArmZ: 0.66, lFore: -1.24, rFore: -0.56, lLeg: -1.28, rLeg: 0.50, lKnee: 1.68, rKnee: 0.26, lean: 0.28 },
+      { t: 0.46, bodyRoll: -0.26, hipsY: -0.22, lArm: -1.24, rArm: 0.34, lArmZ: -0.68, rArmZ: 0.74, lFore: -0.96, rFore: -1.08, lLeg: -1.28, rLeg: -0.58, lKnee: 1.88, rKnee: 1.28, lean: 0.38 },
+      { t: 1.0, bodyRoll: 0, hipsY: 0, lArm: -0.94, rArm: -0.52, lArmZ: -0.48, rArmZ: 0.56, lFore: -0.96, rFore: -0.86, lLeg: -0.68, rLeg: -0.14, lKnee: 1.12, rKnee: 0.82, lean: 0.26 },
     ],
   },
   noir_wall_drop: {
@@ -565,25 +646,29 @@ export const JUMP_TRICKS = {
   // -------------------------------------------------------------------------
   peter_spider_hop: {
     id: 'peter_spider_hop', char: 'peter', kind: 'ground',
-    label: 'Spider-Hop', duration: 0.54, w: 24, z: 0.76,
+    label: 'Spider-Hop', duration: 0.88, w: 24, z: 0.76,
     vfx: 'pop',
-    keys: [
-      { t: 0.0, lArm: 0.42, rArm: -1.35, lArmZ: -0.28, rArmZ: 0.28, lFore: -0.92, rFore: -0.72, lLeg: -0.90, rLeg: 0.42, lKnee: 1.44, rKnee: 0.28, lFoot: 0.24, rFoot: 0.50, lean: 0.22, bob: -0.12 },
-      // Classic understated Spider-Man mid-air knee tuck & ready wrist
-      { t: 0.34, lArm: 0.58, rArm: -1.78, lArmZ: -0.54, rArmZ: 0.32, lFore: -0.72, rFore: -0.56, lLeg: -1.42, rLeg: 0.42, lLegZ: -0.34, rLegZ: 0.12, lKnee: 1.98, rKnee: 0.45, lFoot: 0.38, rFoot: 0.48, lean: 0.28, twist: 0.24, bob: 0.06, headX: -0.1, lLegY: -0.24, rLegY: 0.08 },
-      PETER_APEX,
-      { t: 1.0, lArm: -1.28, rArm: -0.72, lArmZ: -0.40, rArmZ: 0.52, lFore: -0.42, rFore: -0.55, lLeg: -0.62, rLeg: 0.24, lKnee: 0.92, rKnee: 0.42, lFoot: 0.20, rFoot: 0.25, lean: 0.16, twist: 0, bob: 0 },
-    ],
+    keys: PETER_HOP,
   },
   peter_rooftop_bound: {
     id: 'peter_rooftop_bound', char: 'peter', kind: 'ground',
-    label: 'Queens Bound', duration: 0.54, w: 24, z: 0.76,
+    label: 'Queens Bound', duration: 0.88, w: 24, z: 0.76,
     vfx: 'pop',
+    keys: PETER_HOP_ALT,
+  },
+  peter_super_leap: {
+    id: 'peter_super_leap', char: 'peter', kind: 'charge',
+    label: 'Spider-Leap', duration: 1.12, w: 25, z: 0.74,
+    vfx: 'ring',
     keys: [
-      { t: 0.0, lArm: -1.32, rArm: 0.40, lArmZ: -0.28, rArmZ: 0.30, lFore: -0.72, rFore: -0.92, lLeg: 0.40, rLeg: -0.88, lKnee: 0.30, rKnee: 1.42, lFoot: 0.48, rFoot: 0.22, lean: 0.22, bob: -0.12 },
-      { t: 0.34, lArm: -1.78, rArm: 0.58, lArmZ: -0.32, rArmZ: 0.54, lFore: -0.56, rFore: -0.72, lLeg: 0.38, rLeg: -1.38, lLegZ: -0.12, rLegZ: 0.34, lKnee: 0.46, rKnee: 1.92, lFoot: 0.46, rFoot: 0.38, lean: 0.26, twist: -0.24, bob: 0.06, headX: -0.1, lLegY: -0.08, rLegY: 0.24 },
-      mirrorStride(PETER_APEX),
-      { t: 1.0, lArm: -1.28, rArm: -0.72, lArmZ: -0.40, rArmZ: 0.52, lFore: -0.42, rFore: -0.55, lLeg: -0.62, rLeg: 0.24, lKnee: 0.92, rKnee: 0.42, lFoot: 0.20, rFoot: 0.25, lean: 0.16, twist: 0, bob: 0 },
+      // Explosive vertical comic launch: arms shooting skyward, push-off legs snapping long
+      { t: 0.0, lArm: -2.48, rArm: -2.28, lArmZ: -0.30, rArmZ: 0.34, lFore: -0.28, rFore: -0.36, lLeg: -0.92, rLeg: 0.60, lLegZ: -0.22, rLegZ: 0.14, lKnee: 1.24, rKnee: 0.12, lFoot: 0.44, rFoot: 0.70, lean: -0.12, headX: -0.24, bob: 0.08 },
+      // Iconic Todd McFarlane / Insomniac mid-air Spider-Man leap silhouette at rise & apex!
+      { t: 0.30, lArm: -1.58, rArm: 0.48, lArmZ: -0.52, rArmZ: 0.96, lFore: -0.44, rFore: -0.68, lLeg: -1.62, rLeg: -0.92, lLegZ: -0.54, rLegZ: 0.56, lKnee: 2.18, rKnee: 1.88, lFoot: 0.52, rFoot: 0.58, lean: 0.44, twist: 0.24, headX: -0.18, lLegY: -0.44, rLegY: 0.36, bob: 0.10 },
+      { t: 0.58, lArm: -0.62, rArm: -1.32, lArmZ: -1.08, rArmZ: 0.84, lFore: -0.64, rFore: -0.48, lLeg: -1.46, rLeg: -0.54, lLegZ: -0.52, rLegZ: 0.44, lKnee: 2.02, rKnee: 1.66, lFoot: 0.36, rFoot: 0.48, lean: 0.42, twist: -0.16, headX: -0.06, lLegY: -0.36, rLegY: 0.30, bob: 0.05 },
+      // Graceful descent unfold into landing stance
+      { t: 0.84, lArm: -1.02, rArm: -0.74, lArmZ: -0.74, rArmZ: 0.74, lFore: -0.72, rFore: -0.76, lLeg: -0.84, rLeg: -0.26, lLegZ: -0.30, rLegZ: 0.26, lKnee: 1.38, rKnee: 1.02, lFoot: -0.14, rFoot: 0.06, lean: 0.28, twist: 0.04, headX: 0.14, lLegY: -0.14, rLegY: 0.12, bob: 0.01 },
+      { t: 1.0, lArm: -1.08, rArm: -0.70, lArmZ: -0.56, rArmZ: 0.60, lFore: -0.70, rFore: -0.76, lLeg: -0.70, rLeg: -0.28, lLegZ: -0.24, rLegZ: 0.22, lKnee: 1.20, rKnee: 0.92, lFoot: -0.18, rFoot: -0.10, lean: 0.24, twist: 0, headX: 0.14, bob: 0 },
     ],
   },
   peter_backflip: {
@@ -649,9 +734,9 @@ export const JUMP_TRICKS = {
     label: 'Wall-Spring', duration: 0.58, w: 28, z: 0.74,
     vfx: 'ring',
     keys: [
-      { t: 0.0, hipsY: 0, bodyRoll: -0.36, lArm: -1.62, rArm: 0.40, lArmZ: -0.68, rArmZ: 0.72, lFore: -0.38, rFore: -0.95, lLeg: -1.25, rLeg: 0.56, lKnee: 1.72, rKnee: 0.26, lean: -0.14, twist: -0.40 },
-      { t: 0.46, hipsY: Math.PI, bodyRoll: 0.24, lArm: -1.38, rArm: -1.55, lArmZ: -0.95, rArmZ: 0.92, lFore: -0.45, rFore: -0.40, lLeg: -1.38, rLeg: -0.32, lKnee: 1.82, rKnee: 0.90, lFoot: 0.48, rFoot: 0.48, lean: 0.20, twist: 0.24 },
-      { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -1.28, rArm: -0.78, lArmZ: -0.44, rArmZ: 0.52, lFore: -0.40, rFore: -0.50, lLeg: -0.60, rLeg: 0.22, lKnee: 0.90, rKnee: 0.40, lean: 0.14, twist: 0 },
+      { t: 0.0, bodyRoll: -0.42, hipsY: -0.30, lArm: -1.64, rArm: 0.44, lArmZ: -0.68, rArmZ: 0.74, lFore: -0.38, rFore: -0.92, lLeg: -1.28, rLeg: 0.56, lKnee: 1.76, rKnee: 0.24, lean: 0.12, twist: -0.36 },
+      { t: 0.46, bodyRoll: 0.22, hipsY: 0.22, lArm: -0.72, rArm: -1.52, lArmZ: -0.92, rArmZ: 0.82, lFore: -0.68, rFore: -0.44, lLeg: -1.46, rLeg: -0.34, lLegZ: -0.38, rLegZ: 0.26, lKnee: 1.98, rKnee: 1.24, lFoot: 0.44, rFoot: 0.48, lean: 0.32, twist: 0.24 },
+      { t: 1.0, bodyRoll: 0, hipsY: 0, lArm: -1.12, rArm: -0.76, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.60, rFore: -0.68, lLeg: -0.66, rLeg: -0.18, lKnee: 1.10, rKnee: 0.80, lean: 0.20, twist: 0 },
     ],
   },
   peter_wall_backflip: {
@@ -670,24 +755,26 @@ export const JUMP_TRICKS = {
   // -------------------------------------------------------------------------
   incendio_spring: {
     id: 'incendio_spring', char: 'incendio', kind: 'ground',
-    label: 'Ember Spring', duration: 0.54, w: 24, z: 0.78,
+    label: 'Ember Spring', duration: 0.88, w: 24, z: 0.78,
     vfx: 'flare',
-    keys: [
-      { t: 0.0, lArm: 0.52, rArm: -1.35, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.78, rFore: -0.62, lLeg: -0.88, rLeg: 0.46, lKnee: 1.38, rKnee: 0.26, lean: 0.20, bob: -0.12 },
-      { t: 0.34, lArm: 0.58, rArm: -1.78, lArmZ: -0.54, rArmZ: 0.32, lFore: -0.72, rFore: -0.56, lLeg: -1.28, rLeg: 0.28, lKnee: 1.78, rKnee: 0.52, lFoot: 0.38, rFoot: 0.42, lean: 0.14, twist: 0.24, bob: 0.06, lLegZ: -0.34, rLegZ: 0.12, lLegY: -0.24, rLegY: 0.08 },
-      INCENDIO_APEX,
-      { t: 1.0, lArm: -1.26, rArm: -0.86, lArmZ: -0.44, rArmZ: 0.48, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.24, lKnee: 0.76, rKnee: 0.36, lean: 0.10, twist: 0, bob: 0 },
-    ],
+    keys: INCENDIO_HOP,
   },
   incendio_stride: {
     id: 'incendio_stride', char: 'incendio', kind: 'ground',
-    label: 'Ember Stride', duration: 0.54, w: 24, z: 0.78,
+    label: 'Ember Stride', duration: 0.88, w: 24, z: 0.78,
+    vfx: 'flare',
+    keys: INCENDIO_HOP_ALT,
+  },
+  incendio_solar_vault: {
+    id: 'incendio_solar_vault', char: 'incendio', kind: 'charge',
+    label: 'Solar Vault', duration: 1.10, w: 24, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, lArm: -1.32, rArm: 0.48, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.62, rFore: -0.78, lLeg: 0.44, rLeg: -0.86, lKnee: 0.28, rKnee: 1.36, lean: 0.20, bob: -0.12 },
-      { t: 0.34, lArm: -1.78, rArm: 0.58, lArmZ: -0.32, rArmZ: 0.54, lFore: -0.56, rFore: -0.72, lLeg: 0.26, rLeg: -1.24, lKnee: 0.52, rKnee: 1.74, lFoot: 0.4, rFoot: 0.38, lean: 0.14, twist: -0.24, bob: 0.06, lLegZ: -0.12, rLegZ: 0.34, lLegY: -0.08, rLegY: 0.24 },
-      mirrorStride(INCENDIO_APEX),
-      { t: 1.0, lArm: -1.26, rArm: -0.86, lArmZ: -0.44, rArmZ: 0.48, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.24, lKnee: 0.76, rKnee: 0.36, lean: 0.10, twist: 0, bob: 0 },
+      { t: 0.0, lArm: -2.42, rArm: -2.42, lArmZ: -0.34, rArmZ: 0.34, lFore: -0.28, rFore: -0.28, lLeg: -0.88, rLeg: 0.56, lLegZ: -0.22, rLegZ: 0.14, lKnee: 1.20, rKnee: 0.14, lFoot: 0.42, rFoot: 0.66, lean: -0.14, headX: -0.22, bob: 0.08 },
+      { t: 0.30, lArm: -1.42, rArm: 0.38, lArmZ: -0.78, rArmZ: 0.84, lFore: -0.46, rFore: -0.54, lLeg: -1.48, rLeg: -0.62, lLegZ: -0.42, rLegZ: 0.38, lKnee: 2.02, rKnee: 1.54, lFoot: 0.46, rFoot: 0.52, lean: 0.34, twist: 0.20, headX: -0.14, lLegY: -0.32, rLegY: 0.24, bob: 0.09 },
+      { t: 0.58, lArm: -0.58, rArm: -1.36, lArmZ: -1.04, rArmZ: 0.88, lFore: -0.62, rFore: -0.50, lLeg: -1.26, rLeg: -0.36, lLegZ: -0.42, rLegZ: 0.34, lKnee: 1.80, rKnee: 1.44, lFoot: 0.30, rFoot: 0.42, lean: 0.32, twist: -0.12, headX: -0.04, bob: 0.04 },
+      { t: 0.84, lArm: -1.00, rArm: -0.78, lArmZ: -0.72, rArmZ: 0.72, lFore: -0.68, rFore: -0.72, lLeg: -0.78, rLeg: -0.24, lLegZ: -0.26, rLegZ: 0.24, lKnee: 1.28, rKnee: 0.98, lFoot: -0.14, rFoot: 0.06, lean: 0.24, headX: 0.12, bob: 0.01 },
+      { t: 1.0, lArm: -1.06, rArm: -0.72, lArmZ: -0.54, rArmZ: 0.58, lFore: -0.66, rFore: -0.70, lLeg: -0.66, rLeg: -0.26, lLegZ: -0.22, rLegZ: 0.22, lKnee: 1.14, rKnee: 0.90, lFoot: -0.18, rFoot: -0.10, lean: 0.20, headX: 0.14, bob: 0 },
     ],
   },
   incendio_barrel: {
@@ -702,12 +789,14 @@ export const JUMP_TRICKS = {
   },
   incendio_tuck_spin: {
     id: 'incendio_tuck_spin', char: 'incendio', kind: 'chain',
-    label: 'Cinder 360', duration: 0.64, w: 27, z: 0.76,
+    label: 'Cinder Tuck', duration: 0.64, w: 28, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, hipsY: 0, lArm: -1.18, rArm: -0.92, lArmZ: -0.45, rArmZ: 0.45, lFore: -0.75, rFore: -0.75, lLeg: -0.85, rLeg: 0.32, lKnee: 1.32, rKnee: 0.45, lean: 0.18 },
-      { t: 0.42, hipsY: Math.PI, lArm: -1.35, rArm: -1.35, lArmZ: -0.82, rArmZ: 0.82, lFore: -0.55, rFore: -0.55, lLeg: -1.25, rLeg: -0.42, lKnee: 1.75, rKnee: 1.02, lean: 0.18 },
-      { t: 1.0, hipsY: TAU, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.36, lean: 0.10 },
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.42, rArm: -1.12, lArmZ: -0.45, rArmZ: 0.45, lFore: -0.75, rFore: -0.75, lLeg: -0.92, rLeg: 0.36, lKnee: 1.38, rKnee: 0.42, lean: 0.22 },
+      { ...FRONT_DRIVE, bodyRoll: -0.22 },
+      { t: 0.44, flipPitch: Math.PI * 1.02, bodyRoll: -0.36, lArm: -0.74, rArm: -0.74, lArmZ: -0.24, rArmZ: 0.24, lFore: -1.68, rFore: -1.68, lLeg: -1.78, rLeg: -1.54, lKnee: 2.26, rKnee: 2.02, lFoot: 0.44, rFoot: 0.44, lean: 0.54, headX: 0.28 },
+      { t: 0.76, flipPitch: Math.PI * 1.90, bodyRoll: -0.12, lArm: -1.36, rArm: -0.92, lArmZ: -0.78, rArmZ: 0.78, lFore: -0.48, rFore: -0.56, lLeg: -0.96, rLeg: 0.12, lKnee: 1.36, rKnee: 0.58, lean: 0.20 },
+      { t: 1.0, flipPitch: TAU, bodyRoll: 0, lArm: -1.06, rArm: -0.76, lArmZ: -0.50, rArmZ: 0.54, lFore: -0.60, rFore: -0.66, lLeg: -0.62, rLeg: -0.18, lKnee: 1.06, rKnee: 0.80, lean: 0.18 },
     ],
   },
   incendio_flare_flip: {
@@ -750,9 +839,9 @@ export const JUMP_TRICKS = {
     label: 'Ember Wall-Kick', duration: 0.58, w: 26, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, hipsY: 0, bodyRoll: -0.34, lArm: -1.52, rArm: 0.45, lArmZ: -0.68, rArmZ: 0.68, lFore: -0.42, rFore: -0.95, lLeg: -1.18, rLeg: 0.52, lKnee: 1.56, rKnee: 0.26, lean: -0.14 },
-      { t: 0.48, hipsY: Math.PI, bodyRoll: 0.22, lArm: -1.18, rArm: -1.35, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.50, rFore: -0.45, lLeg: -1.08, rLeg: -0.32, lKnee: 1.48, rKnee: 0.84, lean: 0.16 },
-      { t: 1.0, hipsY: TAU, bodyRoll: 0, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.36, lean: 0.10 },
+      { t: 0.0, bodyRoll: -0.40, hipsY: -0.28, lArm: -1.52, rArm: 0.45, lArmZ: -0.68, rArmZ: 0.68, lFore: -0.42, rFore: -0.95, lLeg: -1.22, rLeg: 0.52, lKnee: 1.62, rKnee: 0.26, lean: 0.12 },
+      { t: 0.48, bodyRoll: 0.22, hipsY: 0.20, lArm: -0.78, rArm: -1.42, lArmZ: -0.86, rArmZ: 0.84, lFore: -0.64, rFore: -0.48, lLeg: -1.32, rLeg: -0.32, lKnee: 1.82, rKnee: 1.14, lean: 0.28 },
+      { t: 1.0, bodyRoll: 0, hipsY: 0, lArm: -1.06, rArm: -0.78, lArmZ: -0.50, rArmZ: 0.54, lFore: -0.58, rFore: -0.64, lLeg: -0.62, rLeg: -0.16, lKnee: 1.04, rKnee: 0.78, lean: 0.16 },
     ],
   },
   incendio_wall_twist: {

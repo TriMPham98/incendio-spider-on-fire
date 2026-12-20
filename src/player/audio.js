@@ -1025,66 +1025,130 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
 
   // ------------------------------------------------------------------- Jumps
 
+  // Grounded super-jump charge crouch feedback: 'start' (coil down) | 'full' (max leap ready)
+  function jumpCharge(profile = 'incendio', stage = 'start') {
+    if (!ready()) return;
+    const S = SOLE[profile] || SOLE.incendio;
+    const baseP = PITCH[profile] || 1;
+    const p = jitter(0.05);
+    if (stage === 'start') {
+      clothWhoosh(0.11, 520 * baseP, 240 * baseP, 0.16, 0, master, 0.03);
+      noiseShot(0.035, S.tap * 0.95 * p, 420, 0.11 * S.hard * S.g, 1.2, 0.01, 0.03, 'bandpass', 0.004, master, true);
+      return;
+    }
+    // 'full': subtle, crisp tactile confirmation when full super-leap charge locks in
+    bodyThud(S.thud * 1.15 * p, S.thud * 0.65 * p, 0.22 * S.g, 0.09, 0, 0.06, master);
+    if (profile === 'miles') {
+      crackleBurst(2, 0.06, 0.18, 0, master, 0.06);
+    } else if (profile === 'gwen') {
+      silkFlutter(0.14, 1450, 3400, 0.2, 0, master, 0.08);
+    } else if (profile === 'noir') {
+      leatherSnap(0.26, 0, master, 0.06);
+    } else if (profile === 'peter') {
+      wristClick('peter', baseP * 1.15 * p, 0.16, master, 0);
+      clothWhoosh(0.1, 680, 1550, 0.16, 0.006, master, 0.05);
+    } else {
+      emberBurst(2, 0.08, 0.2, 0, master, 0.06);
+    }
+  }
+
   // Tactile, character-distinct jump SFX:
-  // kind = 'ground' | 'chain' | 'wall' | 'air'
-  // opts = { chainLevel = 1, fromClimb = false }
+  // kind = 'ground' | 'charge' | 'chain' | 'wall' | 'air'
+  // opts = { chainLevel = 1, fromClimb = false, charge = 0, envKind = 'none', envAnchor = null }
   function jump(profile = 'incendio', kind = 'ground', opts = {}) {
     if (!ready()) return;
-    const { chainLevel = 1, fromClimb = false } = opts;
+    const { chainLevel = 1, fromClimb = false, charge = 0, envKind = 'none', envAnchor = null } = opts;
     const isAir = kind === 'air';
     const isWall = kind === 'wall';
     const isChain = kind === 'chain';
+    const isCharge = kind === 'charge';
+    const chg = isCharge ? clamp01(charge || 0.75) : 0;
     const S = SOLE[profile] || SOLE.incendio;
     const baseP = PITCH[profile] || 1;
     const p = jitter(0.065);
-    const chainBoost = isChain ? (chainLevel >= 2 ? 1.14 : 1.06) : 1.0;
+    const chainBoost = isChain ? (chainLevel >= 2 ? 1.14 : 1.06) : isCharge ? 1.0 + 0.16 * chg : 1.0;
 
-    // 1. Physical surface push-off for ground, chain, and wall kicks
+    // 1. Physical surface push-off for ground, charged, chain, and wall kicks
     if (!isAir) {
-      const pushWet = isWall ? 0.13 : isChain ? 0.09 : 0.06;
+      const pushWet = isCharge ? 0.12 + 0.08 * chg : isWall ? 0.13 : isChain ? 0.09 : 0.06;
       const surfacePitch = p * (isWall ? 1.24 : chainBoost);
+      if (surfaces) contact(isWall ? surfaces.wall() : surfaces.floor(), isCharge ? 0.85 + 0.65 * chg : isWall ? 0.85 : 0.55);
       // Crisp sole push-off transient (2-3 ms attack, grounded in character's footwear!)
-      noiseShot(0.042, S.tap * 1.45 * surfacePitch, S.tap * 0.52 * surfacePitch, 0.26 * S.hard * S.g * (isWall ? 1.2 : 1), 1.0, 0, pushWet, 'bandpass', 0.002, master, true);
-      bodyThud(S.thud * 1.55 * surfacePitch, S.thud * 0.68 * surfacePitch, 0.28 * S.g * (isWall ? 1.15 : 1), 0.1, 0, pushWet, master);
+      const pushScale = isCharge ? (1.18 + 0.42 * chg) : isWall ? 1.2 : 1.0;
+      noiseShot(0.045, S.tap * 1.45 * surfacePitch, S.tap * 0.52 * surfacePitch, 0.28 * S.hard * S.g * pushScale, 1.0, 0, pushWet, 'bandpass', 0.002, master, true);
+      bodyThud(
+        S.thud * (isCharge ? 1.38 : 1.55) * surfacePitch,
+        S.thud * (isCharge ? 0.46 : 0.68) * surfacePitch,
+        0.30 * S.g * (isCharge ? 1.35 + 0.65 * chg : isWall ? 1.15 : 1),
+        isCharge ? 0.16 + 0.08 * chg : 0.10,
+        0,
+        pushWet,
+        master,
+      );
       // Upward athletic cloth/air displacement
-      clothWhoosh(isChain ? 0.18 : 0.14, 420 * baseP, Math.min(3400, 1950 * baseP * chainBoost), isChain ? 0.34 : 0.25, 0.008, master, pushWet * 0.8);
+      if (isCharge) {
+        const wL = panned(-0.34, -0.1, 0.24);
+        const wR = panned(0.34, 0.1, 0.24);
+        clothWhoosh(0.24 + 0.06 * chg, 360 * baseP, Math.min(3600, 2400 * baseP * chainBoost), 0.36 + 0.14 * chg, 0.006, wL, pushWet);
+        clothWhoosh(0.22 + 0.06 * chg, 480 * baseP, Math.min(3800, 2700 * baseP * chainBoost), 0.30 + 0.12 * chg, 0.014, wR, pushWet);
+      } else {
+        clothWhoosh(isChain ? 0.18 : 0.15, 420 * baseP, Math.min(3400, 2050 * baseP * chainBoost), isChain ? 0.34 : 0.26, 0.008, master, pushWet * 0.8);
+      }
 
       // Extra lateral rebound snap when kicking off a high-speed wall-run
       if (isWall && !fromClimb) {
         noiseShot(0.08, 1200 * p, 2900 * p, 0.24, 1.6, 0.006, 0.12, 'bandpass', 0.004, master, true);
       }
 
-      // Character flavor on ground / chain / wall leaps (subtle on ground, fuller on chain/wall)
-      const flair = isChain ? (chainLevel >= 2 ? 1.0 : 0.72) : isWall ? 0.8 : 0.42;
+      // Character flavor on ground / charge / chain / wall leaps
+      const flair = isCharge ? (0.78 + 0.42 * chg) : isChain ? (chainLevel >= 2 ? 1.0 : 0.72) : isWall ? 0.8 : 0.46;
       if (profile === 'miles') {
-        // Grippy sneaker squeak-pop on push-off + subtle Venom spark on chain/wall
+        // Grippy sneaker squeak-pop on push-off + subtle Venom spark on charge/chain/wall
         noiseShot(0.032, 2300 * p, 3100 * p, 0.14 * flair, 4.5, 0.003, 0.04, 'bandpass', 0.002, master, true);
-        if (isChain || isWall) crackleBurst(chainLevel >= 2 ? 4 : 2, 0.09, 0.22 * flair, 0.01, master, 0.08);
+        if (isCharge || isChain || isWall) crackleBurst(isCharge ? 5 : chainLevel >= 2 ? 4 : 2, isCharge ? 0.14 : 0.09, 0.25 * flair, 0.008, master, 0.1);
       } else if (profile === 'gwen') {
-        silkFlutter(isChain ? 0.22 : 0.15, 1100 * chainBoost, Math.min(4100, 3100 * chainBoost), 0.26 * flair, 0.008, master, 0.1);
+        silkFlutter(isCharge ? 0.28 : isChain ? 0.22 : 0.15, 1100 * chainBoost, Math.min(4200, 3200 * chainBoost), 0.28 * flair, 0.008, master, 0.12);
       } else if (profile === 'noir') {
         // Coat-billow upward whip + heavy leather heel push
-        noiseShot(0.15, 360 * p, 1250 * p * chainBoost, 0.32 * flair, 1.1, 0.008, 0.1, 'bandpass', 0.008, master, false);
-        if (isWall || isChain) leatherSnap(0.32 * flair, 0.004, master, 0.1);
+        noiseShot(isCharge ? 0.22 : 0.15, 340 * p, 1350 * p * chainBoost, 0.34 * flair, 1.1, 0.008, 0.12, 'bandpass', 0.008, master, false);
+        if (isCharge || isWall || isChain) leatherSnap(0.36 * flair, 0.004, master, 0.12);
       } else if (profile === 'peter') {
-        // Crisp acrobatic tuck snap; slight mechanical wrist flick on wall/chain
-        if (isWall || isChain) {
-          wristClick('peter', baseP * p * chainBoost, 0.14 * flair, master, 0.004);
-          noiseShot(0.08, 1200 * p, 3100 * p, 0.22 * flair, 2.0, 0.01, 0.08, 'bandpass', 0.004, master, true);
+        // Crisp acrobatic tuck snap; slight mechanical wrist flick on charge/wall/chain
+        if (isCharge || isWall || isChain) {
+          wristClick('peter', baseP * p * chainBoost, 0.16 * flair, master, 0.004);
+          noiseShot(isCharge ? 0.12 : 0.08, 1200 * p, 3200 * p, 0.24 * flair, 2.0, 0.01, 0.1, 'bandpass', 0.004, master, true);
         }
       } else {
-        // Incendio: quick warm ember pop on spring
-        if (isChain || isWall) emberBurst(chainLevel >= 2 ? 4 : 2, 0.11, 0.28 * flair, 0.008, master, 0.08);
+        // Incendio: warm ember pop on charge/chain/wall
+        if (isCharge || isChain || isWall) emberBurst(isCharge ? 5 : chainLevel >= 2 ? 4 : 2, isCharge ? 0.15 : 0.11, 0.30 * flair, 0.008, master, 0.1);
       }
       return;
     }
 
-    // 2. Signature Air Jumps (Venom Leap / Swan Pirouette / Shadow Vault / Web-Zip Flip / Solar Boost)
+    // 2. Signature Air Jumps (with environmental web-snap / canyon slingshot / ground shockwave)
     // Lightly duck high-speed wind so mid-swing air jumps punch through cleanly
     duckWind(0.45, 0.13, 0.1);
 
     const outL = panned(-0.34, -0.1, 0.22);
     const outR = panned(0.34, 0.1, 0.22);
+
+    // Environmental contact layer: real building web-snap / twin-web slingshot / ground push-off
+    if (envKind === 'slingshot' || envKind === 'web') {
+      const pp = baseP * p;
+      const dual = envKind === 'slingshot';
+      wristClick(profile, pp, 0.20, outL, 0);
+      thwipWhip(profile, pp, dual ? 0.78 : 0.72, outL, 0.004, { scale: 0.85, short: true, wet: 0.11 });
+      if (dual) {
+        wristClick(profile, pp * 1.05, 0.18, outR, 0.018);
+        thwipWhip(profile, pp * 1.05, 0.72, outR, 0.022, { scale: 0.8, short: true, wet: 0.11 });
+      }
+      webGrip(dual ? 0.85 : 0.68, dual ? 0.35 : 0.18, 0.075, 0.08, master);
+      if (surfaces && envAnchor) contact(surfaces.wall(envAnchor), dual ? 0.7 : 0.5, master, 0.075);
+      strain(profile, dual ? 0.65 : 0.45, 0.085);
+    } else if (envKind === 'ground') {
+      if (surfaces) contact(surfaces.floor(), 0.9, master, 0.015);
+      bodyThud(112 * p, 42, 0.38, 0.2, 0.01, 0.14, master);
+    }
 
     if (profile === 'miles') {
       // Venom Leap: punchy bio-electric coil pop + upward burst + snappy Venom crackle
@@ -1294,6 +1358,7 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     attackHit,
     webPull,
     attackSpecial,
+    jumpCharge,
     jump,
     update,
     setMuted: busSetMuted,

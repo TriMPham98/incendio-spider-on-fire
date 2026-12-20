@@ -47,7 +47,13 @@ export function createRemoteVoice({ rig, grid, position }) {
 
       if (now.jump && now.jump.seq !== seen.jumpSeq) {
         const kind = getJumpTrick(now.jump.id)?.kind;
-        audio.jump(profile, kind === 'air' || kind === 'wall' || kind === 'chain' ? kind : 'ground');
+        const env = now.jump.env;
+        const opts = kind === 'charge'
+          ? { charge: 0.85 }
+          : kind === 'air' && env
+            ? { envKind: env.kind, envAnchor: env.a }
+            : undefined;
+        audio.jump(profile, kind === 'air' || kind === 'wall' || kind === 'chain' || kind === 'charge' ? kind : 'ground', opts);
       }
       if (now.attack && now.attack.seq !== seen.attackSeq) {
         const spec = getAttack(now.attack.id);
