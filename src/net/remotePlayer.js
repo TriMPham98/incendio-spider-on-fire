@@ -238,9 +238,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const l1 = _s.distanceTo(anchor);
     const l2 = wrapped ? anchor.distanceTo(finalAnchor) : 0;
     const total = (l1 + l2) * extend;
-    const sag = 0.22 * (1 - tension * 0.88) * extend;
+    const taut = extend >= 1 ? Math.max(tension, SWING.TAUT) : tension;
+    const sag = 0.22 * (1 - taut * 0.88) * extend;
     const shootFade = swingAge < 0.24 ? 1 - swingAge / 0.24 : 0;
-    const tautAmp = 0.032 * (1 - tension * 0.90) + 0.002;
+    const tautAmp = 0.032 * (1 - taut * 0.90) + 0.002;
     if (grid) {
       _polyPts[0].copy(_s);
       _polyPts[1].copy(anchor);
@@ -290,7 +291,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       pts,
       length: Math.max(0.5, total),
       extend,
-      tension,
+      tension: taut,
       sheenBoost: 0,
       opacity: 0.95,
       time,

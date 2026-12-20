@@ -42,6 +42,7 @@ export const SWING = {
   C: 16,                  // damping on stretch velocity (1/s) when taut: near critical, so no bungee
   CATCH_KEEP: 0.85,       // share of the energy the damper removes that is turned into speed along the arc
   TENSION_FULL: 105,      // m/s^2 of rope pull that reads as full tension (pose, camera, audio)
+  TAUT: 0.8,              // how tight a caught line looks at the least, 0..1 (drawing only, no pull)
   MAX_STRETCH: 5,         // m, beyond this the rope is clamped
   REEL: 0,                // m/s passive rest-length shortening
   REEL_W: 8,              // extra m/s while holding W
@@ -164,6 +165,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let downOK = false, downBox = null, downFloor = false;
   const _lead = new THREE.Vector3();
   let heliPull = GRAVITY; // m/s^2 downward on the way to the helicopter
+  const SPIRE_OVER = 2.5; // m a zip rises above the higher of takeoff and spire tip
+  let spirePull = GRAVITY; // gravity left on that flight
+  let takeoffY = 0; // shoulder height where the line was fired
   const HELI_REACH = 0.9; // m below the bar that the shoulders come to rest
   const spireTarget = new THREE.Vector3();   // spire crown targeted by RMB/Q zip
   const spireSurface = new THREE.Vector3();
@@ -235,6 +239,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   bg.setAttribute('color', new THREE.BufferAttribute(bc, 3));
   const burst = new THREE.Points(bg, new THREE.PointsMaterial({
     size: 0.24, vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false,
+    blending: THREE.AdditiveBlending, // fading to black fades them out
   }));
   burst.frustumCulled = false;
   scene.add(burst);
@@ -581,9 +586,27 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return out;
   }
 
+  // Highest the shoulders should rise above `from` on the way to a spire: just over its tip, and not over the
+  // helicopter unless the tip itself is up there.
+  function spireRise(from) {
+    const dy = _lead.y - from.y;
+    let rise = Math.max(dy, takeoffY - from.y) + SPIRE_OVER;
+    if (heli) rise = Math.min(rise, heli.grip.y - HELI_REACH - 1 - from.y);
+    return Math.max(rise, dy + 0.5, 0.3);
+  }
+
   // Launch velocity for this zip into `_launchVel`; returns its flight time. Aims where the helicopter will be.
   function solveZip(from) {
     let T = solveZipLaunch(from, finalAnchor, zipDown, _launchVel);
+    if (anchorBox?.spire && !anchorBox.heli) {
+      // Same flight time, flatter path: the web carries part of the weight, so the arc tops out where it should.
+      _lead.copy(finalAnchor).y += 0.55;
+      const rise = spireRise(from), dy = _lead.y - from.y;
+      spirePull = Math.min(GRAVITY, 2 * ((Math.sqrt(rise) + Math.sqrt(rise - dy)) / T) ** 2);
+      _launchVel.subVectors(_lead, from).divideScalar(T);
+      _launchVel.y += 0.5 * spirePull * T;
+      return T;
+    }
     if (!anchorBox?.heli) return T;
     for (let i = 0; i < 3; i++) {
       heli.gripIn(T + Math.max(0, P.ZIP_PULL_TIME - latchAge), _lead).y -= HELI_REACH;
@@ -591,6 +614,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     riseTo(from, T, _launchVel);
     return T;
+  }
+
+  function steerToSpire(vel, h) {
+    const left = zipFlightTime - (latchAge - P.ZIP_PULL_TIME);
+    if (left >= 0.12) {
+      _lead.copy(finalAnchor).y += 0.55;
+      _lead.sub(hand).divideScalar(left);
+      _lead.y += 0.5 * spirePull * left;
+      vel.lerp(_lead, 1 - Math.exp(-4 * h));
+    }
+    vel.y -= spirePull * h;
   }
 
   // In flight: a light hand on the course, for whatever drag and the pull left over.
@@ -630,6 +664,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (anchorSurface.distanceToSquared(finalAnchor) > 4.0) anchorSurface.copy(finalAnchor);
     shotVel.copy(ctx.vel);
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    takeoffY = hand.y;
     const initDist = hand.distanceTo(anchor);
     attachDist = initDist;
     L = Math.max(P.MIN_ROPE, initDist * P.ROPE_SHORTEN);
@@ -937,6 +972,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (zipWebReleased) {
         // Webs are detached: pure ballistic free-flight under full GRAVITY (zero invisible pull or homing).
         if (anchorBox?.heli) steerToHeli(vel, h);
+        else if (anchorBox?.spire) steerToSpire(vel, h);
         else vel.y -= GRAVITY * h;
         tv = 0;
       } else {
@@ -1345,15 +1381,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Street-skim asphalt dust particles (only upload GPU buffers while alive)
     let anyBurst = false;
     for (let i = 0; i < N; i++) {
-      if (bl[i] <= 0) {
-        if (bc[i * 3] !== 0 || bc[i * 3 + 1] !== 0 || bc[i * 3 + 2] !== 0) {
-          bc[i * 3] = bc[i * 3 + 1] = bc[i * 3 + 2] = 0;
-          anyBurst = true;
-        }
-        continue;
-      }
+      if (bl[i] <= 0) continue;
       anyBurst = true;
       bl[i] -= dt;
+      if (bl[i] <= 0) { bp[i * 3 + 1] = -1000; continue; } // or it is left hanging as a black square
       bv[i * 3 + 1] -= 9 * dt;
       bp[i * 3] += bv[i * 3] * dt; bp[i * 3 + 1] += bv[i * 3 + 1] * dt; bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
       const f = Math.max(0, bl[i] / 0.45);
@@ -1449,8 +1480,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
     const endPt = anchorSurface;
     const slack = Math.max(0, L - hand.distanceTo(anchor));
+    // A caught line is drawn tight even before it carries weight; real slack only eases it a little.
+    const taut = latched ? Math.max(tension, P.TAUT) : tension;
     const sag = latched
-      ? Math.min(2.4, 0.06 + slack * 0.45) * (1 - tension * 0.92)
+      ? Math.min(0.3, 0.05 + slack * 0.03) * (1 - taut * 0.92)
       : 0.12 * extend;
     let perpX = -(endPt.z - _s.z), perpZ = endPt.x - _s.x;
     const perpL = Math.hypot(perpX, perpZ) || 1;
@@ -1561,7 +1594,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
             _p.y -= segSag * 4 * lt * (1 - lt);
             const shootWave = shootEnv > 0.005 ? Math.sin(t * 15 - age * 52 + wavePhase) * segEnv * waveAmp * shootEnv : 0;
             const pluck = withPluck ? Math.sin(Math.PI * 2 * lt) * catchVib : 0;
-            const windFlutter = segEnv * (flutterBase * (1 - tension * 0.90) + 0.002);
+            const windFlutter = segEnv * (flutterBase * (1 - taut * 0.90) + 0.002);
             _p.x += Math.sin(time * fFreqA + t * 8.5 + shotSeed + seedOff) * windFlutter + perpX * perpSign * (shootWave * 0.75 + pluck);
             _p.y += shootWave * 0.32 + pluck * 0.35;
             _p.z += Math.cos(time * fFreqB + t * 7.2 + shotSeed + seedOff) * windFlutter + perpZ * perpSign * (shootWave * 0.75 + pluck);
@@ -1582,7 +1615,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       pts: path,
       length: lastPathLen,
       extend,
-      tension,
+      tension: taut,
       sheenBoost: releaseHint > 0.5 ? hint * 1.15 : hint * 0.65,
       opacity: 0.96,
       time,
@@ -1612,7 +1645,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         pts: path2,
         length: lastPath2Len,
         extend,
-        tension,
+        tension: taut,
         sheenBoost: 0,
         opacity: 0.94,
         time,

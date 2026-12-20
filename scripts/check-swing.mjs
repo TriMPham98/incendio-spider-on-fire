@@ -744,6 +744,71 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     check('  beside the hero, not at a roof corner (m)', Math.abs(swing.anchor.x - pos.x), 0, 2);
   }
 
+  // A caught web stays close to a straight line, even while the hero is still moving in and it carries no weight.
+  {
+    const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-1, 69, -41), new THREE.Vector3(1, 70, -39))]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const handObj = new THREE.Object3D();
+    scene.add(handObj);
+    const swing = createSwing(scene, { addEventListener() {} }, camera, handObj, grid, null, () => 'peter');
+    const strand = findMainStrand(scene);
+    const pos = new THREE.Vector3(0, 40, 0), vel = new THREE.Vector3(0, 6, -24);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) { pos.x += x; pos.y += dy; pos.z += z; return false; },
+      meetWall: () => false,
+    };
+    const at = (i) => {
+      const a = strand.geometry.attributes.position.array, p = new THREE.Vector3();
+      for (let k = 0; k < 6; k++) p.add(new THREE.Vector3().fromArray(a, (i * 7 + k) * 3));
+      return p.divideScalar(6);
+    };
+    let bow = 0, frames = 0;
+    for (let f = 0; f < 60; f++) {
+      swing.update(ctx, 1 / 60);
+      handObj.position.set(pos.x, pos.y + 1.6, pos.z);
+      handObj.updateMatrixWorld(true);
+      swing.render(1 / 60);
+      if (!swing.active || swing.wrapped || swing.latchAge < 0.3) continue;
+      frames++;
+      const line = new THREE.Line3(at(0), at(WEB_SEGMENTS)), near = new THREE.Vector3();
+      for (let i = 1; i < WEB_SEGMENTS; i++) {
+        const p = at(i);
+        bow = Math.max(bow, p.distanceTo(line.closestPointToPoint(p, true, near)));
+      }
+    }
+    check('caught web: frames seen', frames, 15, 60);
+    check('  bows at most (m)', bow, 0, 0.15);
+  }
+
+  // Skimming the street throws up dust; none of it may be left hanging in the air as black squares.
+  {
+    const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-1, 29, -31), new THREE.Vector3(1, 30, -29))]);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const handObj = new THREE.Object3D();
+    scene.add(handObj);
+    const swing = createSwing(scene, { addEventListener() {} }, camera, handObj, grid, null, () => 'peter');
+    const dust = scene.children.find((o) => o.isPoints && o.material.isPointsMaterial).geometry.attributes.position.array;
+    const aloft = () => { let n = 0; for (let i = 1; i < dust.length; i += 3) if (dust[i] > -500) n++; return n; };
+    const pos = new THREE.Vector3(0, 2, 0), vel = new THREE.Vector3(0, 0, -24);
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) { pos.x += x; pos.y = Math.max(1, pos.y + dy); pos.z += z; return false; },
+      meetWall: () => false,
+    };
+    let most = 0;
+    for (let f = 0; f < 60; f++) { swing.update(ctx, 1 / 60); swing.render(1 / 60); most = Math.max(most, aloft()); }
+    ctx.keys.KeyE = false;
+    swing.update(ctx, 1 / 60);
+    for (let f = 0; f < 60; f++) swing.render(1 / 60);
+    check('street skim throws up dust', most, 3, 1000);
+    check('  and none of it stays in the air', aloft(), 0, 0);
+  }
+
   // 4) Combat Web Pull (R) behind a wall: clamps to wall surface instead of pulling through the wall.
   {
     const wall = new THREE.Box3(new THREE.Vector3(-20, 0, -12), new THREE.Vector3(20, 30, -8));

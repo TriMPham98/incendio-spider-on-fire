@@ -54,3 +54,6 @@ export function naveDepth(p) {
   );
   return inset <= 0 ? 0 : inset >= NAVE.blend ? 1 : inset / NAVE.blend;
 }
+
+// Metres: the bars heroes hang from, the helicopter's thin enough for a hand to close round.
+export const GRIP_RADIUS = 0.03, MAST_ARM_RADIUS = 0.085;

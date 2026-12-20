@@ -2,6 +2,7 @@
 // Metres, nose toward +Z, +X is its left side. Six small draw calls.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { GRIP_RADIUS } from '../config.js';
 
 // nose to tail: [z, half width, top, bottom]
 const HULL = [
@@ -150,7 +151,7 @@ function fittings() {
   for (const z of [1.35, -0.95]) {
     parts.push(part(rod([[-1.2, -1.52, z], [-0.95, -1.0, z], [0, -0.8, z], [0.95, -1.0, z], [1.2, -1.52, z]], 0.05), steel));
   }
-  parts.push(part(new THREE.CylinderGeometry(0.055, 0.055, 2.4, 8).rotateZ(Math.PI / 2).translate(...GRIP), steel));
+  parts.push(part(new THREE.CylinderGeometry(GRIP_RADIUS, GRIP_RADIUS, 2.4, 12).rotateZ(Math.PI / 2).translate(...GRIP), steel));
   return mergeGeometries(parts);
 }
 

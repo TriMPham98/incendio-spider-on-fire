@@ -4,7 +4,7 @@ import { signals } from './traffic.js';
 import { walkers } from './walkers.js';
 import { enableReflection } from './reflections.js';
 import * as THREE from 'three';
-import { WORLD } from '../config.js';
+import { MAST_ARM_RADIUS, WORLD } from '../config.js';
 
 // A lit cabinet bolted to a facade. (x, y, z) is the middle of the sign on the wall plane and
 // (nx, nz) the wall's outward normal. The cabinet is solid, so heroes land on it and climb it.
@@ -216,7 +216,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles
           // housing hangs entirely below the arm, so the arm never cuts through a lens.
           const end = curb - s * 5;
           poles.push({ x: curb, z, top: 3.4, end, bar: 5.25 });
-          beam([curb, 5.25, z], [end, 5.25, z], 0.085, iron);
+          beam([curb, 5.25, z], [end, 5.25, z], MAST_ARM_RADIUS, iron);
           geo(new THREE.CylinderGeometry(0.115, 0.115, 0.1, 10).rotateZ(Math.PI / 2).translate(end, 5.25, z), iron);
           box(curb, 5.12, z, 0.27, 0.26, 0.27, iron); // clamp joining the arm to the post
           box(curb, pavementY(curb, z), z, 0.17, 5.45, 0.17, iron);

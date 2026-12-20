@@ -13,6 +13,7 @@ const LIE = 0.065; // m the middle of cloth lies above what it rests on: its own
 const FACE = 0.05; // m it hangs off the inner face of a parapet
 const SETTLE = [0.8, 2.6]; // s on a ledge over which a heavy coat comes to rest
 const HEEL = 0.07, BOOT_R = 0.1; // m a heel stands out behind the ankle, and the room a boot needs in the coat
+const PASSES = 3; // of laying the coat over the legs
 const SPREAD = 0.5; // of its width a skirt keeps when it trails behind a crouch
 const WRING = 0.6; // rad it may twist from one joint to the next
 const CROOK_SAG = 1.2; // m cloth drops per metre it reaches in behind a parapet corner
@@ -93,6 +94,17 @@ export function createCloth({ chains, meshes, legs, cfg }) {
   const readLegs = () => caps.forEach(([a, b], i) => { pos(a, ends[i][0]); pos(b, ends[i][1]); });
   readLegs();
   for (const ch of list) for (const s of ch) s.gap = ends.map((e) => Math.min(cfg.legs, nearest(s.rest, e, _a).distanceTo(s.rest) * 0.95));
+
+  // Which side of each leg bone the cloth belongs on, kept in that bone's own frame. Seen from the body, a shin
+  // folded up behind him has no outer side, and the back of the coat would settle in front of the leg.
+  const under = cfg.sheet ? [
+    ...caps.map(([a, b]) => ({ a, b, r: cfg.legs })),
+    ...legs.filter((l) => l.toeBone).map((l) => ({ a: l.end, b: l.toeBone, r: BOOT_R })),
+  ].map((u) => ({ ...u, from: new THREE.Vector3(), along: new THREE.Vector3(), q: new THREE.Quaternion() })) : [];
+  if (cfg.sheet) for (const ch of list) {
+    const outward = _a.copy(ch[0].out).applyQuaternion(quat(ch[0].bone.parent, _q));
+    for (const s of ch) s.over = under.map(({ a }) => outward.clone().applyQuaternion(quat(a, _q).invert()));
+  }
 
   // the boots, which a crouch raises onto the toes: a heel stands out behind the ankle, where only cloth is
   const heels = cfg.sheet ? legs.map((l) => {
@@ -247,19 +259,45 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     }
   }
 
-  // The spans are longer than a shin is wide. A joint can clear a leg
-  // while the fabric halfway to the next joint passes straight through it.
-  const sample = new THREE.Vector3();
-  function clearSpan(a, b, S, pinned) {
-    for (let i = 0; i < ends.length; i++) {
-      sample.lerpVectors(a, b, 0.5);
-      nearest(sample, ends[i], _c);
-      _b.subVectors(sample, _c);
-      const r = S * cfg.legs, d = _b.length();
-      if (d >= r || d < 1e-6) continue;
-      _b.multiplyScalar((r - d) / d);
-      if (!pinned) a.add(_b);
-      b.addScaledVector(_b, pinned ? 2 : 1);
+  const sample = new THREE.Vector3(), push = new THREE.Vector3();
+  // How far `p` has to move to lie over leg bone `i`, on the side that `s` belongs on. False if it is clear.
+  function overLeg(p, s, i, S) {
+    const { from, along, q, r: thick } = under[i], r = thick * S;
+    const len2 = along.lengthSq(), t = _d.subVectors(p, from).dot(along) / len2;
+    if (t < 0 || t > 1.15) return false;
+    _d.addScaledVector(along, -t);
+    push.copy(s.over[i]).applyQuaternion(q);
+    push.addScaledVector(along, -push.dot(along) / len2);
+    if (push.lengthSq() < 0.02) return false;
+    push.normalize();
+    const side = _d.dot(push), lat2 = _d.addScaledVector(push, -side).lengthSq();
+    if (lat2 >= r * r) return false;
+    const gap = Math.sqrt(r * r - lat2) - side;
+    if (gap <= 0) return false;
+    push.multiplyScalar(gap);
+    return true;
+  }
+
+  // Lay the coat over the legs. The spans are longer than a shin is wide, so a joint can clear a leg while the
+  // fabric between it and the next one passes straight through: the cloth is tested along and across as well.
+  function drape(S) {
+    for (const u of under) { pos(u.a, u.from); pos(u.b, u.along).sub(u.from); quat(u.a, u.q); }
+    for (let pass = 0; pass < PASSES; pass++) {
+      for (let c = 0; c < list.length; c++) {
+        const ch = list[c];
+        for (let k = 0; k < ch.length; k++) {
+          const s = ch[k], above = k ? ch[k - 1].p : s.base, beside = list[c + 1]?.[k];
+          for (let i = 0; i < under.length; i++) {
+            if (overLeg(s.p, s, i, S)) s.p.add(push);
+            for (const t of [0.35, 0.7]) if (overLeg(sample.lerpVectors(above, s.p, t), s, i, S)) {
+              s.p.addScaledVector(push, k ? 1 : 1 / t);
+              if (k) above.addScaledVector(push, 1 - t); // the first joint hangs from the belt
+            }
+            if (beside && overLeg(sample.lerpVectors(s.p, beside.p, 0.5), s, i, S)) { s.p.add(push); beside.p.add(push); }
+          }
+        }
+        walk(ch, S, constrain);
+      }
     }
   }
 
@@ -296,15 +334,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
         }
       }
     }
-    if (airborneCoat) {
-      for (let c = 0; c < list.length; c++) {
-        const ch = list[c];
-        for (let i = 0; i < ch.length; i++) {
-          clearSpan(i ? ch[i - 1].p : ch[i].base, ch[i].p, S, i === 0);
-          if (c) clearSpan(list[c - 1][i].p, ch[i].p, S, false);
-        }
-      }
-    }
+    if (cfg.sheet && !ledge) drape(S);
     if (heels.length && ledge) {
       for (const ch of list) for (const s of ch) behindBoots(s, S, ledge.dir);
       keepOrder(S, ledge.dir);
@@ -312,7 +342,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     if (caps.length || floor > -Infinity || wall) {
       for (const ch of list) {
         for (const s of ch) {
-          for (let i = 0; i < ends.length; i++) {
+          for (let i = 0; i < ends.length && !(cfg.sheet && !ledge); i++) { // else drape() did it
             // the cloth stays on the outer side of the leg, however fast the leg swings through it
             const r = s.gap[i] * S;
             nearest(s.p, ends[i], _c);

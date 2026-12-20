@@ -147,6 +147,7 @@ export function createOnboarding({ player, toggle }) {
     root.classList.toggle('done', isPraise);
     if (id === shown) return;
     shown = id;
+    root.classList.toggle('ride', key === 'ride'); // kept while the card fades out, so the dots do not flash up
     const [a, b] = isPraise ? [PRAISE[key], ''] : PROMPTS[key];
     line.innerHTML = a;
     sub.innerHTML = b;
@@ -159,7 +160,6 @@ export function createOnboarding({ player, toggle }) {
       if (!off) watch(dt);
       let key = null, isPraise = false;
       const ride = player.heliRide.active && player.heliRide.time < RIDE_TIME;
-      root.classList.toggle('ride', ride);
       if (ride) key = 'ride';
       else if (praiseLeft > 0) {
         if (visible) praiseLeft -= dt;

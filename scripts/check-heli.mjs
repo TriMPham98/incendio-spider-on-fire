@@ -150,6 +150,44 @@ for (const below of [3, 6, 12, 30]) for (const away of [25, 50, 75]) {
 }
 console.log('ok  always comes in from below, and nothing gets into the blades');
 
+// Off the helicopter, or from 20 m below it, to a spire: the way there does not go over the top of it.
+let spireZips = 0;
+for (const riding of [true, false]) for (let t = 5; t < 120; t += 6) {
+  const sky = createSkyTraffic(new THREE.Scene()), heli = sky.helicopter;
+  for (const k in listeners) listeners[k].length = 0;
+  sky.update(t, 3);
+  const camera = new THREE.PerspectiveCamera();
+  const player = createPlayer(new THREE.Scene(), camera, dom, { colliders: city.colliders, helicopter: heli });
+  const pos = player.object.position;
+  const step = () => { sky.update(1 / 60, 3); player.update(1 / 60); };
+  const start = heli.grip.clone().setY(heli.grip.y - (riding ? HANG_DROP : 20));
+  const spire = player.grid.spires.filter((s) => s.tipBox && s.y < heli.grip.y - 8 && Math.hypot(s.x - start.x, s.z - start.z) > 25)
+    .sort((a, b) => start.distanceTo(a) - start.distanceTo(b))[0];
+  if (!spire || start.distanceTo(spire) > 88) continue;
+  if (riding) { pos.copy(start); player.heliRide.start(); }
+  for (let i = 0; i < 60; i++) {
+    if (!riding) { pos.copy(start); player.velocity.set(0, 0, 0); }
+    step();
+    camera.updateMatrixWorld(true); camera.getWorldDirection(view);
+    want.set(spire.x, spire.y + 0.16, spire.z).sub(camera.position).normalize();
+    const turn = Math.atan2(view.x, view.z) - Math.atan2(want.x, want.z);
+    for (const fn of listeners.mousemove) fn({ movementX: Math.atan2(Math.sin(turn), Math.cos(turn)) / 0.0025 * 0.3, movementY: (Math.asin(view.y) - Math.asin(want.y)) / 0.0025 * 0.3 });
+  }
+  send('keydown', 'KeyQ');
+  step();
+  const to = player.swing.active && player.swing.finalAnchor;
+  if (!to || Math.hypot(to.x - spire.x, to.z - spire.z) > 0.1) { send('keyup', 'KeyQ'); continue; }
+  send('keyup', 'KeyQ');
+  let over = -Infinity;
+  for (let i = 0; i < 240 && player.swing.active; i++) { step(); over = Math.max(over, pos.y + 1.8 - heli.rotor.y); }
+  spireZips++;
+  if (process.argv.includes('--table')) console.log({ riding, t, over: +over.toFixed(1), spire: spire.y, miss: +pos.distanceTo(spire).toFixed(2) });
+  assert(over < 0, `${riding ? 'riding' : 'below it'} at t=${t}: the zip to a spire rose ${over.toFixed(1)} m above the rotor`);
+  assert(pos.distanceTo(spire) < 4, `t=${t}: the zip missed the spire by ${pos.distanceTo(spire).toFixed(1)} m`);
+}
+assert(spireZips > 8, `only ${spireZips} zips from the helicopter to a spire`);
+console.log(`ok  ${spireZips} zips to a spire, none over the top of the helicopter`);
+
 // Two machines in one room: the helicopters meet on the shared clock, and a friend hangs from the one on this screen.
 const { createRemotePlayer } = await import('../src/net/remotePlayer.js');
 const here = createSkyTraffic(new THREE.Scene()), there = createSkyTraffic(new THREE.Scene());

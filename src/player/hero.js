@@ -8,6 +8,8 @@ import { LEDGE_POSES, CATCHES, HANGS } from './poses.js';
 import { readLedge } from './ledge.js';
 import { GRAVITY } from './physics.js';
 import { createRagdoll } from './ragdoll.js';
+import { barHang, barRest } from './barHang.js';
+import { GRIP_RADIUS, MAST_ARM_RADIUS } from '../world/config.js';
 
 export function lerpAngle(a, b, t) {
   let d = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
@@ -140,11 +142,12 @@ export function buildHero(palette = null) {
 //   perch / hang: the LEDGE_POSES / HANGS entry being held, or null; lip: the ledge under a perch (ledge.js);
 //   perchHeel: rad the heels come up further; hangW: how far the hang has blended in
 //   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | 'lip' | 'touch' | 'knee' | 'line' | null surface under the palm;
+//   radius: of the bar a 'bar' hand closes round; pull: 0..1 how far he has pulled himself up to it
 //   at: where on it ('lip': metres from the middle, 'touch': [that, metres past the lip], 'knee': which, 'line': height)
 function restContact() {
-  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false, at: null });
+  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false, at: null, radius: 0 });
   return {
-    mode: 'ground', stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
+    mode: 'ground', pull: 0, stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
@@ -486,6 +489,8 @@ export function animate(rig, dt, s) {
     const hit = down > 5.2 ? Math.max(0.22, clamp((down - 4.5) / 16, 0, 1)) : clamp((down - 3.5) / 16, 0, 1);
     if (hit > (rig._land ?? 0)) rig._land = hit;
   }
+  rig._barT = move === MOVE.SKID ? (rig._barT ?? 0) + dt : 0; // s hanging from the helicopter
+  if (move === MOVE.SKID) rig._bar ??= barRest();
   rig._wasGrounded = s.grounded;
   rig._prevVy = vy;
   const landDecay = moving && s.grounded && move === MOVE.NONE ? 8.2 : 5.2;
@@ -1288,10 +1293,24 @@ export function animate(rig, dt, s) {
     // hanging under the helicopter: the legs stream back in the wind, never quite together
     const blow = (s.time ?? 0) * 2.1, beat = Math.sin(blow), late = Math.sin(blow - 0.9);
     lArm = rArm = -3.04; lFore = rFore = -0.14;
-    lLeg = 0.2 + 0.07 * beat; rLeg = 0.02 + 0.09 * late;
-    lKnee = 0.5 + 0.1 * late; rKnee = 0.95 + 0.1 * beat;
-    lLegZ = -0.06; rLegZ = 0.08;
-    twist = 0.05 * beat; lean = 0.04;
+    const on = barHang(rig._barT, charId, rig._bar);
+    const mix = (a, b, k) => a + (b - a) * k;
+    lLeg = mix(mix(0.2 + 0.07 * beat, 0.16, on.knees), -1.42, on.legs);
+    rLeg = mix(mix(0.02 + 0.09 * late, 0.1, on.knees), -1.46, on.legs);
+    lKnee = mix(mix(0.5 + 0.1 * late, 1.0, on.knees), 0.06, on.legs);
+    rKnee = mix(mix(0.95 + 0.1 * beat, 1.2, on.knees), 0.04, on.legs);
+    lFoot = rFoot = 0.35 * on.legs;
+    lLegZ = -0.06 + 0.42 * on.sweep; rLegZ = 0.08 + 0.42 * on.sweep;
+    hipsZ = 0.09 * on.sweep; // any further and the wrists cannot follow, and the hands tilt into the bar
+    twist = 0.05 * beat; lean = 0.04 + 0.12 * on.lean;
+    bodyRoll = on.roll;
+    headX = on.look[0]; headY = on.look[1];
+    const [l, r] = on.arms;
+    lArm = mix(lArm, l.x, l.off); rArm = mix(rArm, r.x, r.off);
+    lArmZ = l.z * l.off; rArmZ = r.z * r.off;
+    lArmY = l.y * l.off; rArmY = r.y * r.off;
+    lFore = mix(lFore, l.fore, l.off); rFore = mix(rFore, r.fore, r.off);
+    lHand = l.hand * l.off; rHand = r.hand * r.off;
     w = 14; z = 0.8;
   } else if (move === MOVE.POLE_L || move === MOVE.POLE_R) {
     const left = move === MOVE.POLE_L;
@@ -2226,6 +2245,7 @@ function updateContact(rig, dt, s, p) {
   }
 
   // hands
+  c.pull = 0;
   for (const h of c.hands) { h.kind = null; h.w = 0; h.lift = 0; h.aim = false; h.at = null; }
   hl.aim = p.aimL; hr.aim = p.aimR;
   let shape = 'relax';
@@ -2317,15 +2337,23 @@ function updateContact(rig, dt, s, p) {
     const skid = p.move === MOVE.SKID;
     const bar = p.move === MOVE.BAR || skid;
     const vault = p.move === MOVE.VAULT;
+    if (skid) c.pull = rig._bar.pull;
     for (let i = 0; i < 2; i++) {
       if (!bar && i !== (p.move === MOVE.POLE_R ? 1 : 0)) continue;
       const h = c.hands[i];
       h.kind = bar ? 'bar' : vault ? 'vault' : 'post';
       h.at = s.street.grip;
       h.turns = skid; // this bar turns with the hero; a traffic bar lies along x
-      h.shape = vault ? 'splay' : 'grip';
+      h.shape = vault ? 'splay' : bar ? 'bar' : 'grip';
+      h.radius = skid ? GRIP_RADIUS : MAST_ARM_RADIUS;
       h.w = s.street.weight;
       h.aim = true;
+      if (skid) { // a hand may be off the bar for a moment (barHang.js)
+        const { hold, off } = rig._bar.arms[i];
+        h.w *= hold;
+        if (hold < 0.6) h.shape = off > 0.5 ? 'relax' : 'reach';
+        if (h.w < 0.001) { h.kind = null; h.aim = false; }
+      }
     }
   }
   // three-point landing & stationary super-jump charge crouch: the model's right palm meets the ground

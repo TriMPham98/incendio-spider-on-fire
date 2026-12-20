@@ -5,6 +5,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { createHand } from './handPoses.js';
 import { addTwistBones, limitArm, limitWrist, spreadRoll } from './armJoints.js';
 import { createBodyContacts } from './bodyContacts.js';
+import { GRIP_RADIUS, MAST_ARM_RADIUS } from '../world/config.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
 import { addFingerBones } from './fingerBones.js';
 import '../render/volumeSkinning.js';
@@ -587,8 +588,11 @@ function attach(rig, model, cfg) {
   const chain = (names) => names.map((n) => findBone(bones, n)).filter(Boolean);
   const hands = box2side.map((s, i) => createHand(
     arms[i].end, arms[i].lower,
-    cfg.fingers[s].map(chain).filter((c) => c.length), chain(cfg.thumbs[s]), i === 0 ? -1 : 1,
+    cfg.fingers[s].map(chain).filter((c) => c.length), chain(cfg.thumbs[s]), i === 0 ? -1 : 1, skinnedMeshes,
   ));
+
+  // worked out now, so that nobody's first catch of a bar waits for it
+  if (cfg !== RIGS.kingpin) for (const h of hands) for (const radius of [GRIP_RADIUS, MAST_ARM_RADIUS]) h.onBar(radius);
 
   // helpers keep their bind offset from the bone they shadow:
   // helper = leaderNow * leaderBind^-1 * helperBind
@@ -819,7 +823,7 @@ function attach(rig, model, cfg) {
         twosInitialized = true;
       }
       suit?.update(dt, distance);
-      hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt));
+      hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt, rig.contact.hands[i].radius));
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
       unwringShoulders(dt);

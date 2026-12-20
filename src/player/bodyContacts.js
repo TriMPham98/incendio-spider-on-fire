@@ -17,6 +17,10 @@ import { LIMITS } from './armJoints.js';
 // ===========================================================================
 
 const WALL = 0.4; // player.js RADIUS: body centre to the wall while climbing
+const GRIP_WIDER = 0.07; // m each hand holds a bar further out than its shoulder
+const BAR_TIP = 0.14; // how far a hand tips forward over the bar it hangs from
+const PULL_BACK = 0.19; // m behind the bar the chest passes on the way up
+const PULL_UP = 0.64; // of the arm's length taken up at the top of a pull-up
 const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
 const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far forward of it
@@ -257,6 +261,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     arm.foreRoll = 0; // turn that gives the forearm its share of the twist
     arm.foreAxis = arm.end.position.clone().normalize();
   });
+
+  const gripHalf = pos(arms[0].upper, _A).distanceTo(pos(arms[1].upper, _B)) / 2 + GRIP_WIDER;
 
   let drop = 0; // metres the hips are lowered
   const rootPos = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
@@ -682,7 +688,8 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     return onLip(side * h.at * S, 0.012 * S, HAND_PAD * S, out).addScaledVector(v, -arms[i].knuckle * S);
   }
 
-  // Where the wrist goes to hold the post, bar or car; leaves the palm's directions in `into` and `v`.
+  // Where the wrist goes to hold the post, bar or car; leaves the palm's directions in `into` and `v`,
+  // and for a bar the hand's whole turn in `q`.
   function streetGrip(arm, i, h, S) {
     const side = i === 0 ? -1 : 1;
     t.copy(h.at);
@@ -699,12 +706,15 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       into.copy(up).negate();
       v.copy(fwd);
       if (h.kind === 'bar') {
-        if (h.turns) t.addScaledVector(right, side * 0.21);
-        else t.x += side * 0.21 * Math.sign(fwd.z || 1);
+        if (h.turns) t.addScaledVector(right, side * gripHalf * S);
+        else t.x += side * gripHalf * S * Math.sign(fwd.z || 1);
         // Hanging by the fingers: palms forward, hands in line with the arms, all turning with the body.
-        into.copy(fwd).addScaledVector(up, 0.2).normalize().applyAxisAngle(right, g.rotation.x);
-        v.copy(up).addScaledVector(fwd, -0.2).normalize().applyAxisAngle(right, g.rotation.x);
-        t.addScaledVector(into, -0.065);
+        // The bar lies in the fingers, so the hand tips forward over it and the wrist hangs close to under it.
+        into.copy(fwd).addScaledVector(up, -BAR_TIP).normalize().applyAxisAngle(right, g.rotation.x);
+        v.copy(up).addScaledVector(fwd, BAR_TIP).normalize().applyAxisAngle(right, g.rotation.x);
+        const hold = arm.hand.onBar(h.radius);
+        palmToSurface(hold, into, v, q);
+        return t.sub(_A.copy(hold.centre).multiplyScalar(S).applyQuaternion(q));
       } else t.addScaledVector(right, side * 0.18);
     }
     return t.addScaledVector(into, -HAND_PAD * S).addScaledVector(v, -arm.knuckle * S);
@@ -713,15 +723,22 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   // Arms differ in length between the models, so each body hangs as far from the bar as its own arms let it.
   const hangDown = new THREE.Vector3();
   function hangFromBar(c, S) {
-    if (c.hands[0].kind !== 'bar') return;
+    if (c.hands[0].kind !== 'bar' && c.hands[1].kind !== 'bar') return;
     hangDown.set(0, -1, 0).applyQuaternion(g.quaternion).applyQuaternion(quat(g.parent ?? g, _wq));
-    let slack = 0;
-    for (let i = 0; i < 2; i++) {
-      const d = streetGrip(arms[i], i, c.hands[i], S).sub(pos(arms[i].upper, _A));
-      const along = d.dot(hangDown), length = arms[i].len * S * 0.98;
-      slack += 0.5 * (along + Math.sqrt(Math.max(0, length * length - d.lengthSq() + along * along)));
+    if (c.pull) {
+      v.set(0, 0, -PULL_BACK * c.pull).applyQuaternion(g.quaternion);
+      hipRoot.shift(v.x, v.y, v.z);
     }
-    slack = clamp(slack / S, -0.4, 0.4) * c.hands[0].w;
+    let slack = 0, held = 0;
+    for (let i = 0; i < 2; i++) {
+      const { w } = c.hands[i];
+      if (w <= 0) continue;
+      const d = streetGrip(arms[i], i, c.hands[i], S).sub(pos(arms[i].upper, _A));
+      const along = d.dot(hangDown), length = arms[i].len * S * (0.98 - PULL_UP * c.pull);
+      held += w;
+      slack += w * (along + Math.sqrt(Math.max(0, length * length - d.lengthSq() + along * along)));
+    }
+    slack = clamp(slack / held / S, -0.4 - 0.5 * c.pull, 0.4) * Math.max(c.hands[0].w, c.hands[1].w);
     v.set(0, -slack, 0).applyQuaternion(g.quaternion);
     hipRoot.shift(v.x, v.y, v.z);
   }
@@ -729,14 +746,16 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   function handOnStreet(arm, i, h, S) {
     const side = i === 0 ? -1 : 1;
     streetGrip(arm, i, h, S);
-    palmToSurface(arm.hand, into, v, q);
+    if (h.kind !== 'bar') palmToSurface(arm.hand, into, v, q);
     quat(arm.end, keep).slerp(q, h.w);
     const wrist = arm.target ??= new THREE.Vector3();
     wrist.lerpVectors(pos(arm.end, _C), t, h.w);
     hint.copy(back).addScaledVector(right, side * 0.6);
     if (h.kind === 'post') hint.copy(up).negate().addScaledVector(back, 0.3); // the elbow hangs under the hand
     // Palms forward on a bar, the elbows point out to the sides and only a little back.
-    if (h.kind === 'bar') hint.copy(right).multiplyScalar(side).addScaledVector(back, 0.2).applyAxisAngle(right, g.rotation.x);
+    if (h.kind === 'bar') hint.copy(right).multiplyScalar(side).addScaledVector(back, 0.2)
+      // pulled up, they come down under the hands
+      .multiplyScalar(1 - 0.6 * rig.contact.pull).addScaledVector(up, -rig.contact.pull).applyAxisAngle(right, g.rotation.x);
     solveLimb(arm, wrist, hint, null, h.kind === 'bar' ? h.w : 0);
     setWorldQuat(arm.end, keep);
     if (h.kind === 'bar') alignContactArm(arm, h.w, hint); // nearly straight, so the skin has to be told which way they point

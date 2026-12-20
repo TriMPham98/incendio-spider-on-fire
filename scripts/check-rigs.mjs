@@ -290,6 +290,50 @@ function checkCoat(rig, root, skin, meshes) {
   }
   console.log('    upper thighs clear the coat on both swing hands');
   root.position.copy(origin);
+
+  // Swing after swing, kicking each leg up behind him: the coat lies over a raised leg, never in front of it.
+  // Counted on the skin itself, knee to toe, because a boot can go through where the bone does not.
+  const lower = [];
+  for (let t = 0; t < index.count; t += 6) {
+    const pair = [index.getX(t), index.getX(t + 1)];
+    if (pair.every(v => ankles.flat().includes(body.skeleton.bones[skinIndex.getX(v)]) && skinWeight.getX(v) > 0.9)) lower.push(pair.map(() => new THREE.Vector3()).concat(pair));
+  }
+  const bounds = new THREE.Box3();
+  for (const fps of [30, 60, 120]) {
+    let worst = 0, time = 0;
+    for (let turn = 0; turn < 8; turn++) {
+      const swingHand = turn % 2, anchor = new THREE.Vector3();
+      for (let i = 0; i < 1.4 * fps; i++) {
+        const age = i / fps, on = age < 0.75, u = on ? age / 0.75 : (age - 0.75) / 0.65, vy = on ? -20 + 36 * u : 16 - 30 * u;
+        time += 1 / fps;
+        root.position.y += vy / fps;
+        root.position.z += 24 / fps;
+        if (i === 0) anchor.set(swingHand ? 4 : -4, root.position.y + 12, root.position.z + 12);
+        animate(rig, 1 / fps, {
+          charId: 'noir', time, grounded: false, yaw: 0, tilt: on ? 0.8 - 1.2 * u : -0.3, hSpeed: 24, vz: 24, vy, swinging: on, swingHand, anchor: on ? anchor : null,
+          swingAge: age, swingLatchAge: age, swingLatched: true, swingVariant: turn % 3, tension: on ? 0.8 : 0,
+        });
+        skin.update(1 / fps);
+        root.updateMatrixWorld(true);
+        if (i % (fps / 15)) continue;
+        for (const [v, at] of vertices) body.localToWorld(body.getVertexPosition(v, at));
+        bounds.setFromPoints([...vertices.values()]);
+        let through = 0;
+        for (const [a, b, v, w] of lower) {
+          body.localToWorld(body.getVertexPosition(v, a));
+          body.localToWorld(body.getVertexPosition(w, b));
+          if (!bounds.containsPoint(a)) continue;
+          const length = a.distanceTo(b);
+          ray.set(a, point.subVectors(b, a).normalize());
+          if (panels.some((f) => ray.intersectTriangle(f.a, f.b, f.c, false, hit) && hit.distanceTo(a) < length)) through++;
+        }
+        worst = Math.max(worst, through);
+      }
+    }
+    console.log(`    leg edges through the coat over eight swings at ${fps} fps: ${worst} of ${lower.length}`);
+    assert.ok(worst <= 6, `a leg goes through the coat at ${fps} fps`);
+  }
+  root.position.copy(origin);
 }
 
 // Check the actual skin after contact solving, including the frames before a

@@ -5,7 +5,9 @@ import { readFile } from 'node:fs/promises';
 import * as THREE from 'three';
 import { animate, BAR_RADIUS, BAR_SWEEP, buildHero, MOVE } from '../src/player/hero.js';
 import { createCharacterSkin } from '../src/player/characterRig.js';
+import { HANG_DROP } from '../src/player/heliRide.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
+import { GRIP_RADIUS } from '../src/world/config.js';
 import { LIMITS, measureArm } from '../src/player/armJoints.js';
 
 globalThis.self = globalThis;
@@ -53,9 +55,32 @@ const spin = (way) => ({
     root.rotation.y = way > 0 ? 0 : Math.PI;
   }),
 });
+// the vertices that follow a hand or its fingers most
+const skinAt = new THREE.Vector3(), handSkins = new Map();
+function handSkin(root, arm) {
+  if (handSkins.has(arm)) return handSkins.get(arm);
+  const found = [];
+  root.traverse((mesh) => {
+    if (!mesh.isSkinnedMesh) return;
+    for (let o = mesh; o; o = o.parent) if (!o.visible) return;
+    const { skinIndex, skinWeight } = mesh.geometry.attributes;
+    for (let v = 0; v < skinIndex.count; v++) {
+      let bone = 0, most = -1;
+      for (let k = 0; k < 4; k++) if (skinWeight.getComponent(v, k) > most) { most = skinWeight.getComponent(v, k); bone = skinIndex.getComponent(v, k); }
+      for (let b = mesh.skeleton.bones[bone]; b; b = b.parent) if (b === arm.end) { found.push([mesh, v]); break; }
+    }
+  });
+  handSkins.set(arm, found);
+  return found;
+}
 const POSES = {
   'bar spin': spin(1), 'bar spin back': spin(-1),
   'pole left': street(MOVE.POLE_L, new THREE.Vector3(-0.88, 1.73, 0), 30), 'pole right': street(MOVE.POLE_R, new THREE.Vector3(0.88, 1.73, 0), 30),
+  // long enough for everything a hero does with a long hang (barHang.js)
+  'helicopter hang': {
+    frames: 60 * 45, from: 60,
+    at: (i) => ({ grounded: false, hSpeed: 12, vz: 12, move: MOVE.SKID, street: { grip: new THREE.Vector3(0, 50 + HANG_DROP, 0), weight: Math.min(1, i / 17) } }),
+  },
   vault: {
     frames: 60, from: 30, ground: true,
     place(i, root) {
@@ -95,6 +120,8 @@ for (const id of ['miles', 'gwen', 'peter', 'noir']) {
     assert.equal(skin.arms.length, 2, id + ' has no twist bones');
     const worst = { extension: 0, flexion: 0, deviation: 0, elbow: 0, forearm: 0, shoulder: 0 }, when = {};
     const m = {};
+    const acts = new Set();
+    let loose = 0, sunk = 0;
     let pop = 0, last = [null, null], skate = 0, planted = 0, held = [null, null];
     root.position.y = 50;
     if (pose.ground || pose.at(0).move === MOVE.PERCH || pose.at(0).grounded) root.position.y = 0;
@@ -114,6 +141,18 @@ for (const id of ['miles', 'gwen', 'peter', 'noir']) {
         const elbow = arm.lower.getWorldPosition(new THREE.Vector3()).sub(root.position);
         if (last[j]) pop = Math.max(pop, elbow.distanceTo(last[j]));
         last[j] = elbow;
+        if (state.move === MOVE.SKID) { // every finger round the bar unless that hand has let go
+          acts.add(rig._bar.act);
+          const { grip } = state.street;
+          const bones = arm.hand.joints.filter((b) => b.finger >= 0 && b.i === 1).map((b) => b.bone.getWorldPosition(new THREE.Vector3()).sub(grip));
+          if (rig._bar.arms[j].hold === 1 && i % 20 === 0) {
+            for (const [mesh, v] of handSkin(root, arm)) {
+              mesh.localToWorld(mesh.getVertexPosition(v, skinAt)).sub(grip);
+              sunk = Math.max(sunk, GRIP_RADIUS - Math.hypot(skinAt.y, skinAt.z));
+            }
+          }
+          if (rig._bar.arms[j].hold === 1) for (const b of bones) loose = Math.max(loose, Math.hypot(b.y, b.z) - GRIP_RADIUS, b.z * 0.5 - b.y);
+        }
         if (state.move === MOVE.BAR && i >= 40) { // hanging with the palms forward: elbows out to the sides, in the skin as well as the bone
           const turn = rig.group.getWorldQuaternion(new THREE.Quaternion()).invert();
           const along = arm.lower.getWorldPosition(new THREE.Vector3()).sub(arm.upper.getWorldPosition(new THREE.Vector3())).normalize();
@@ -131,6 +170,13 @@ for (const id of ['miles', 'gwen', 'peter', 'noir']) {
       });
     }
     skin.dispose();
+    if (name === 'helicopter hang') {
+      assert(acts.size >= 5, `${id} only does ${[...acts]} on the helicopter`);
+      if (table) console.log(`${id} fingers at most ${(loose * 100).toFixed(1)} cm off the bar`);
+      if (table) console.log(`${id} skin at most ${(sunk * 1000).toFixed(1)} mm inside the bar`);
+      assert(sunk < 0.008, `${id}: a hand sinks ${(sunk * 1000).toFixed(1)} mm into the helicopter's bar`);
+      assert(loose < 0.035, `${id}: a finger is ${(loose * 100).toFixed(1)} cm off the helicopter's bar`);
+    }
     const over = Object.keys(worst).filter((k) => worst[k] > LIMITS[k] + 0.02);
     if (table) console.log(`${id.padEnd(6)}${name.padEnd(20)}${Object.entries(worst).map(([k, v]) => `${k.slice(0, 4)} ${deg(v).toFixed(0).padStart(4)}${over.includes(k) ? '*' : ' '}`).join('  ')}  elbow step ${(pop * 100).toFixed(0)} cm  palm slide ${(skate / (planted || 1)).toFixed(2)} m/s`);
     for (const k of over) failures.push(`${id} ${name}: ${k} ${deg(worst[k]).toFixed(0)} of ${deg(LIMITS[k]).toFixed(0)} deg (${when[k]})`);
