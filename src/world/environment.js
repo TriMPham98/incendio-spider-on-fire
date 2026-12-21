@@ -1,3 +1,4 @@
+import { cloudMap } from './city/clouds.js';
 import { createRain } from './city/rain.js';
 import { createSkyTraffic } from './city/skyTraffic.js';
 import { enableReflection } from './city/reflections.js';
@@ -80,20 +81,38 @@ export function buildMidtownBackdrop(scene) {
   const { land } = WORLD;
   const palette = [0x4c566a, 0x5c6475, 0x6b6763, 0x3e4756, 0x555d6e];
 
-  const addTower = (cx, cz, w, d, h) => {
+  // Negative U marks constant-colour trim. Its magnitude is the light
+  // intensity, so the whole skyline still shares one Lambert draw.
+  const trim = (x, y, z, w, h, d, color, light = 0) => {
+    const g = new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+    const uv = g.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, -1 - light, 0);
+    geos.push(colored(g, color));
+  };
+  const addTower = (cx, cz, w, d, top, base = 0, slope = 0) => {
+    const h = top - base;
     const g = new THREE.BoxGeometry(w, h, d);
-    g.translate(cx, h / 2 - 0.5, cz);
+    g.translate(cx, base + h / 2 - 0.5, cz);
+    if (slope) {
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        if (p.getX(i) < cx && p.getY(i) > base) p.setY(i, p.getY(i) - slope);
+      }
+      g.computeVertexNormals();
+    }
     g.computeBoundingBox();
     boxes.push(g.boundingBox);
     const uv = g.attributes.uv;
     const nrm = g.attributes.normal;
     const ox = r(), oy = r();
+    const bayWidth = 56 + Math.floor(ox * 4) * 15;
     for (let i = 0; i < uv.count; i++) {
       const nx = Math.abs(nrm.getX(i)), ny = Math.abs(nrm.getY(i));
-      const u = uv.getX(i), v = uv.getY(i);
-      if (ny > 0.5) { uv.setXY(i, 0.02, 0.02); continue; }
+      const u = uv.getX(i);
+      if (ny > 0.5) { uv.setXY(i, -1, 0); continue; }
       const horiz = nx > 0.5 ? d : w;
-      uv.setXY(i, (u * horiz) / 70 + ox, (v * h) / 111 + oy);
+      const elevation = g.attributes.position.getY(i) - base + .5;
+      uv.setXY(i, u * horiz / bayWidth + ox, elevation / 111 + oy);
     }
     geos.push(colored(g, palette[(r() * palette.length) | 0]));
   };
@@ -103,6 +122,7 @@ export function buildMidtownBackdrop(scene) {
   const minPadX = land.maxX + 26;
   const minPadZ = land.maxZ + 26;
 
+  let landmark = 0;
   for (let i = 0; i < 150; i++) {
     const angle = (i / 150) * Math.PI * 2 + (r() - 0.5) * 0.05;
     const ring = i % 3; // 3 concentric rings of Midtown depth
@@ -118,10 +138,65 @@ export function buildMidtownBackdrop(scene) {
     const h = 38 + r() * 103 + ring * 19;
     addTower(cx, cz, w, d, h);
 
-    // Occasional Art Deco crown / spire (Empire State / Chrysler / One Vanderbilt vibe)
+    const accent = [0xffbd68, 0x71caff, 0xff866b, 0xffeac3, 0x939cff][i % 5];
+    const roof = h - .5;
     if (h > 130 && r() < 0.45) {
-      addTower(cx, cz, w * 0.55, d * 0.55, h + 28 + r() * 35);
-      addTower(cx, cz, w * 0.14, d * 0.14, h + 75 + r() * 40);
+      const shoulder = h + 28 + r() * 35;
+      const style = landmark++ % 3;
+      if (style === 1) {
+        // A sloped glass penthouse with a thin illuminated roofline.
+        const rise = 19;
+        addTower(cx, cz, w * .93, d * .93, shoulder, h, rise);
+        for (const side of [-1, 1]) {
+          const strip = new THREE.BoxGeometry(Math.hypot(w * .93, rise), .85, .48);
+          strip.rotateZ(Math.atan2(rise, w * .93));
+          strip.translate(cx, shoulder - rise / 2 - .9, cz + side * d * .465);
+          const uv = strip.attributes.uv;
+          for (let k = 0; k < uv.count; k++) uv.setXY(k, -2, 0);
+          geos.push(colored(strip, accent));
+        }
+        continue;
+      }
+      if (style === 2) {
+        // Broadcast tower with a pair of staggered aerials.
+        addTower(cx, cz, w * .77, d * .77, shoulder, h);
+        trim(cx, shoulder - 2, cz, w * .78, 1, d * .78, accent, .85);
+        for (const side of [-1, 1]) {
+          const height = 27 + side * 8;
+          const x = cx + side * w * .23;
+          trim(x, shoulder + height / 2 - .5, cz, .8, height, .8, 0x48516a);
+          trim(x, shoulder + height, cz, 1.3, 1.4, 1.3, 0xff2114, 3);
+        }
+        continue;
+      }
+      addTower(cx, cz, w * .55, d * .55, shoulder, h);
+      const tip = h + 75 + r() * 40;
+      addTower(cx, cz, w * .14, d * .14, tip, shoulder);
+      // Stepped lantern and vertical ribs around the upper storeys.
+      for (let k = 0; k < 3; k++) {
+        const scale = .88 - k * .13;
+        trim(cx, roof + 2 + k * 4, cz, w * scale, 4, d * scale, 0x263249);
+        trim(cx, roof + 3.5 + k * 4, cz, w * scale + .2, .65, d * scale + .2, accent, .67);
+      }
+      for (const side of [-1, 1]) {
+        for (const offset of [-.19, 0, .19]) {
+          const height = shoulder - h - (offset ? 16 : 12);
+          const y = roof + 12 + height / 2;
+          trim(cx + offset * w, y, cz + side * d * .275, .65, height, .4, accent, .62);
+          trim(cx + side * w * .275, y, cz + offset * d, .4, height, .65, accent, .62);
+        }
+      }
+      trim(cx, shoulder, cz, w * .57, 1, d * .57, accent, .86);
+      trim(cx, tip, cz, w * .16, 1, d * .16, accent, 1);
+      trim(cx, tip + 6, cz, .55, 12, .55, 0x243344);
+      trim(cx, tip + 12, cz, 1.3, 1.45, 1.3, 0xff2114, 3);
+    } else if (i % 3 === 1) {
+      trim(cx, roof + 2, cz, w * .74, 4, d * .74, 0x24334a);
+      trim(cx, roof + 3.6, cz, w * .75, .55, d * .75, accent, .52);
+      trim(cx, roof + 6, cz, w * .42, 4, d * .42, 0x192638);
+    } else if (i % 4 === 0) {
+      trim(cx, roof - 3, cz, w + .24, .64, d + .24, accent, .45);
+      trim(cx, roof - 5, cz, w + .24, .32, d + .24, accent, .32);
     }
   }
 
@@ -129,7 +204,7 @@ export function buildMidtownBackdrop(scene) {
   const apron = new THREE.BoxGeometry(1000, 1, 1000);
   apron.translate(0, -0.65, 0);
   const apronUV = apron.attributes.uv;
-  for (let i = 0; i < apronUV.count; i++) apronUV.setXY(i, 0.02, 0.02);
+  for (let i = 0; i < apronUV.count; i++) apronUV.setXY(i, -1, 0);
   geos.push(colored(apron, 0x161922));
 
   const tex = makeMidtownWindowTextures();
@@ -140,6 +215,14 @@ export function buildMidtownBackdrop(scene) {
     emissive: 0xffffff,
     emissiveIntensity: 0.49,
   });
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      if (vEmissiveMapUv.x < 0.0) {
+        totalEmissiveRadiance = vColor.rgb * (-vEmissiveMapUv.x - 1.0);
+      }
+    `);
+  };
   const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
   geos.forEach((g) => g.dispose());
   mesh.castShadow = false;
@@ -192,15 +275,23 @@ function createNightSky(moonDir) {
     side: THREE.BackSide,
     depthWrite: false,
     fog: false,
-    uniforms: { moonDir: { value: moonDir }, uLightning: { value: 0 }, uLightningDir: { value: new THREE.Vector3(0.6, 0.35, -0.7).normalize() } },
+    uniforms: {
+      clouds: { value: cloudMap(rng(392)) },
+      wind: { value: 0 },
+      moonDir: { value: moonDir },
+      uLightning: { value: 0 },
+      uLightningDir: { value: new THREE.Vector3(0.6, 0.35, -0.7).normalize() },
+    },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
       void main() {
         vDir = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * vec4(position, 0.0);
         gl_Position.z = gl_Position.w;
       }`,
     fragmentShader: /* glsl */ `
+      uniform sampler2D clouds;
+      uniform float wind;
       uniform vec3 moonDir;
       uniform float uLightning;
       uniform vec3 uLightningDir;
@@ -220,28 +311,40 @@ function createNightSky(moonDir) {
         vec3 col = mix(horizon, mid, smoothstep(0.0, 0.25, t));
         col = mix(col, zenith, smoothstep(0.2, 0.9, t));
         col += vec3(0.05, 0.015, 0.07) * exp(-t * 16.0);
-        col = mix(col, horizon * 0.5, smoothstep(0.0, -0.12, h));
+        col = mix(col, horizon * 0.5, (1.0 - smoothstep(-0.12, 0.0, h)));
         float m = dot(d, moonDir);
         col += vec3(0.95, 0.97, 1.0) * smoothstep(0.99972, 0.9998, m) * 5.0;
         col += vec3(0.06, 0.07, 0.1) * pow(max(m, 0.0), 400.0);
         col += vec3(0.015, 0.02, 0.035) * pow(max(m, 0.0), 10.0);
+        vec3 sp = d * 300.0;
+        float star = step(0.9984, hash(floor(sp))) * (1.0 - smoothstep(0.0, 0.45, length(fract(sp) - 0.5)));
+        col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.12, 0.45, h) * 0.8;
+        // Flatten the cloud deck towards the horizon. Keep a translucent
+        // veil across the moon, with a silver rim where the cloud thins.
+        vec2 p = d.xz * .32 / (.22 + t);
+        vec2 drift = vec2(wind, wind * .28);
+        float density = texture2D(clouds, p - drift).r * .73
+          + texture2D(clouds, p * 3.7 - drift * 2.6).r * .27;
+        float cover = smoothstep(.36, .65, density) * smoothstep(.01, .19, h);
+        float rim = cover * (1.0 - cover) * 4.0;
+        float silver = pow(max(m, 0.0), 15.0);
+        vec3 cloudLight = vec3(.018,.024,.048) + vec3(.105,.042,.057) * exp(-5.0*t)
+          + vec3(.055,.083,.14) * silver;
+        col = mix(col, cloudLight, cover * .87);
+        col += rim * (vec3(.009,.012,.021) + silver * vec3(.08,.105,.16));
         if (uLightning > 0.002) {
           float boltFocus = pow(max(dot(d, uLightningDir), 0.0), 4.0);
           float cloudBand = smoothstep(0.0, 0.35, h) * (1.0 - smoothstep(0.55, 0.95, h));
-          col += vec3(0.38, 0.52, 0.88) * uLightning * (0.28 + 0.95 * boltFocus) * (0.35 + 0.65 * cloudBand);
+          col += vec3(0.38, 0.52, 0.88) * uLightning * (0.28 + 0.95 * boltFocus) * (0.13 + cloudBand * (.18 + .84 * cover + .38 * rim));
         }
-        vec3 sp = d * 300.0;
-        float star = step(0.9984, hash(floor(sp))) * smoothstep(0.45, 0.0, length(fract(sp) - 0.5));
-        col += vec3(0.8, 0.85, 1.0) * star * smoothstep(0.12, 0.45, h) * 0.8;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
   });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), mat);
-  sky.scale.setScalar(1100);
   sky.frustumCulled = false;
-  sky.renderOrder = -1;
+  sky.renderOrder = 1; // Let opaque buildings reject covered sky pixels first.
   return sky;
 }
 
@@ -379,6 +482,7 @@ export function createEnvironment(scene, renderer) {
         lightningFlash = 0;
       }
 
+      if (!calm?.matches) sky.material.uniforms.wind.value += dt * .0018;
       sky.material.uniforms.uLightning.value = lightningFlash;
       moon.intensity = 1.02 + lightningFlash * 1.65;
       hemi.intensity = 0.89 + lightningFlash * 0.42;
@@ -394,7 +498,6 @@ export function createEnvironment(scene, renderer) {
       }
       if (focus) {
         focus.getWorldPosition(tgt);
-        sky.position.set(tgt.x, 0, tgt.z);
         const cam = envRuntime.camera;
         if (cam) toCam.subVectors(cam.position, tgt).setY(0);
         if (toCam.lengthSq() < 1e-4) toCam.set(0, 0, 1);

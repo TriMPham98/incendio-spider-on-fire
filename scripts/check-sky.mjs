@@ -20,7 +20,13 @@ const { createSkyTraffic, patrol, ROOFTOP_LIGHTS } = await import('../src/world/
 
 const scene = new THREE.Scene();
 const { colliders } = createCity(scene);
-const towers = buildMidtownBackdrop(scene);
+const backdrop = new THREE.Scene();
+const towers = buildMidtownBackdrop(backdrop);
+assert.equal(backdrop.children.length, 1, 'keep the skyline batched');
+const [skyline] = backdrop.children;
+assert.ok(skyline.isMesh && !Array.isArray(skyline.material), 'one skyline material');
+assert.ok(skyline.geometry.index.count / 3 <= 6000, 'keep the distant skyline under 6k triangles');
+scene.add(skyline);
 const solids = [...colliders, ...towers];
 
 const p = new THREE.Vector3();
