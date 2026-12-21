@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { cutGlove, cutSleeve, fairFold, refineGloves } from './noirGloves.js';
+import { createHand } from './handPoses.js';
 
 // ===========================================================================
 // Noir's fingers. His mesh models every finger but ships with nothing below the wrist, so his
@@ -20,6 +22,8 @@ const WEB = 0.07; // how far fingers share the skin between them
 // where the skin goes over from one bone to the next, along the finger. The knuckle's share starts
 // behind the joint and ends at the web, so the palm does not fold in with the finger.
 const BENDS = [[-0.04, 0.09], [-0.035, 0.035], [-0.03, 0.03]];
+// The thumb's first bone lies inside the palm, and takes the ball of the thumb along by degrees.
+const THUMB_BENDS = [[-0.12, 0.26], ...BENDS.slice(1)];
 
 const _a = new THREE.Vector3(), _b = new THREE.Vector3();
 
@@ -96,11 +100,49 @@ function overSkin({ pts, links }, seed) {
   return dist;
 }
 
+/** Vertices of a geometry that lie on either glove. */
+function onGloves(geo) {
+  const skin = weld(geo), on = new Uint8Array(skin.pts.length);
+  for (const sign of [1, -1]) {
+    const queue = [nearest(skin, new THREE.Vector3(...CHAINS.f_middle[3]).setX(CHAINS.f_middle[3][0] * sign))];
+    on[queue[0]] = 1;
+    for (let at; (at = queue.pop()) !== undefined;) for (const i of skin.links[at]) if (!on[i]) { on[i] = 1; queue.push(i); }
+  }
+  return skin.of.map((i) => on[i] === 1);
+}
+
+function nearest({ pts }, to) {
+  let best = 0;
+  pts.forEach((p, i) => { if (p.distanceToSquared(to) < pts[best].distanceToSquared(to)) best = i; });
+  return best;
+}
+
+/** How a point is shared out over the fingers. */
+function sharesOf(fingers, point) {
+  const near = Math.min(...fingers.map((f) => f.dist.get(point)));
+  const shares = fingers.map((f) => Math.exp(-(((f.dist.get(point) - near) / WEB) ** 2)));
+  const all = shares.reduce((a, b) => a + b, 0);
+  return shares.map((s) => s / all);
+}
+
+/** Smooth normals again for the points in `on`, after their skin has moved. */
+function smooth(geo, skin, on) {
+  const sums = new Map([...on].map((i) => [i, new THREE.Vector3()])), { index } = geo;
+  for (let i = 0; i < index.count; i += 3) {
+    const v = [0, 1, 2].map((k) => skin.of[index.getX(i + k)]);
+    if (!sums.has(v[0])) continue;
+    _a.subVectors(skin.pts[v[1]], skin.pts[v[0]]).cross(_b.subVectors(skin.pts[v[2]], skin.pts[v[0]]));
+    for (const p of v) sums.get(p).add(_a);
+  }
+  skin.of.forEach((p, i) => { const n = sums.get(p); if (n) geo.attributes.normal.setXYZ(i, ...n.normalize()); });
+}
+
 export function addFingerBones(scene) {
   let mesh = null;
   scene.traverse((o) => { if (o.isSkinnedMesh && (!mesh || o.geometry.attributes.position.count > mesh.geometry.attributes.position.count)) mesh = o; });
   const bones = [...mesh.skeleton.bones], inverses = mesh.skeleton.boneInverses.map((m) => m.clone());
-  const geo = mesh.geometry.clone();
+  refineGloves(mesh, onGloves);
+  const geo = mesh.geometry;
   const skin = weld(geo);
   const J0 = geo.attributes.skinIndex, W0 = geo.attributes.skinWeight;
   const J = new Uint16Array(J0.count * 4), W = new Float32Array(J0.count * 4);
@@ -109,12 +151,32 @@ export function addFingerBones(scene) {
     W[i] = W0.getComponent(i >> 2, i & 3);
   }
 
+  const glove = new THREE.Float32BufferAttribute(new Float32Array(J0.count * 4), 4); // place on the hand, and 2 on leather
+
   for (const [side, sign] of [['L', 1], ['R', -1]]) {
     const hand = bones.findIndex((b) => b.name === `hand${side}`);
     if (hand < 0) continue;
     const fingers = NAMES.map((name) => {
       const pts = CHAINS[name].map(([x, y, z]) => new THREE.Vector3(x * sign, y, z));
-      const first = bones.length;
+      // fingers lie closer together than they are thick: only the way over the skin tells them apart
+      return { name, pts, dist: overSkin(skin, nearest(skin, pts[3])) };
+    });
+
+    const before = fingers.map(({ pts }) => pts.map((p) => p.clone())), fit = cutGlove(sign, fingers), place = new Map();
+    bones[hand].userData.knuckles = before.slice(0, 4).map(([p]) => p.clone().applyMatrix4(inverses[hand]).toArray());
+    for (const point of fingers[0].dist.keys()) {
+      const p = skin.pts[point];
+      place.set(point, fit(p, sharesOf(fingers, point), before.map((pts) => along(pts, p))));
+    }
+    skin.of.forEach((point, i) => {
+      if (!place.has(point)) return;
+      geo.attributes.position.setXYZ(i, ...skin.pts[point]);
+      glove.setXYZW(i, ...place.get(point), 2);
+    });
+
+    for (const f of fingers) {
+      const { name, pts } = f;
+      f.first = bones.length;
       let parent = bones[hand], parentInv = inverses[hand];
       pts.forEach((at, k) => {
         const bone = new THREE.Bone();
@@ -127,13 +189,9 @@ export function addFingerBones(scene) {
         parentInv = bind.clone().invert();
         if (!end) { bones.push(bone); inverses.push(parentInv); }
       });
-      let tip = 0;
-      skin.pts.forEach((p, i) => { if (p.distanceToSquared(pts[3]) < skin.pts[tip].distanceToSquared(pts[3])) tip = i; });
-      const knuckles = [0, pts[0].distanceTo(pts[1])];
-      knuckles.push(knuckles[1] + pts[1].distanceTo(pts[2]));
-      // fingers lie closer together than they are thick: only the way over the skin tells them apart
-      return { pts, first, knuckles, dist: overSkin(skin, tip) };
-    });
+      const knuckle = pts[0].distanceTo(pts[1]);
+      f.knuckles = [0, knuckle, knuckle + pts[1].distanceTo(pts[2])];
+    }
 
     // The sleeve, its lining and the end of the glove inside it belong to the forearm. Half of the lining
     // used to turn with the hand, and a bent wrist swung it out through the side of the cuff.
@@ -141,12 +199,23 @@ export function addFingerBones(scene) {
     const wrist = new THREE.Vector3().setFromMatrixPosition(inverses[hand].clone().invert());
     const up = new THREE.Vector3().setFromMatrixPosition(inverses[forearm].clone().invert()).sub(wrist).normalize();
     const upperArm = bones.findIndex((b) => b.name === `upper_arm${side}`);
+    const sleeve = new Set();
+    for (let i = 0; i < J0.count; i++) {
+      let on = 0;
+      for (let k = 0; k < 4; k++) if (J[i * 4 + k] === hand || J[i * 4 + k] === forearm) on += W[i * 4 + k];
+      const point = skin.of[i], p = skin.pts[point];
+      // the belt's ties hang from the hands as well, but nowhere near the arm
+      if (on > 0 && !fingers[0].dist.has(point) && p.distanceTo(wrist) < 1 && Math.abs(p.x) > 1.2) sleeve.add(point);
+    }
+    const middle = new THREE.Vector3(); // of the sleeve, which the bone is well off
+    for (const point of sleeve) middle.addScaledVector(skin.pts[point], 1 / sleeve.size);
+    for (const point of sleeve) cutSleeve(skin.pts[point], wrist, up, middle);
+    skin.of.forEach((point, i) => { if (sleeve.has(point)) geo.attributes.position.setXYZ(i, ...skin.pts[point]); });
     for (let i = 0; i < J0.count; i++) {
       const on = (bone) => [0, 1, 2, 3].reduce((sum, k) => sum + (J[i * 4 + k] === bone ? W[i * 4 + k] : 0), 0);
       const held = on(hand), point = skin.of[i], at = _a.subVectors(skin.pts[point], wrist);
       if (!held || at.length() > 1) continue; // the belt's ties are weighted to the hands as well
-      const glove = fingers[0].dist.has(point);
-      const sleeved = glove ? THREE.MathUtils.smoothstep(at.dot(up), 0, 0.2) : 1;
+      const sleeved = fingers[0].dist.has(point) ? THREE.MathUtils.smoothstep(at.dot(up), 0, 0.2) : 1;
       if (!sleeved) continue;
       const w = [held * (1 - sleeved), on(upperArm) * (1 - sleeved * Math.min(1, held * 3))];
       [hand, upperArm, forearm, 0].forEach((bone, k) => { J[i * 4 + k] = bone; W[i * 4 + k] = w[k] ?? (k === 2 ? 1 - w[0] - w[1] : 0); });
@@ -163,15 +232,13 @@ export function addFingerBones(scene) {
         else if (v > 0) w.set(J[i * 4 + k], v);
       }
       if (held <= 0) continue;
-      const near = Math.min(...fingers.map((f) => f.dist.get(point)));
-      const shares = fingers.map((f) => Math.exp(-(((f.dist.get(point) - near) / WEB) ** 2)));
-      const all = shares.reduce((a, b) => a + b, 0);
+      const shares = sharesOf(fingers, point);
       let palm = held;
       fingers.forEach((f, n) => {
-        const share = held * shares[n] / all;
+        const share = held * shares[n];
         const s = along(f.pts, skin.pts[point]);
         // how far the point has gone over to each bone of the finger
-        const past = BENDS.map(([a, b], k) => THREE.MathUtils.smoothstep(s, f.knuckles[k] + a, f.knuckles[k] + b));
+        const past = (f.name === 'thumb' ? THUMB_BENDS : BENDS).map(([a, b], k) => THREE.MathUtils.smoothstep(s, f.knuckles[k] + a, f.knuckles[k] + b));
         past.forEach((v, k) => { w.set(f.first + k, share * (v - (past[k + 1] ?? 0))); });
         palm -= share * past[0];
       });
@@ -183,10 +250,31 @@ export function addFingerBones(scene) {
         W[i * 4 + k] = Math.max(0, top[k]?.[1] ?? 0) / sum;
       }
     }
+
+    const first = new Map(); // a vertex for every point
+    skin.of.forEach((point, i) => { if (!first.has(point)) first.set(point, i); });
+    const chain = (f) => [0, 1, 2].map((k) => bones[f.first + k]), moving = fingers.flatMap(chain), ease = moving.map((b) => b.quaternion.clone());
+    scene.updateMatrixWorld(true);
+    const posed = createHand(bones[hand], bones[forearm], fingers.slice(0, 4).map(chain), chain(fingers[4]), sign);
+    const pose = (name) => { posed.pose(name, 1); scene.updateMatrixWorld(true); };
+    const turns = (point) => {
+      const sum = new THREE.Matrix4(), m = new THREE.Matrix4(), i = first.get(point) * 4;
+      sum.elements.fill(0);
+      for (let k = 0; k < 4; k++) if (W[i + k]) {
+        m.multiplyMatrices(bones[J[i + k]].matrixWorld, inverses[J[i + k]]);
+        m.elements.forEach((v, e) => { sum.elements[e] += v * W[i + k]; });
+      }
+      return sum;
+    };
+    const faired = fairFold(skin, fingers, pose, turns, (point) => [0, 4].map((n) => along(fingers[n].pts, skin.pts[point])));
+    moving.forEach((b, k) => b.quaternion.copy(ease[k]));
+    scene.updateMatrixWorld(true);
+    skin.of.forEach((point, i) => { if (faired.has(point)) geo.attributes.position.setXYZ(i, ...skin.pts[point]); });
+    smooth(geo, skin, place.keys());
   }
 
+  geo.setAttribute('glove', glove);
   geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(J, 4));
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(W, 4));
-  mesh.geometry = geo;
   mesh.bind(new THREE.Skeleton(bones, inverses), mesh.bindMatrix);
 }

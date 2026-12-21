@@ -20,7 +20,7 @@ const isHand = (bone) => /^Bip001_[LR]_(Hand|Finger)/.test(bone.name);
 const key = (p) => `${p.x.toFixed(4)},${p.y.toFixed(4)},${p.z.toFixed(4)}`;
 
 /** The mesh as plain arrays that can grow. */
-function open(mesh) {
+export function openMesh(mesh) {
   const geo = mesh.geometry, attrs = {};
   for (const [name, a] of Object.entries(geo.attributes)) {
     attrs[name] = { size: a.itemSize, data: Array.from({ length: a.count * a.itemSize }, (_, i) => a.getComponent(Math.floor(i / a.itemSize), i % a.itemSize)) };
@@ -54,23 +54,36 @@ function addSkin({ attrs }, i, mix, share = 1) {
   return mix;
 }
 
-/** Halve every edge that lies on the bones `which` picks. Glove and fingers are separate meshes, so what decides an edge is only its two ends. */
-function refine(parts, which) {
+/** Geometry from the arrays of an opened mesh. */
+export function closeMesh({ mesh, attrs, index }) {
+  const geo = mesh.geometry.clone();
+  for (const [name, { size, data }] of Object.entries(attrs)) {
+    geo.setAttribute(name, name === 'skinIndex' ? new THREE.Uint16BufferAttribute(data, size) : new THREE.Float32BufferAttribute(data, size));
+  }
+  geo.setIndex(index);
+  return geo;
+}
+
+/** Halve every edge between vertices that `pick(part, i)` accepts. `alone`: they touch no other skin, which saves looking at it. Glove and fingers are separate meshes, so what decides an edge is only its two ends. */
+export function refine(parts, pick, alone = false) {
+  const picked = parts.map((part) => Array.from({ length: part.count }, (_, i) => pick(part, i)));
   // one normal per place, or the seams would come apart as the skin rounds out
   const normals = new Map();
-  for (const part of parts) for (let i = 0; i < part.count; i++) {
+  for (const [n, part] of parts.entries()) for (let i = 0; i < part.count; i++) {
+    if (alone && !picked[n][i]) continue;
     const k = key(vec(part.attrs.position, i));
     normals.set(k, (normals.get(k) ?? new THREE.Vector3()).add(vec(part.attrs.normal, i)));
   }
   for (const n of normals.values()) n.normalize();
   // a hard edge, like the rim of a sole, stays where it is: 1 on smooth skin, 0 where the faces disagree
   const soft = new Map();
-  for (const part of parts) for (let i = 0; i < part.count; i++) {
+  for (const [n, part] of parts.entries()) for (let i = 0; i < part.count; i++) {
+    if (alone && !picked[n][i]) continue;
     const k = key(vec(part.attrs.position, i)), agree = THREE.MathUtils.smoothstep(vec(part.attrs.normal, i).dot(normals.get(k)), 0.8, 0.95);
     soft.set(k, Math.min(soft.get(k) ?? 1, agree));
   }
-  for (const part of parts) {
-    const { attrs } = part, inside = Array.from({ length: part.count }, (_, i) => shareOf(which, part, i) > 0.5);
+  for (const [n, part] of parts.entries()) {
+    const { attrs } = part, inside = picked[n];
     const middles = new Map();
     const middle = (a, b) => {
       if (!inside[a] || !inside[b]) return -1;
@@ -169,19 +182,15 @@ function softenShoes(parts) {
 }
 
 export function refineMesh(scene) {
-  const parts = [];
-  scene.traverse((o) => { if (o.isSkinnedMesh && o.skeleton.bones.some((b) => isHand(b) || isFoot(b))) parts.push(open(o)); });
-  for (let i = 0; i < LEVELS; i++) refine(parts, isHand);
-  refine(parts, isFoot);
+  const parts = [], onHand = (part, i) => shareOf(isHand, part, i) > 0.5;
+  scene.traverse((o) => { if (o.isSkinnedMesh && o.skeleton.bones.some((b) => isHand(b) || isFoot(b))) parts.push(openMesh(o)); });
+  for (let i = 0; i < LEVELS; i++) refine(parts, onHand);
+  refine(parts, (part, i) => shareOf(isFoot, part, i) > 0.5);
   softenShoes(parts);
   const added = addTips(parts);
   for (const part of parts) {
-    const { mesh, attrs, index } = part, geo = mesh.geometry.clone();
-    for (const [name, { size, data }] of Object.entries(attrs)) {
-      geo.setAttribute(name, name === 'skinIndex' ? new THREE.Uint16BufferAttribute(data, size) : new THREE.Float32BufferAttribute(data, size));
-    }
-    geo.setIndex(index);
-    mesh.geometry = geo;
+    const { mesh } = part;
+    mesh.geometry = closeMesh(part);
     const { bones, boneInverses } = mesh.skeleton, more = added.get(part);
     mesh.bind(new THREE.Skeleton([...bones, ...more.bones], [...boneInverses, ...more.inverses]), mesh.bindMatrix);
   }

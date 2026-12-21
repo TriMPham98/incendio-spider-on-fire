@@ -41,10 +41,14 @@ export function createHand(bone, forearm, fingers, thumb, outward, meshes = []) 
   const origin = at(bone);
 
   // finger direction, thumb side, palm normal (world, bind pose)
-  const along = fingers.length ? at(fingers[1]?.[0] ?? fingers[0][0]).sub(origin) : origin.clone().sub(at(forearm));
+  const knuckle = (k) => { // a hand recut on load is still aimed by the knuckles it was modelled with
+    const p = bone.userData.knuckles?.[k];
+    return p ? bone.localToWorld(new THREE.Vector3(...p)) : at(fingers[k][0]);
+  };
+  const along = fingers.length ? knuckle(fingers[1] ? 1 : 0).sub(origin) : origin.clone().sub(at(forearm));
   along.normalize();
   const side = fingers.length > 1
-    ? at(fingers[0][0]).sub(at(fingers[fingers.length - 1][0]))
+    ? knuckle(0).sub(knuckle(fingers.length - 1))
     : new THREE.Vector3(0, 0, 1); // no fingers: A-pose palms face down, thumbs forward
   side.addScaledVector(along, -side.dot(along)).normalize();
   const palm = new THREE.Vector3().crossVectors(along, side).multiplyScalar(outward);

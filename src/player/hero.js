@@ -440,11 +440,11 @@ const RUN_STYLES = {
 // (half the standing clearance, predatory prowl), elongated legs up on the balls/toes,
 // long unhurried strides, and clean knee clearance outside the facade.
 const CLIMB_STYLES = {
-  incendio: { handX: 0.45, handY: 1.68, footX: 0.19, footY: 0.24, scale: 1.00, hipsPZ: 0.12, bob: -0.02, lean: 0.26, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.90, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
-  peter:    { handX: 0.47, handY: 1.66, footX: 0.21, footY: 0.25, scale: 1.01, hipsPZ: 0.13, bob: -0.04, lean: 0.28, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.98, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
-  miles:    { handX: 0.44, handY: 1.68, footX: 0.18, footY: 0.25, scale: 1.00, hipsPZ: 0.12, bob: -0.01, lean: 0.25, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.88, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
-  gwen:     { handX: 0.40, handY: 1.70, footX: 0.15, footY: 0.23, scale: 0.94, hipsPZ: 0.12, bob:  0.01, lean: 0.22, armOut: 0.23, kneeOut: 0.16, ikKneeOut: 0.76, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
-  noir:     { handX: 0.48, handY: 1.64, footX: 0.22, footY: 0.24, scale: 1.03, hipsPZ: 0.10, bob: -0.05, lean: 0.30, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.94, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
+  incendio: { handX: 0.45, handY: 1.68, footX: 0.19, footY: 0.14, scale: 1.00, hipsPZ: 0.12, bob: -0.02, lean: 0.26, armOut: 0.30, kneeOut: 0.22, ikKneeOut: 0.90, pointToe: 0.0, headOff: 0.00, surge: 0.038, w: 17, z: 0.80 },
+  peter:    { handX: 0.47, handY: 1.66, footX: 0.21, footY: 0.15, scale: 1.01, hipsPZ: 0.19, tuck: 0.24, bob: -0.04, lean: 0.28, armOut: 0.33, kneeOut: 0.26, ikKneeOut: 0.98, pointToe: 0.0, headOff: 0.02, surge: 0.042, w: 18, z: 0.78 },
+  miles:    { handX: 0.44, handY: 1.68, footX: 0.18, footY: 0.15, scale: 1.00, hipsPZ: 0.12, bob: -0.01, lean: 0.25, armOut: 0.28, kneeOut: 0.21, ikKneeOut: 0.88, pointToe: 0.0, headOff: -0.02, surge: 0.046, w: 19, z: 0.75 },
+  gwen:     { handX: 0.40, handY: 1.70, footX: 0.15, footY: 0.13, scale: 0.94, hipsPZ: 0.12, bob:  0.01, lean: 0.22, armOut: 0.23, kneeOut: 0.16, ikKneeOut: 0.76, pointToe: 0.55, headOff: -0.05, surge: 0.034, w: 18, z: 0.80 },
+  noir:     { handX: 0.48, handY: 1.64, footX: 0.22, footY: 0.14, scale: 1.03, hipsPZ: 0.10, bob: -0.05, lean: 0.30, armOut: 0.34, kneeOut: 0.26, ikKneeOut: 0.94, pointToe: 0.0, headOff: 0.12, surge: 0.032, w: 14, z: 0.86 },
 };
 
 // Resting on a wall, held by one hand: free arm [swing, out, elbow], how far the trunk hangs away
@@ -500,6 +500,7 @@ const PERCHES = {
  *      climbSide (m/s along the wall toward the figure's +x), wallYaw (heading into the wall),
  *      grid (colliders to find holds in), sprint,
  *      vx, vz (world velocity), look (world Vector3 worth looking at, or null), lookHard (never look away),
+ *      survey (world direction the camera looks while on a wall, or null),
  *      time, tension, anchor (world Vector3 of the rope pivot while swinging),
  *      swingHand (0=armL/right, 1=armR/left), swingAge, catchImpact,
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
@@ -1127,13 +1128,29 @@ export function animate(rig, dt, s) {
       cid.yaw = damp(cid.yaw, 0, dt, 6);
       cid.pitch = damp(cid.pitch, 0, dt, 6);
     }
+    // Resting, they look where the player looks: the camera's direction as a turn of the neck. Straight
+    // at the brick there is nothing to see, so there the eyes wander as they like.
+    let seeYaw = 0, seePitch = 0, see = 0;
+    if (s.survey) {
+      const wy = s.wallYaw ?? g.rotation.y;
+      const across = s.survey.x * Math.cos(wy) - s.survey.z * Math.sin(wy), ahead = s.survey.x * Math.sin(wy) + s.survey.z * Math.cos(wy);
+      const x = across * cr + s.survey.y * sr, y = s.survey.y * cr - across * sr;
+      seeYaw = Math.atan2(x, ahead); seePitch = -Math.atan2(y, Math.hypot(x, ahead));
+      see = smooth(0.35, 0.8, Math.hypot(across, s.survey.y));
+      if (Math.abs(seeYaw) > 2.2) seeYaw = Math.sign(cid.seeYaw || seeYaw) * 2.2; // out behind: stay on the shoulder already over
+    }
+    cid.seeYaw = damp(cid.seeYaw ?? 0, clamp(seeYaw, -1.3, 1.3), dt, 7);
+    cid.seePitch = damp(cid.seePitch ?? 0, clamp(seePitch, -0.75, 0.6), dt, 7);
+    cid.see = damp(cid.see ?? 0, see * (1 - m), dt, 6);
+    // they open toward the side looked at, changing hands if they hang the other way
+    const seeSide = cid.see > 0.5 && Math.abs(cid.seeYaw) > 0.45 ? Math.sign(cid.seeYaw) : 0;
     // left alone on a wall for a moment, the hero lets go with one hand and swings open to look
     // out over the city; any movement brings the hand straight back
     const resting = climbSpeed < 0.15 && move !== MOVE.ABSORB && !s.wallClear && !s.wallWrap
       && Math.cos(g.rotation.z) > 0.8 && hA.grip > 0.9 && hB.grip > 0.9 && fA.grip > 0.9 && fB.grip > 0.9;
     cid.rest = resting ? (cid.rest ?? 0) + dt : 0;
-    if (resting && (rig._perch ?? 0) < 0.02) cid.open = cid.side;
-    const perched = cid.rest > PERCH_AFTER;
+    if (resting && (rig._perch ?? 0) < 0.02) cid.open = seeSide || cid.side;
+    const perched = cid.rest > PERCH_AFTER && (!seeSide || seeSide === cid.open);
     rig._perch = damp(rig._perch ?? 0, perched ? 1 : 0, dt, perched ? 3.5 : 12);
 
     // arms: sleek mid-high Spider-Man reach (between plank support and overhead rock-climb)
@@ -1181,7 +1198,10 @@ export function animate(rig, dt, s) {
     torsoZ = -0.12 * rY - 0.11 * rX - idleShift * 1.8; // reaching shoulder lifts cleanly
     twist = (0.11 + 0.04 * sprintCrawl) * drive;
     hipsY = -(0.08 + 0.03 * sprintCrawl) * drive;
-    lean = style.lean + 0.08 * sprintCrawl - 0.07 * down;
+    // pelvis tucked under and the lower back rounded over it, for a build that would otherwise stick out behind
+    const tuck = style.tuck ?? 0;
+    hipsX = -tuck;
+    lean = style.lean + tuck + 0.08 * sprintCrawl - 0.07 * down;
 
     // head: spot where the climb is going (never cancel S+D into staring at brick!)
     if (Math.abs(toSide) > 0.18) rig._downSide = Math.sign(toSide);
@@ -1206,12 +1226,18 @@ export function animate(rig, dt, s) {
       // the wall leaves room for the supporting elbow beside the ribs.
       bob -= 0.105 * p;
       hipsY += 0.28 * o * p; twist += 0.32 * o * p; torsoZ += P.hang * o * p;
-      hipsPZ -= 0.07 * p; hipsPX -= 0.05 * o * p;
-      lean = mix(lean, P.lean);
+      hipsPZ -= (tuck ? 0.02 : 0.07) * p; hipsPX -= 0.05 * o * p;
+      lean = mix(lean, P.lean + tuck);
       headY = mix(headY, o * 0.75 + cid.yaw * 0.5); headX = mix(headX, P.headX + cid.pitch * 0.6);
       const sway = 0.04 * Math.sin(s.time * 1.1);
       if (o > 0) { rArm = mix(rArm, P.arm[0] + sway); rArmZ = mix(rArmZ, P.arm[1]); rArmY = mix(rArmY, 0); rFore = mix(rFore, P.arm[2]); rHand = mix(rHand, 0.15); }
       else { lArm = mix(lArm, P.arm[0] + sway); lArmZ = mix(lArmZ, -P.arm[1]); lArmY = mix(lArmY, 0); lFore = mix(lFore, P.arm[2]); lHand = mix(lHand, 0.15); }
+    }
+
+    if (cid.see > 0.005) {
+      headY += (cid.seeYaw - (hips.rotation.y + torso.rotation.y) * 0.4 - headY) * cid.see;
+      headX += (cid.seePitch - torso.rotation.x * 0.5 - headX) * cid.see;
+      twist += 0.12 * cid.seeYaw * cid.see * (1 - rig._perch);
     }
 
     if (s.wallClear) { // stepping out around a marquee or billboard lip
@@ -1799,7 +1825,7 @@ export function animate(rig, dt, s) {
     gaze.t = gaze.on ? (moving ? 1 : 2.5) + Math.random() * 2.5 : 0.8 + Math.random() * (moving ? 3 : 1.6);
   }
   let gazeOn = 0;
-  const wallIdleLook = s.climbing && (rig._crawl ?? 0) < 0.25 && Math.cos(g.rotation.z) > 0.7;
+  const wallIdleLook = s.climbing && (rig._crawl ?? 0) < 0.25 && Math.cos(g.rotation.z) > 0.7 && (rig._climbIdle?.see ?? 0) < 0.3;
   if (s.look && g.parent && headTrack > 0.5 && (!s.climbing || wallIdleLook) && !s.swinging && !wallRun && flip <= 0 && move !== MOVE.POST) {
     const p = g.parent.position;
     const dx = s.look.x - p.x, dy = s.look.y - (p.y + 1.65), dz = s.look.z - p.z;

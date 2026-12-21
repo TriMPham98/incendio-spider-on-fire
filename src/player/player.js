@@ -936,10 +936,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return 0;
   }
 
-  // Compute the wall-plane heading of the controls from camera orbit so Spider-Man rotates with the camera
+  // Compute the wall-plane heading of the controls from camera orbit so W crawls where the camera looks
   // instead of staying locked upright: looking left/right rotates sideways, looking steeply down
   // turns head-down, while default over-shoulder pitch (+0.22) facing the wall stays upright.
-  function updateClimbRoll() {
+  function updateClimbRoll(steering = true) {
+    const was = climbView;
     const p = THREE.MathUtils.clamp(pitch - 0.22, -1.35, 1.35);
     const cp = Math.cos(p), sp = Math.sin(p);
     const fx = -Math.sin(yaw) * cp;
@@ -952,6 +953,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (hx * hx + hy * hy > 0.0064) {
       climbView = Math.atan2(hx, hy);
     }
+    // Orbiting never turns the body by itself: only the keys do. At rest the hero stays as they are and looks round.
+    const orbit = wrapPi(climbView - was);
+    climbFace.a = wrapPi(climbFace.a - orbit);
+    if (!steering) climbHead = wrapPi(climbHead - orbit);
     climbRoll = wrapPi(climbView + climbHead);
   }
 
@@ -1398,7 +1403,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
 
   let look = null;
-  const _look = new THREE.Vector3();
+  const _look = new THREE.Vector3(), _survey = new THREE.Vector3();
 
   // Timed Point-Launch: Space on zip roof arrival, mid-zip-vault, or just after landing off a zip
   // cancels the speed-cut and slingshots the hero straight back into the skyline.
@@ -2707,6 +2712,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
       climbRoll: climbing ? climbRoll : 0,
+      survey: climbing && !inspecting ? _survey.set(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)) : null,
       wallYaw: wallYawNow, grid,
       wallClear: climbing && clearLeft > 0,
       wallWrap: wallWrapVal,
@@ -2969,7 +2975,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       yaw += dAng;
       wrapAngleDone = wantAngle;
     }
-    updateClimbRoll();
+    updateClimbRoll(Boolean(fz || rx));
     steerClimb(dt, fz, rx);
 
     // Preserve vertical climb motion (diagonal W+D / S+D spirals smoothly around corners)
@@ -3030,7 +3036,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       return;
     }
     climbN.copy(wallN);
-    updateClimbRoll();
+    updateClimbRoll(Boolean(fz || rx));
 
     if (absorbT > 0) { // braced against a hard hit: skid along the wall until the speed is gone
       absorbT -= dt;

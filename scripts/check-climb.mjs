@@ -72,21 +72,15 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
   out.speed = vel.length();
   out.climbing = player.getNetworkState().cl;
   for (const k of keys) key('keyup', k);
-  let stopPlanted = null;
-  if (out.climbing) {
-    for (let i = 0; i < fps; i++) {
-      tick();
-      if (!stopPlanted && vel.length() <= 0.15) {
-        stopPlanted = gait.limbs.map((l) => (l.swing < 0 ? l.point.clone() : null));
-      }
-    }
-  }
+  // stopped, the limbs step one at a time into the resting hold, and then stay there
+  if (out.climbing) for (let i = 0; i < 2 * fps; i++) tick();
   out.restOff = Math.max(...gait.limbs.map((l) => Math.hypot(l.point.x - l.home.x, l.point.y - l.home.y)));
   out.restPlanted = gait.limbs.filter((l) => l.swing < 0).length;
-  // Once stopped, planted limbs stay right where they are (no reset to neutral)
-  out.holdDrift = stopPlanted
-    ? Math.max(0, ...gait.limbs.map((l, i) => (stopPlanted[i] ? l.point.distanceTo(stopPlanted[i]) : 0)))
-    : 0;
+  // one hand clearly above the other, and the leg under it the longer one
+  const upBody = gait.limbs.map((l) => (l.point.x - pos.x) * Math.sin(gait.roll) + (l.point.y - pos.y - 1) * Math.cos(gait.roll));
+  const high = Math.sign(upBody[0] - upBody[1]);
+  out.restHands = Math.abs(upBody[0] - upBody[1]);
+  out.restLegs = (upBody[3] - upBody[2]) * high;
   const settled = gait.limbs.map((l) => l.point.clone());
   if (out.climbing) for (let i = 0; i < fps; i++) tick();
   out.idleDrift = Math.max(...gait.limbs.map((l, i) => l.point.distanceTo(settled[i])));
@@ -125,9 +119,10 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   check(`${name}: keeps facing that way at rest (rad off)`, err(r.restRoll), 0, 0.05);
   check(`${name}: steps per limb per second`, r.cadence, 1.5, 3.3);
   check(`${name}: hardest speed change in a frame (m/s)`, r.maxStepV, 0, 1);
-  check(`${name}: limbs remember pose in reach after stopping (m)`, r.restOff, 0.12, 0.6);
+  check(`${name}: limbs rest within reach after stopping (m)`, r.restOff, 0.12, 0.6);
   check(`${name}: all 4 limbs planted after stopping`, r.restPlanted, 4, 4);
-  check(`${name}: planted limbs keep hold once stopped (m drift)`, r.holdDrift, 0, 1e-6);
+  check(`${name}: rests with one hand high (m above the other)`, r.restHands, 0.45, 0.75);
+  check(`${name}: rests with the leg under that hand long (m)`, r.restLegs, 0.25, 0.6);
   check(`${name}: resting limbs stay still while idle (m drift)`, r.idleDrift, 0, 1e-6);
   check(`${name}: at rest after stopping (m/s)`, r.restSpeed, 0, 0);
 }
@@ -145,7 +140,7 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   }
   check('highest hold above a ledge with nothing behind it (m)', above, -0.2, 0);
   check('holds lie on the wall face (m off it)', off, 0, 0.01);
-  for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
+  for (let i = 0; i < 150; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
   const y = [armL, armR].map((l) => l.point.y);
   for (let i = 0; i < 60; i++) gait.update(1 / 60, root, Math.PI, 0, 0, 0, false, grid);
   check('hands rest still at the ledge (m moved)', Math.max(...[armL, armR].map((l, i) => Math.abs(l.point.y - y[i]))), 0, 1e-6);
@@ -582,23 +577,31 @@ function clingAt(colliders, x = 0, y = 20) {
 
   // Orbit mouse right by 90° -> Spider-Man rotates clockwise (+PI/2) and W crawls +X along wall
   mouseMove(Math.round((Math.PI / 2) / 0.0025), 0);
-  for (let i = 0; i < 45; i++) player.update(1 / 60);
-  check('camera orbit 90° right rotates hero sideways (roll rad)', g.rotation.z, 1.35, 1.75);
+  // ... only once W is held: at rest the body and its idle carry on, and the head follows the camera.
+  let turned = 0;
+  for (let i = 0; i < 240; i++) {
+    player.update(1 / 60);
+    turned = Math.max(turned, Math.abs(g.rotation.z));
+  }
+  check('camera orbit at rest leaves the body as it is (roll rad)', turned, 0, 0.03);
+  check('camera orbit at rest: the idle goes on, opened to the side looked at (hips yaw rad)', -hips.rotation.y, 0.1, 0.6);
   const xBefore = pos.x;
   key('keydown', 'KeyW');
   for (let i = 0; i < 60; i++) player.update(1 / 60);
   key('keyup', 'KeyW');
-  check('holding W after 90° right orbit crawls right (+X m)', pos.x - xBefore, 2.5, 3.6);
+  check('holding W after 90° right orbit turns hero sideways (roll rad)', g.rotation.z, 1.35, 1.75);
+  check('holding W after 90° right orbit crawls right (+X m)', pos.x - xBefore, 1.9, 3.6);
 
   // Orbit back to center and pitch down steeply -> Spider-Man rotates head-down (+-PI) and W crawls down
   mouseMove(-Math.round((Math.PI / 2) / 0.0025), Math.round(0.95 / 0.0025));
   for (let i = 0; i < 60; i++) player.update(1 / 60);
-  check('camera pitched steeply down rotates hero head-down (|roll| rad)', Math.abs(g.rotation.z), 2.8, 3.25);
+  check('camera pitched down at rest leaves the body as it is (roll rad)', g.rotation.z, 1.35, 1.75);
   const yBefore = pos.y;
   key('keydown', 'KeyW');
   for (let i = 0; i < 60; i++) player.update(1 / 60);
   key('keyup', 'KeyW');
-  check('holding W while head-down crawls downward (-Y m)', yBefore - pos.y, 2.5, 3.6);
+  check('holding W with the camera pitched down turns hero head-down (|roll| rad)', Math.abs(g.rotation.z), 2.8, 3.3);
+  check('holding W with the camera pitched down crawls downward (-Y m)', yBefore - pos.y, 1.9, 3.6);
 }
 
 // Releasing Shift+W together (or W before Shift, or Shift while orbiting) during a vertical wall-sprint

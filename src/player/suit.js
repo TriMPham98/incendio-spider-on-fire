@@ -58,6 +58,7 @@ function measure(mesh, joints, segments, armBones) {
 
 const common = /* glsl */`
   varying vec4 vTailor;
+  varying vec4 vGlove; // place on the back of a leather glove (noirGloves.js), and 2 on the leather
   uniform vec4 fabricState; // detail, bend, wetness, wear
   uniform vec4 eyeState;    // head origin and squint
 `;
@@ -66,7 +67,8 @@ const surface = /* glsl */`
   float panel = dot(diffuseColor.rgb, vec3(.3,.59,.11));
   vec2 weaveUV = vec2(clothP.x + .47 * clothP.z, clothP.y + .23 * clothP.z);
   float detail = fabricState.x * (1. - smoothstep(5., 16., length(vViewPosition)));
-  float fine = detail * (1. - smoothstep(.001, .005, length(fwidth(weaveUV))));
+  float leather = step(1.5, vGlove.w); // 1 where a mesh has no gloves marked
+  float fine = (1. - leather) * detail * (1. - smoothstep(.001, .005, length(fwidth(weaveUV))));
   float thread = sin(weaveUV.x * 1150.) * sin(weaveUV.y * 1140.) * fine;
   float fold = sin(vTailor.w * 182.) * (1. - smoothstep(.02, .15, vTailor.w)) * fabricState.y * detail;
   vec3 maskP = clothP - eyeState.xyz;
@@ -94,6 +96,15 @@ const surface = /* glsl */`
   vec2 slope = vec2(dFdx(relief), dFdy(relief));
   slope = slope * fine + vec2(dFdx(fold), dFdy(fold)) * .12
     + vec2(dFdx(panel), dFdy(panel)) * detail * .25;
+  // Leather: darker and glossier than the coat, with three stitched ribs fanning out to the knuckles.
+  float alongHand = smoothstep(.028, .045, vGlove.y) * (1. - smoothstep(.104, .122, vGlove.y)) * step(0., vGlove.z);
+  float ribs = abs(vGlove.x + .003) / (.6 + 4.2 * vGlove.y);
+  ribs = min(ribs, abs(ribs - .021));
+  float rib = (1. - smoothstep(.0008, .0030, ribs)) * alongHand * leather * detail;
+  float groove = smoothstep(.0018, .0034, ribs) * (1. - smoothstep(.0034, .0058, ribs)) * alongHand * leather * detail;
+  diffuseColor.rgb *= 1. - leather * detail * .35 - .45 * groove + .5 * rib;
+  roughnessFactor = mix(roughnessFactor, .62 - .06 * fabricState.z, leather * detail);
+  slope += vec2(dFdx(rib), dFdy(rib)) * .35;
   normal = normalize(normal + vec3(-slope.x, -slope.y, 0.));
 `;
 
@@ -123,11 +134,12 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
       shader.uniforms.fabricState = { value: state };
       shader.uniforms.eyeState = { value: eye };
       shader.uniforms.bends = { value: bends };
-      shader.vertexShader = common + '#ifdef USE_MAP\nuniform sampler2D map;\n#endif\nattribute vec4 tailoring; attribute vec2 muscle; uniform vec4 bends;\n' +
+      shader.vertexShader = common + '#ifdef USE_MAP\nuniform sampler2D map;\n#endif\nattribute vec4 tailoring; attribute vec2 muscle; attribute vec4 glove; uniform vec4 bends;\n' +
         shader.vertexShader.replace('#include <skinning_vertex>', /* glsl */`
           #include <skinning_vertex>
           float contraction = bends[int(muscle.y)];
           vTailor = tailoring;
+          vGlove = glove;
           float flex = 1. - smoothstep(.025,.16,tailoring.w);
           float raised = flex * (.002 + .0018 * sin(tailoring.w * 182.) * fabricState.y);
           raised += muscle.x * (.002 + .004 * contraction);
@@ -145,7 +157,7 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
       shader.fragmentShader = common + shader.fragmentShader.replace('#include <normal_fragment_maps>',
         '#include <normal_fragment_maps>\n' + surface);
     };
-    mat.customProgramCacheKey = () => 'suit-weave-1';
+    mat.customProgramCacheKey = () => 'suit-weave-2';
   }
   return {
     update(dt, distance) {

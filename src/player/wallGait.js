@@ -10,14 +10,14 @@ import * as THREE from 'three';
 // snap inside the edge, and a foot with nothing behind it hangs free (`grip` fades to 0).
 // ===========================================================================
 
-const STANCE = 0.96; // m the body travels past a planted limb vertically (long, unhurried strides)
+const STANCE = 0.84; // m the body travels past a planted limb vertically (long, unhurried strides)
 const SIDE_STANCE = 0.74; // same, sideways
 const MAX_LAG = 0.58; // m from its home at which a limb lets go whatever the rhythm says
 const PIVOT_LAG = 0.24; // m from where the turn will carry its home at which a limb steps ahead into it
 const PIVOT_RATE = 5; // 1/s: pace of those steps, long and unhurried so a quarter turn takes two or three
 const TURN_EASE = 4.5; // 1/s: how fast the rest of a turn runs out (the roll spring in hero.js)
-const HAND_X = 0.44, HAND_Y = 0.45; // m a hand keeps outside the middle line and above the body centre in a turn
-const FOOT_X = 0.12, FOOT_Y = 0.5; // same for a foot, below the centre
+const HAND_X = 0.54, HAND_Y = 0.55; // m a hand keeps outside the middle line and above the body centre in a turn
+const FOOT_X = 0.12, FOOT_Y = 0.65; // same for a foot, below the centre
 const CARRY = 25; // 1/s: how quickly a hold gives way at that edge
 const PIVOT_REACH = 0.2; // m farther ahead a limb sets down while the body crawls on through a turn
 const TURN_LEAD = 1; // rad: most of a turn the limbs reach ahead into
@@ -36,11 +36,15 @@ const CENTRE = 1; // height of the body centre the figure rolls about
 const LIMBS = [
   [-0.27, 1.54, 0.00, 0],
   [0.27, 1.48, 0.50, 1],
-  [-0.19, 0.22, 0.47, 1],
-  [0.19, 0.30, 0.97, 0],
+  [-0.19, 0.12, 0.47, 1],
+  [0.19, 0.20, 0.97, 0],
 ];
 
 const UP = new THREE.Vector3(0, 1, 0);
+// Where the limbs settle once the hero has stopped, [across, up] from the body centre: one hand high and
+// the leg under it long, the other hand at the shoulder over a bent knee. Order: high side, low side.
+const REST_AFTER = 0.25, REST_RATE = 3.4, REST_NEAR = 0.1; // s, 1/s, m
+const REST_HAND = [[0.46, 1.04], [0.56, 0.44]], REST_FOOT = [[0.20, -0.90], [0.38, -0.56]];
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const ease = (t) => t * t * (3 - 2 * t);
 const glide = (t) => t * t * t * (t * (6 * t - 15) + 10); // leaves and lands without a jolt
@@ -62,6 +66,7 @@ export function createWallGait() {
     homeNormal: new THREE.Vector3(0, 0, -1),
     swing: -1, // 0..1 while reaching for the next hold, -1 planted
     fastSwing: false, // half-step take-off from rest finishes quickly so the other pair doesn't over-stretch
+    rest: false, // stepping into the resting hold
     pivot: false, // stepping into a turn of the body
     trackHome: false, // true when pivot-stepping in place during camera/body rotation
     armed: true, // may start the swing of this cycle
@@ -76,6 +81,8 @@ export function createWallGait() {
   const rightR = new THREE.Vector3(1, 0, 0), upR = new THREE.Vector3(0, 1, 0), delta = new THREE.Vector3();
   const tmpN = new THREE.Vector3(), carried = new THREE.Vector3(), cornerOut = new THREE.Vector3();
   let active = false, wasMoving = false;
+  let restT = 0, restSide = 0; // s stopped, and the side whose hand rests high
+  let turnSign = 0; // way round of the turn being made
   let turnW = 0; // 0..1: how much the body is coming round
   let settling = false, lastPair = -1; // still evening out the steps after a change of heading, and the pair that stepped last
   let phase = 0, curRoll = 0, spread = 0;
@@ -227,7 +234,7 @@ export function createWallGait() {
             }
           }
           l.swing = -1;
-          l.trackHome = l.pivot = false;
+          l.trackHome = l.pivot = l.rest = false;
           l.lift = 0;
           delta.copy(l.point).sub(l.home);
           l.reach = clamp(delta.dot(upR) / (STANCE / 2), -1.3, 1.3);
@@ -267,7 +274,7 @@ export function createWallGait() {
 
       // Clamp target p laterally along rightR so a limb never crosses the body centerline onto its partner's side
       const keepSide = (p, l) => {
-        const minCenter = (l.isHand ? 0.10 : 0.08) * sc;
+        const minCenter = (l.isHand ? 0.10 + (HAND_X - 0.10) * turnW : 0.08) * sc; // wider while a turn is on: the head swings that way
         const cur = l.side * acrossOf(p);
         if (cur < minCenter) p.addScaledVector(rightR, l.side * (minCenter - cur));
       };
@@ -312,6 +319,8 @@ export function createWallGait() {
       // In a turn the diagonal pairs step in alternation, both limbs of a pair together.
       // The straight-line rhythm picks up again from the last pair to step.
       let pivotPair = -1;
+      if (swerving && turnSign !== Math.sign(toGo)) lastPair = -1; // a fresh turn starts with its own leading hand
+      turnSign = swerving ? Math.sign(toGo) : 0;
       if ((swerving || settling) && !pair0Busy && !pair1Busy) {
         const behind = [0, 0];
         for (const l of limbs) if (l.held) behind[l.pair] = Math.max(behind[l.pair], l.point.distanceTo(turnHold(l, target)));
@@ -329,6 +338,24 @@ export function createWallGait() {
         if (due) {
           pivotPair = lastPair = p;
           phase = p === 0 ? 0 : 0.5;
+        }
+      }
+      // Stopped: whatever stride that was in, bring the limbs one at a time into a hold worth resting in.
+      restT = moving || swerving || turning ? 0 : restT + dt;
+      if (!restT) restSide = 0;
+      let restLimb = null;
+      if (restT > REST_AFTER && !pair0Busy && !pair1Busy) {
+        restSide ||= upOf(limbs[0].point) > upOf(limbs[1].point) ? -1 : 1;
+        let most = REST_NEAR * sc;
+        for (const l of limbs) {
+          if (!l.held) continue;
+          const [x, y] = (l.isHand ? REST_HAND : REST_FOOT)[l.side === restSide ? 0 : 1];
+          target.copy(root).addScaledVector(rightR, x * l.side * sc).addScaledVector(upR, y * sc).addScaledVector(into, WALL);
+          target.y = Math.max(target.y + CENTRE, 0.04);
+          tmpN.copy(l.homeNormal);
+          if (!onWall(grid, root, target, tmpN)) continue;
+          const far = l.point.distanceTo(target);
+          if (far > most) { most = far; restLimb = l; l.hold.copy(target); l.holdNormal.copy(tmpN); }
         }
       }
       if (swerving) settling = true;
@@ -351,14 +378,15 @@ export function createWallGait() {
           const beat = moving && !swerving && !settling && l.armed && pairClear && c < (1 - hold) * 0.5;
           // A limb left behind on the previous face after rounding a 90° corner steps cleanly onto the new face
           const oldFace = Boolean(grid && l.normal.dot(into) > -0.25 && pairClear);
-          // At rest, planted limbs stay right where they are (remembering the mid-crawl pose)
+          // At rest, planted limbs stay in their resting holds
           // unless over-stretched past MAX_LAG (or pivot-stepping when rotating in place / finishing a corner).
           const lagLimit = (swerving ? PIVOT_LAG : turning ? 0.34 : MAX_LAG) * sc;
           const lag = (off > lagLimit && (pairClear || off > 0.88 * sc)) || oldFace;
-          if (pivotPair >= 0 ? l.pair === pivotPair : beat || (lag && !swerving && !settling)) {
+          if (l === restLimb || (pivotPair >= 0 ? l.pair === pivotPair : beat || (lag && !swerving && !settling && !restSide))) {
+            l.rest = l === restLimb;
             l.swing = 0;
             l.fastSwing = (moving && off < stance * 0.25) || oldFace;
-            l.trackHome = !moving && (lag || pivotPair >= 0);
+            l.trackHome = !moving && !l.rest && (lag || pivotPair >= 0);
             l.pivot = swerving;
             if (l.pivot) {
               turnHold(l, l.hold);
@@ -378,9 +406,9 @@ export function createWallGait() {
         if (l.swing >= 0) {
           const baseRate = moving ? clamp(speed / stride / (1 - hold), 2.5, 11.5) : (l.trackHome ? 5.8 : 4.8);
           // coming round to a new heading the limbs patter to keep up with the body
-          const rate = l.pivot ? PIVOT_RATE : l.fastSwing ? baseRate * 1.7 : baseRate;
+          const rate = l.rest ? REST_RATE : l.pivot ? PIVOT_RATE : l.fastSwing ? baseRate * 1.7 : baseRate;
           l.swing = Math.min(1, l.swing + dt * rate);
-          if (l.pivot) {
+          if (l.pivot || (l.rest && !moving)) {
             target.copy(l.hold);
             l.to.copy(l.hold);
             l.toNormal.copy(l.holdNormal);
@@ -441,11 +469,11 @@ export function createWallGait() {
           else l.normal.copy(l.toNormal);
           // fast peel-off, controlled deliberate plant
           l.lift = Math.pow(Math.sin(Math.PI * u), 0.72) * (1 - 0.16 * u);
-          if (l.swing >= 1) { l.swing = -1; l.trackHome = false; l.pivot = false; l.normal.copy(l.toNormal); }
+          if (l.swing >= 1) { l.swing = -1; l.trackHome = l.pivot = l.rest = false; l.normal.copy(l.toNormal); }
         }
-        // a planted limb is eased along, a reaching one bows out around the body on its way
+        // a planted limb is eased along, a reaching one bows out around the body and lands clear of it
         if (l.held && turnW > 0.01) {
-          if (l.swing >= 0) keepClear(l, l.point, turnW * ease(Math.min(1, 4 * l.swing, 4 * (1 - l.swing))));
+          if (l.swing >= 0) keepClear(l, l.point, turnW * ease(Math.min(1, 4 * l.swing)));
           else if (swerving) keepClear(l, l.point, turnW * (1 - Math.exp(-dt * CARRY)));
         }
         delta.copy(l.point).sub(l.home);
