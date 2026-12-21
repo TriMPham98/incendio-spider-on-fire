@@ -253,10 +253,9 @@ label.menu-row:hover { background: rgba(206, 216, 255, 0.07); }
 
 /* ---- in-game HUD ------------------------------------------------------ */
 /* The menu owns the screen: the hero and the city stay, the HUD steps aside */
-body.menu-open :is(#menu-btn, #mp-hud, #minimap-wrap, #player-markers, #combat-hud, #boss-ui, #tutorial) {
+body.menu-open :is(#menu-btn, #mp-hud, #minimap-wrap, #player-markers, #combat-hud, #tutorial) {
   opacity: 0 !important; pointer-events: none !important; transition-delay: 0s;
 }
-#boss-ui { transition: opacity 0.2s ease; }
 
 #menu-btn {
   position: fixed; left: 18px; bottom: 16px; z-index: 45;

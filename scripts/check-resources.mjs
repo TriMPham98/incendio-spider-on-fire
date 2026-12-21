@@ -141,7 +141,7 @@ const bool = (b) => (b ? 1 : 0);
   camera.position.set(0, 2, 4);
   const vfx = { burst() {}, impact() {}, triggerShockwave() {} };
   const hits = [];
-  const boss = { id: 'boss', kind: 'boss', pos: new THREE.Vector3(0, 0, -2), radius: 1.5, height: 3, defeated: false };
+  const target = { id: 'rival', kind: 'player', pos: new THREE.Vector3(0, 0, -2), radius: 1.5, height: 3, defeated: false };
   const combat = createCombat({
     scene: new THREE.Scene(),
     camera,
@@ -153,7 +153,7 @@ const bool = (b) => (b ? 1 : 0);
     cancelSwing() {},
     isSwinging: () => false,
   });
-  combat.setTargetProvider(() => [boss]);
+  combat.setTargetProvider(() => [target]);
   combat.setHitHandler((h) => hits.push({ damage: h.attack.damage, empowered: h.attack.empowered, kind: h.attack.kind }));
 
   const pos = new THREE.Vector3(0, 0, 0), vel = new THREE.Vector3();

@@ -8,13 +8,13 @@ import { isInSanctuary } from '../world/config.js';
 //   F              : 4-hit character melee combo (ground) / 3-hit air combo -> dive (air)
 //   Shift + F      : Sprint Dash Opener (moving) / Branch Heavy Finisher (mid-combo) / Instant Air Dive (air)
 //   F -> pause -> F: Delay Combo Branch into character Heavy Finisher
-//   R              : Web Sling & Pull (locks onto Kingpin, remote players, or city surfaces)
+//   R              : Web Sling & Pull (locks onto remote players or city surfaces)
 //   R -> F         : Character Pull-Chain Follow-Up Strike (chains into melee or air!)
 //   C              : Character signature special (Venom Blast / Web-Cyclone / Shadow Lariat / Web Blossom / Solar Nova)
 //   Space (cancel) : Jump-Cancel out of launchers & finishers into a seamless Air Combo!
 //
 // Integrates cleanly with player.js (movement & rig), attackVfx.js (3D visuals),
-// audio.js (procedural SFX), boss.js (Kingpin fight), and multiplayer.js (LAN sync).
+// audio.js (procedural SFX), and multiplayer.js (LAN sync).
 // ===========================================================================
 
 const COMBO_RESET_TIME = 0.95;
@@ -27,7 +27,6 @@ const PULL_COOLDOWN = 0.62;
 const SPECIAL_FLOOR_CD = 1.2;
 const COMBO_END_RECOVER = 0.36; // brief beat after finishers unless bridged by movement/dodge/pull
 const WHIFF_CANCEL_PENALTY = 0.10;
-const BOSS_RANGE_FALLBACK = 92; // long-range energy flick when pressing F aimed at Kingpin from afar
 
 export function createCombat({
   scene,
@@ -45,7 +44,7 @@ export function createCombat({
   onCombatHud,
 }) {
   // External world target providers (wired by main.js so player.js stays decoupled)
-  let getTargets = () => [];       // returns [{ id, kind: 'boss'|'player', pos, radius, height, active, shielded, defeated }]
+  let getTargets = () => [];       // returns [{ id, kind: 'player', pos, radius, height, defeated }]
   let onAttackHit = null;          // ({ target, attack, charId, impulse, isPull, isRanged }) => void
 
   // Active attack state
@@ -128,7 +127,7 @@ export function createCombat({
   }
 
   // Find best target in camera aim cone (optionally requiring line-of-sight from `losOrigin`)
-  function findAimTarget(maxDist, maxAngleRad, preferBoss = true, losOrigin = null) {
+  function findAimTarget(maxDist, maxAngleRad, losOrigin = null) {
     const targets = getTargets();
     if (!targets || targets.length === 0) return null;
     camera.getWorldDirection(_camDir);
@@ -145,7 +144,7 @@ export function createCombat({
       const dot = _to.dot(_camDir) / dist;
       if (dot < minDot) continue;
       if (losOrigin && !hasLineOfSight(losOrigin, _hitPos, (t.radius ?? 0.6) + 0.25)) continue;
-      const score = dot * 30 - dist * 0.15 + (preferBoss && t.kind === 'boss' ? 4 : 0);
+      const score = dot * 30 - dist * 0.15;
       if (score > bestScore) {
         bestScore = score;
         best = t;
@@ -227,10 +226,7 @@ export function createCombat({
     const kit = getKit(charId);
     const style = getCharacterStyle(charId);
 
-    // If boss is defeated, let R be reserved for boss restart!
     if (kind === 'pull') {
-      const targets = getTargets();
-      if (targets.some((t) => t.kind === 'boss' && t.defeated)) return false;
       if (pullCd > 0) return false;
       if (resources && !resources.trySpendPull(0)) {
         calloutText = resources.reloading ? 'Reloading Webs' : 'Low Web Fluid';
@@ -343,8 +339,8 @@ export function createCombat({
 
     if (spec.kind === 'pull') {
       _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
-      // Lock onto boss or remote player in aim cone with clear line-of-sight, else raycast city surface, else free aim point
-      const locked = findAimTarget(spec.range + 8, 0.44, true, _origin);
+      // Lock onto a remote player in aim cone with clear line-of-sight, else raycast city surface, else free aim point
+      const locked = findAimTarget(spec.range + 8, 0.44, _origin);
       if (locked) {
         pullTargetRef = locked;
         pullTarget.set(locked.pos.x, locked.pos.y + (locked.height ?? 1.5) * 0.58, locked.pos.z);
@@ -464,16 +460,9 @@ export function createCombat({
           hitPos: pullTarget,
         });
 
-        // Against huge boss Kingpin: web-sling zips the spiderperson IN closer for a seamless pull-chain follow-up!
-        if (pullTargetRef.kind === 'boss' && dist > 8.5) {
-          const pullSpeed = Math.min(26, 13 + dist * 0.4);
-          ctx.vel.set((-dx / dist) * pullSpeed, Math.max(5.5, (pullTarget.y - ctx.pos.y) * 0.35 + 4), (-dz / dist) * pullSpeed);
-          vfx.burst(ctx.pos, charId, 16, 6, 2);
-        } else {
-          // Against normal players: recoil brace back as you yank them in!
-          ctx.vel.x = -fwdX * 3.5;
-          ctx.vel.z = -fwdZ * 3.5;
-        }
+        // Recoil brace back as you yank them in!
+        ctx.vel.x = -fwdX * 3.5;
+        ctx.vel.z = -fwdZ * 3.5;
       } else if (pullHasTarget) {
         // City surface / free web-whip snap!
         vfx.impact(pullTarget, charId, 1.2);
@@ -531,25 +520,6 @@ export function createCombat({
         isRanged: false,
         hitPos: _hitPos,
       });
-    }
-
-    // Ranged Spider-Strike fallback against Kingpin when pressing F while swinging or at mid-range!
-    if (!landedAny && (spec.kind === 'melee' || spec.kind === 'air' || spec.kind === 'air_combo' || spec.kind === 'dash')) {
-      const bossLock = findAimTarget(BOSS_RANGE_FALLBACK, 0.36, true);
-      if (bossLock && bossLock.kind === 'boss') {
-        _hitPos.set(bossLock.pos.x, bossLock.pos.y + (bossLock.height ?? 4.6) * 0.65, bossLock.pos.z);
-        _imp.set(fwdX * 6, 2, fwdZ * 6);
-        onAttackHit?.({
-          target: bossLock,
-          attack: _hitAttack,
-          charId,
-          impulse: _imp,
-          isPull: false,
-          isRanged: true,
-          hitPos: _hitPos,
-        });
-        landedAny = true;
-      }
     }
 
     let hitWall = false;
@@ -659,7 +629,7 @@ export function createCombat({
       if (hoverCheckTimer <= 0) {
         hoverCheckTimer = 0.08;
         _origin.set(ctx.pos.x, ctx.pos.y + 1.3, ctx.pos.z);
-        hoverLockTarget = findAimTarget(46, 0.42, true, _origin);
+        hoverLockTarget = findAimTarget(46, 0.42, _origin);
       }
       if (hoverLockTarget && !activeSpec && !isSwinging?.()) {
         lockReticle.visible = true;

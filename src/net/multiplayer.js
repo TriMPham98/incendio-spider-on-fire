@@ -55,7 +55,7 @@ function saveCharacter(id) {
   try { localStorage.setItem(CHARACTER_KEY, id); } catch {}
 }
 
-export function createMultiplayer({ scene, camera, player, onStatusChange, onBoss, onPointMeme } = {}) {
+export function createMultiplayer({ scene, camera, player, onStatusChange, onPointMeme } = {}) {
   const remotes = new Map(); // id -> RemotePlayer
   let ws = null;
   let status = 'connecting'; // connecting | connected | full | offline
@@ -160,8 +160,6 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     }, ms);
   }
 
-  let paused = false;
-
   function sendJson(obj) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(obj));
@@ -230,12 +228,10 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
           if (Number.isFinite(msg.serverTime)) clockOffset = msg.serverTime - Date.now();
           status = 'connected';
           statusMessage = 'Connected';
-          if (msg.boss) onBoss?.(msg.boss);
           emitStatus();
           // Immediately share initial spawn position and measure ping
           sendJson({ type: 'state', s: player.getNetworkState() });
           sendJson({ type: 'ping', t: performance.now() });
-          if (paused) sendJson({ type: 'pause', paused });
           break;
         }
         case 'join': {
@@ -276,10 +272,6 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
         case 'pick-denied': {
           pickNote = `${labelOf(msg.character)} was taken by ${msg.by || 'another player'}`;
           emitStatus();
-          break;
-        }
-        case 'boss': {
-          if (msg.b) onBoss?.(msg.b);
           break;
         }
         case 'combat': {
@@ -409,14 +401,6 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
     }
   }
 
-  /** Tell the server this player is frozen in a solo pause, so the shared boss stops hunting them. */
-  function setPaused(next) {
-    next = Boolean(next);
-    if (next === paused) return;
-    paused = next;
-    sendJson({ type: 'pause', paused });
-  }
-
   function destroy() {
     destroyed = true;
     clearTimeout(reconnectTimer);
@@ -431,14 +415,12 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onBos
 
   return {
     update,
-    setPaused,
     setPlayerName,
     pickCharacter,
     reconnect: connect,
     destroy,
     send: sendJson,
     sendStateNow,
-    setOnBoss(fn) { onBoss = fn; },
     setOnPointMeme(fn) { onPointMeme = fn; },
     get online() { return status === 'connected' && !!self; },
     remotes,

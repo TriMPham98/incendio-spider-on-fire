@@ -819,13 +819,13 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     camera.lookAt(0, 2.5, -20);
     camera.updateMatrixWorld(true);
     const vfx = createAttackVfx(scene, grid);
-    let pulledBoss = false;
+    let pulledTarget = false;
     const combat = createCombat({
       scene, camera, grid, audio: null, vfx, getCharacter: () => 'peter',
     });
     combat.setTargetProvider(
-      () => [{ id: 'boss', kind: 'boss', pos: new THREE.Vector3(0, 0, -22), radius: 1.4, height: 4.5, active: true }],
-      () => { pulledBoss = true; },
+      () => [{ id: 'rival', kind: 'player', pos: new THREE.Vector3(0, 0, -22), radius: 0.65, height: 1.85 }],
+      () => { pulledTarget = true; },
     );
     const pos = new THREE.Vector3(0, 0, 0), vel = new THREE.Vector3();
     const ctx = {
@@ -837,7 +837,7 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
       combat.update(ctx, 1 / 60);
     }
     const atkTarget = combat.getAttackState()?.target;
-    check('web-clip: combat web pull cannot lock onto boss through wall', bool(pulledBoss), 0, 0);
+    check('web-clip: combat web pull cannot lock onto a player through wall', bool(pulledTarget), 0, 0);
     check('web-clip: combat web pull target clamps to front face of wall (z >= -8.1)', atkTarget ? atkTarget.z : -8, -8.1, 0);
   }
 }

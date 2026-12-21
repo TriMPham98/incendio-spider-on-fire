@@ -15,7 +15,6 @@ import { createMultiplayer, getSavedCallsign, getSavedCharacter } from './net/mu
 import { createCharacterSelect } from './ui/characterSelect.js';
 import { preloadCharacter, isCharacterCached } from './player/characterRig.js';
 import { CHARACTERS } from './player/characterList.js';
-import { createBoss } from './boss/boss.js';
 import { createPointMeme } from './ui/pointMeme.js';
 import { createCombatHud } from './ui/combatHud.js';
 import { createReticle } from './ui/reticle.js';
@@ -25,7 +24,7 @@ import { createPhotoMode } from './ui/photoMode.js';
 import { createAuraEvents } from './ui/auraEvents.js';
 import { getAttack, getKit } from './player/attackData.js';
 import { createHitStop, hitStopFor } from './player/hitStop.js';
-import { setMuted as setAudioMuted, setPaused as setAudioPaused, setVolume, previewMix, setDuck } from './audio/bus.js';
+import { setMuted as setAudioMuted, setPaused as setAudioPaused, setVolume, previewMix } from './audio/bus.js';
 import { bindUiSounds, uiSound } from './audio/ui.js';
 import { createCloseAudio } from './world/closeAudio.js';
 
@@ -61,7 +60,6 @@ let environmentRef = null;
 let cityRef = null;
 let playerRef = null;
 let playerTrackerRef = null;
-let bossRef = null;
 let pointMemeRef = null;
 let onboardingRef = null;
 let auraEvents = null;
@@ -130,11 +128,8 @@ let _selfTarget = null;
 
 function updateLooks() {
   const player = playerRef;
-  const boss = bossRef;
-  if (!player || !boss || !multiplayer) return;
+  if (!player || !multiplayer) return;
   _lookTargets.length = 0;
-  const bt = boss.getCombatTarget?.();
-  if (bt) _lookTargets.push(bt);
   for (const r of multiplayer.remotes.values()) {
     if (r.hasState) _lookTargets.push({ id: r.id, kind: 'player', pos: r.position, height: 1.85, defeated: false });
   }
@@ -172,8 +167,6 @@ function syncPause() {
   paused = next;
   pausedSkin = playerRef.skinId;
   setAudioPaused(paused);
-  multiplayer.setPaused(paused);
-  if (!paused) bossRef.resync?.();
   menuScreen?.setLive?.(!paused);
 }
 
@@ -235,12 +228,10 @@ function frame() {
   closeAudio.update(_audioState);
   multiplayer.update(dt);
   playerTrackerRef.update(dt);
-  bossRef.update(gameDt, started);
-  const bossSt = bossRef.state;
   reticle.update(dt, {
-    visible: started && !playerRef.inspecting && !menuScreen?.isOpen && bossSt !== 'defeated', // the victory card sits there
+    visible: started && !playerRef.inspecting && !menuScreen?.isOpen,
     charId: playerRef.character,
-    lock: playerRef.combat.hasLock || bossRef.aimLock,
+    lock: playerRef.combat.hasLock,
     sweetSpot: playerRef.swing.active && !playerRef.swing.zipping && playerRef.swing.latched ? playerRef.swing.releaseHint : 0,
     pointLaunch: playerRef.swing.pointLaunchWindow,
     webLow: playerRef.resources.webLow,
@@ -248,8 +239,8 @@ function frame() {
     webReloadFrac: playerRef.resources.reloadFrac,
   });
   if (started) {
-    // "Click to continue" owns the screen until the pointer is captured; a boss fight is no time for lessons
-    onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting && bossSt === 'dormant');
+    // "Click to continue" owns the screen until the pointer is captured
+    onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting);
   }
   document.body.classList.toggle('spire-cinema', _envState.spireCinema > 0.5);
   auraEvents.update(dt);
@@ -258,7 +249,6 @@ function frame() {
     headWorldPos: _headPos.copy(playerRef.object.position).setY(playerRef.object.position.y + 1.65),
     camera: cameraRef,
   });
-  setDuck('boss', started && bossSt !== 'dormant' && bossSt !== 'defeated' ? 4.5 : 0);
   pipelineRef.render(dt, { speedBlur: started ? playerRef.speedBlur : 0,
     noir: playerRef.character === 'noir',
     snapNoir: snapNoirNext,
@@ -421,7 +411,7 @@ const yieldFrame = () => (titleScreen ? new Promise((r) => requestAnimationFrame
 
 async function compileSceneShaders() {
   if (!rendererRef || !sceneRef || !cameraRef) return;
-  // Temporarily reveal hidden custom-shader VFX (web silk, dust, boss shield) so WebGL
+  // Temporarily reveal hidden custom-shader VFX (web silk, dust) so WebGL
   // compiles them during warmup instead of hitching on the player's first swing or attack.
   const restored = [];
   sceneRef.traverse((obj) => {
@@ -456,7 +446,6 @@ async function warmUpScene() {
   playerRef.update(0); // position camera behind hero at spawn before entering
   environmentRef.update(0, tier);
   cityRef.update(0, playerRef, tier);
-  bossRef.update(0, false);
 
   await compileSceneShaders();
 
@@ -609,15 +598,11 @@ async function bootWorld() {
 
   const playerTracker = createPlayerTracker({ camera, player, multiplayer });
   playerTrackerRef = playerTracker;
-  const boss = createBoss({ scene, camera, player, multiplayer, onHitMarker: () => reticle.hit(), onHitStop: hitStop.add });
-  bossRef = boss;
 
-  // Wire spiderperson combat targets (Kingpin + remote players), hit resolution, and HUD
+  // Wire spiderperson combat targets (remote players), hit resolution, and HUD
   const _combatTargets = [];
   player.combat.setTargetProvider(() => {
     _combatTargets.length = 0;
-    const bt = boss.getCombatTarget?.();
-    if (bt) _combatTargets.push(bt);
     for (const r of multiplayer.remotes.values()) {
       if (!r.hasState || isInSanctuary(r.position)) continue;
       _combatTargets.push({
@@ -635,9 +620,7 @@ async function bootWorld() {
   player.combat.setHitHandler(({ target, attack, charId, impulse, isPull, isRanged, hitPos }) => {
     if (!target) return;
     auraEvents.onHit(attack, charId, hitPos);
-    if (target.kind === 'boss') {
-      boss.applyPlayerAttack?.({ attack, charId, isPull, isRanged, hitPos });
-    } else if (target.kind === 'player' && multiplayer.online) {
+    if (target.kind === 'player' && multiplayer.online) {
       reticle.hit();
       hitStop.add(hitStopFor(attack));
       multiplayer.send({
@@ -664,7 +647,7 @@ async function bootWorld() {
   onboardingRef = createOnboarding({ player, toggle: document.getElementById('tutorial-toggle') });
 
   // Debug handle for profiling/headless checks (read-only use).
-  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio, pipeline, city, environment, photoMode, comicFx, auraEvents, dimensionalGlitch };
+  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, cityAudio, pipeline, city, environment, photoMode, comicFx, auraEvents, dimensionalGlitch };
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;

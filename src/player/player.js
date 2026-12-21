@@ -3396,16 +3396,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     },
     get pointing() { return pointing; },
     get pointTargetId() { return pointing ? pointTargetId : null; },
-    /** Shove the hero (boss hits): knocks them off walls and into the air. */
-    knock(vx, vy, vz) {
-      recoil = Math.min(1, Math.hypot(vx, vy, vz) / 12);
-      recoilSide = Math.tanh((vx * Math.cos(facing) - vz * Math.sin(facing)) / 9);
-      cancelMoves();
-      vel.x += vx; vel.y += vy; vel.z += vz;
-      if (vy > 0) grounded = false;
-      climbing = false;
-      noClimbTimer = 0.4;
-    },
     get velocity() { return vel; },
     get grounded() { return grounded; },
     get dodging() { return dodgeActive && tumbleT >= 0 && tumbleT < dodgeDur * 0.85; },

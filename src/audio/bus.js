@@ -1,6 +1,6 @@
 // Shared WebAudio mixer: one AudioContext for the whole game.
 //
-//   hero, boss, others ─> effects volume ─┐
+//   hero, others ─> effects volume ───────┐
 //   city ─> duck ─────> ambience volume ─┼─> sum ─> compressor ─> soft clip ─> pause ─> master/mute ─> out
 //   canyon send ─> slapback (streets) ───┤                                                   ▲
 //              └─> stone hall (cathedral)┘                       ui ─> effects volume ───────┘
@@ -97,7 +97,6 @@ function build() {
   const cityDuck = mk(1, ambience);
   const buses = {
     hero: mk(1, effects),
-    boss: mk(1, effects),
     others: mk(1, effects),
     ui: mk(1, uiVolume),
     city: mk(1, cityDuck),
@@ -256,7 +255,7 @@ export function isMuted() {
 
 /**
  * Ask for the city bed to sit lower (dB of attenuation, 0 clears). Requests from
- * different systems (fast swinging, the boss fight) don't stack: the deepest wins.
+ * different systems (fast swinging, the spider-sense) don't stack: the deepest wins.
  */
 export function setDuck(key, db) {
   const v = Math.round(Math.max(0, db || 0) * 4) / 4; // quarter-dB steps: per-frame callers rarely reschedule

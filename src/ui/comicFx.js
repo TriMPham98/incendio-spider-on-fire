@@ -1,6 +1,6 @@
 // Spider-Verse presentation layer:
 //   1. Comic-book onomatopoeia popups (THWIP!, KRACK!, BZZT!, FWOOSH!, etc.)
-//   2. Non-Kingpin Spider-Sense zig-zag head halo (near-miss traffic / high-speed warning)
+//   2. Spider-Sense zig-zag head halo (near-miss traffic / high-speed warning)
 // Zero per-frame DOM allocations: pooled elements + cached state writes.
 
 import * as THREE from 'three';

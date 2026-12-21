@@ -1,12 +1,8 @@
 import { blocks, WORLD, isInNave } from '../src/world/config.js';
 import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
-import { createBossAuthority } from '../src/boss/bossLogic.js';
 
 export const DEFAULT_MAX_PLAYERS = blocks.length;
-const BOSS_TICK_MS = 50;     // 20 Hz simulation
-const BOSS_SEND_EVERY = 2;   // 10 Hz snapshots
-const BOSS_HITS_PER_SEC = 8; // per player, generous for the 0.3 s blast cooldown
 const POINT_RANGE = 30;      // m: max distance between two heroes for the point meme
 const POINT_AT_RADIUS = 4.5; // m: generous chest radius so moving players still match
 const POINT_CHEST = 1.35;    // m above the feet
@@ -177,25 +173,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     }
   }
 
-  // The Kingpin fight is simulated here so every player sees the same boss.
-  const boss = createBossAuthority();
-  let bossTicks = 0;
-  let bossLastState = boss.state;
-  const bossTimer = setInterval(() => {
-    if (players.size === 0) return;
-    // everyone is frozen in a solo pause menu: the fight waits for them
-    if (![...players.values()].some((p) => !p.paused)) return;
-    const bodies = [];
-    for (const p of players.values()) if (p.state) bodies.push({ id: p.id, ...p.state });
-    boss.tick(BOSS_TICK_MS / 1000, bodies);
-    if (boss.state !== bossLastState) {
-      log(`Kingpin: ${bossLastState} -> ${boss.state}`);
-      bossLastState = boss.state;
-    }
-    if (++bossTicks % BOSS_SEND_EVERY === 0) broadcast({ type: 'boss', b: boss.snapshot() });
-  }, BOSS_TICK_MS);
-  bossTimer.unref?.();
-
   const log = (...args) => {
     if (!quiet) console.log('[incendio-mp]', ...args);
   };
@@ -299,7 +276,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       spawnOffset,
       serverTime: Date.now(),
       players: existingPlayers,
-      boss: boss.snapshot(),
     }));
 
     broadcast({ type: 'join', player: snapshotPlayer(player) }, id);
@@ -347,22 +323,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
           log(`${player.name} (${id}) is now ${want ?? 'incendio'}`);
           break;
         }
-        case 'pause': {
-          player.paused = msg.paused === true;
-          break;
-        }
-        case 'boss-hit': {
-          const now = Date.now();
-          player.hitTimes = (player.hitTimes || []).filter((t) => now - t < 1000);
-          if (player.hitTimes.length >= BOSS_HITS_PER_SEC) return;
-          player.hitTimes.push(now);
-          boss.hit(finite(msg.dmg, 0));
-          break;
-        }
-        case 'boss-restart': {
-          boss.restart();
-          break;
-        }
         case 'combat': {
           const target = typeof msg.targetId === 'string' ? players.get(msg.targetId) : null;
           if (!target || target.id === id || target.ws.readyState !== READY_STATE.OPEN) break;
@@ -392,7 +352,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       if (!players.has(id)) return;
       players.delete(id);
       clearMemePairsFor(id);
-      if (players.size === 0) boss.reset(); // an empty room starts the next fight fresh
       broadcast({ type: 'leave', id });
       log(`${player.name} (${id}) left — ${players.size}/${maxPlayers} online`);
     });
@@ -416,7 +375,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       room: { players, getStatus, maxPlayers },
       close() {
         httpServer.off('upgrade', onUpgrade);
-        clearInterval(bossTimer);
         wss.closeAll();
       },
     };
@@ -428,6 +386,6 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
     maxPlayers,
     getStatus,
     attach,
-    close: () => { clearInterval(bossTimer); wss.closeAll(); },
+    close: () => wss.closeAll(),
   };
 }

@@ -1,7 +1,7 @@
 import { ShaderChunk } from 'three';
 
 // ===========================================================================
-// Dual quaternion skinning for every skinned mesh (heroes, Kingpin and their shadows).
+// Dual quaternion skinning for every skinned mesh (heroes and their shadows).
 // three.js blends bone matrices, which shrinks the skin toward the joint: overhead arms tore
 // at the shoulder and deeply bent knees went flat. Blending rigid motions instead keeps the
 // volume. Import once, before any material is compiled.

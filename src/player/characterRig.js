@@ -247,57 +247,6 @@ RIGS.peter = (() => {
   };
 })();
 
-// Kingpin (boss, not playable): Unreal mannequin-style skeleton, bones run along ±x.
-// The corrective "*_Fix_*" and clavicle helper joints are children of the driven bones
-// and ride along; the twist chains copy their limb. Coat flaps hang from the pelvis.
-RIGS.kingpin = (() => {
-  const n = {
-    upperArmL: 'upperarm_l', forearmL: 'lowerarm_l', upperArmR: 'upperarm_r', forearmR: 'lowerarm_r',
-    thighL: 'thigh_l', shinL: 'calf_l', thighR: 'thigh_r', shinR: 'calf_r',
-    handL: 'hand_l', handR: 'hand_r', footL: 'foot_l', footR: 'foot_r',
-  };
-  const twists = (base, leader) => ['l', 'r'].flatMap((s) =>
-    [1, 2, 3].map((i) => [`${base}_twist_0${i}_${s}`, leader[s]]));
-  return {
-    url: `${BASE}models/kingpin.glb`,
-    height: 2.15,
-    armSplay: 0.55, // arms clear his bulk
-    hips: 'pelvis', head: 'head', armL: n.upperArmL, armR: n.upperArmR,
-    limbs: limbs(n), ends: ends(n),
-    spine: [
-      ['pelvis', 'hips', 1],
-      ['spine_01', 'torso', 0.2],
-      ['spine_02', 'torso', 0.4],
-      ['spine_03', 'torso', 0.6],
-      ['spine_04', 'torso', 0.8],
-      ['spine_05', 'torso', 1],
-      ['neck_01', 'head', 0.4],
-      ['neck_02', 'head', 0.7],
-      ['head', 'head', 1],
-    ],
-    follow: [
-      ...twists('upperarm', { l: n.upperArmL, r: n.upperArmR }),
-      ...twists('lowerarm', { l: n.forearmL, r: n.forearmR }),
-      ...twists('thigh', { l: n.thighL, r: n.thighR }),
-      ...twists('calf', { l: n.shinL, r: n.shinR }),
-    ],
-    toes: { L: 'ball_l', R: 'ball_r' },
-    // jacket hem: five panels a side, front to back
-    cloth: {
-      chains: ['L', 'R'].flatMap((s) => ['A', 'B', 'C', 'D', 'E'].map((p) => [`${s}_Coat_001_${p}1`])),
-      stiff: [0.1], gravity: 2, drag: 0.01, settle: 0.06, max: 0.45, legs: 0.14, sheet: false,
-    },
-    hands: ['hand_r', 'hand_l'],
-    ...digits(
-      (s) => `clavicle_${s.toLowerCase()}`,
-      (s, f) => [1, 2, 3].map((j) => `${['index', 'middle', 'ring', 'pinky'][f]}_0${j}_${s.toLowerCase()}`),
-      (s) => [1, 2, 3].map((j) => `thumb_0${j}_${s.toLowerCase()}`),
-    ),
-    palm: [0, 0, 0],
-    hide: null,
-  };
-})();
-
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _qf = new THREE.Quaternion();
@@ -350,7 +299,7 @@ function loadSource(id) {
       for (const o of drop) o.removeFromParent();
       scene.updateMatrixWorld(true);
       cfg.prepare?.(scene);
-      if (cfg !== RIGS.kingpin) prepareArms(scene, cfg);
+      prepareArms(scene, cfg);
       return scene;
     });
     p.catch(() => sources.delete(id)); // allow a retry
@@ -592,7 +541,7 @@ function attach(rig, model, cfg) {
   ));
 
   // worked out now, so that nobody's first catch of a bar waits for it
-  if (cfg !== RIGS.kingpin) for (const h of hands) for (const radius of [GRIP_RADIUS, MAST_ARM_RADIUS]) h.onBar(radius);
+  for (const h of hands) for (const radius of [GRIP_RADIUS, MAST_ARM_RADIUS]) h.onBar(radius);
 
   // helpers keep their bind offset from the bone they shadow:
   // helper = leaderNow * leaderBind^-1 * helperBind
@@ -673,7 +622,7 @@ function attach(rig, model, cfg) {
       },
     },
   });
-  const suit = cfg === RIGS.kingpin ? null : dress(skinnedMeshes, rig, headBone, [...legs, ...arms], cfg.eyeY);
+  const suit = dress(skinnedMeshes, rig, headBone, [...legs, ...arms], cfg.eyeY);
   const cloth = cfg.cloth && createCloth({
     chains: cfg.cloth.chains.map(chain).filter((c) => c.length), meshes: skinnedMeshes, legs, cfg: cfg.cloth,
   });
@@ -819,7 +768,7 @@ function attach(rig, model, cfg) {
     dispose() { suit?.dispose(); },
     update(dt, distance) {
       // Optional Spider-Verse "Animated on Twos" (12fps character pose stepping while camera/city stay 60fps)
-      if (suitSettings.onTwos && cfg !== RIGS.kingpin && dt > 0 && twosInitialized) {
+      if (suitSettings.onTwos && dt > 0 && twosInitialized) {
         twosAcc += dt;
         const step = 1 / 12;
         if (twosAcc < step) return;
