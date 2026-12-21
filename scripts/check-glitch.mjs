@@ -82,7 +82,7 @@ console.log('ok  old suit, delayed bones, independent body offsets, replay, stor
 for (const sampleRate of [44100, 48000, 96000]) {
   const length = Math.round(sampleRate * GLITCH_SECONDS);
   const responses = [];
-  for (const id of ['miles', 'gwen', 'noir', 'peter']) {
+  for (const id of ['miles', 'gwen', 'noir', 'peter', 'prowler']) {
     const channels = [new Float32Array(length), new Float32Array(length)];
     synthesizeGlitch({ sampleRate, length, getChannelData: i => channels[i] }, id);
     assert.notDeepEqual(...channels);
@@ -102,4 +102,4 @@ for (const sampleRate of [44100, 48000, 96000]) {
     }
   }
 }
-console.log('ok  four stereo signatures, headroom, silence and closing snap at 44.1, 48 and 96 kHz');
+console.log('ok  five stereo signatures, headroom, silence and closing snap at 44.1, 48 and 96 kHz');

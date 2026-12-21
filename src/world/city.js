@@ -291,12 +291,13 @@ export function createCity(scene) {
         0xb8c0c8,
       );
       // Red FAA aviation obstruction light at spire tip
-      addGeo(glowGeos, new THREE.SphereGeometry(0.32, 8, 6).translate(cx, yy + opts.spire + 0.2, cz), 0xff2233);
+      const beaconSeg = [8, 6]; // perches stand on its faces as built
+      addGeo(glowGeos, new THREE.SphereGeometry(0.32, ...beaconSeg).translate(cx, yy + opts.spire + 0.2, cz), 0xff2233);
       // Tapered shaft colliders up to the beacon crown so heroes can climb, zip, and perch on the spire
       const steps = Math.max(4, Math.round(opts.spire / 2));
       const stepH = opts.spire / steps;
       const perchY = yy + opts.spire + 0.49; // the soles stand astride the crown of the beacon
-      const spireInfo = { x: cx, y: perchY, z: cz, radius: 0.30, tipBox: null, orbY: yy + opts.spire + 0.2, orbR: 0.32 };
+      const spireInfo = { x: cx, y: perchY, z: cz, radius: 0.30, tipBox: null, orbY: yy + opts.spire + 0.2, orbR: 0.32, orbSeg: beaconSeg };
       const spireFrom = colliders.length;
       for (let i = 0; i < steps; i++) {
         const t = (i + 0.5) / steps;

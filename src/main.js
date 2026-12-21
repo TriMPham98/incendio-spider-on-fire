@@ -467,7 +467,7 @@ async function warmUpActiveCharacter() {
 }
 
 // While idle on the title screen after initial warmup, gently cache the remaining suits one
-// by one so quick-switching (1-4) or remote players feel instant. Stops immediately on Enter.
+// by one so quick-switching (1-5) or remote players feel instant. Stops immediately on Enter.
 function tricklePreloadRemainingCharacters() {
   const remaining = CHARACTERS.map((c) => c.id).filter((id) => !isCharacterCached(id));
   if (!remaining.length) return;
@@ -483,14 +483,13 @@ function tricklePreloadRemainingCharacters() {
   setTimeout(next, 800);
 }
 
-// Quick suit switching with 1 / 2 / 3 / 4 (Miles / Gwen / Noir / Peter) when playing
+// Number keys follow the character picker order.
 window.addEventListener('keydown', (e) => {
   if (!started || menuScreen?.isOpen) return;
   if (e.target?.matches?.('input, textarea')) return;
-  if (e.code === 'Digit1') multiplayer?.pickCharacter('miles');
-  else if (e.code === 'Digit2') multiplayer?.pickCharacter('gwen');
-  else if (e.code === 'Digit3') multiplayer?.pickCharacter('noir');
-  else if (e.code === 'Digit4') multiplayer?.pickCharacter('peter');
+  const suit = /^Digit([1-9])$/.exec(e.code);
+  const character = suit && CHARACTERS[Number(suit[1]) - 1];
+  if (character) multiplayer?.pickCharacter(character.id);
 });
 
 async function bootWorld() {

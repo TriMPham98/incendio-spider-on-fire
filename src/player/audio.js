@@ -37,6 +37,7 @@ const dbGain = (db) => Math.pow(10, -db / 20);
 // Rope strain character: filtered-noise band (Hz, Q), level, and how it moves.
 const LINE = {
   incendio: { f: 720, q: 4, g: 0.32 },
+  prowler: { f: 265, q: 4, g: 0.48, groan: true },
   peter: { f: 1150, q: 6, g: 0.3 },
   noir: { f: 200, q: 5, g: 0.6, groan: true },        // heavy cable groan
   gwen: { f: 2600, q: 14, g: 0.24 },                  // silk hum
@@ -46,6 +47,7 @@ const LINE = {
 // Soles: thud and tap pitch, level, and how sharp the tap is.
 const SOLE = {
   incendio: { thud: 88, tap: 1300, g: 1.0, hard: 0.52 },
+  prowler: { thud: 74, tap: 1290, g: 1.05, hard: 0.92 },
   peter: { thud: 98, tap: 1500, g: 0.86, hard: 0.44 },  // thin athletic suit soles
   miles: { thud: 84, tap: 1080, g: 1.0, hard: 0.48 },   // grippy rubber sneakers
   gwen: { thud: 126, tap: 2100, g: 0.68, hard: 0.36 },  // pointe slippers, light on the toes
@@ -62,7 +64,7 @@ const SHOTS = [
   { f0: 1150, f1: 2600, q: 3.3, len: 0.072, snap: 0.018, cord: 1.1, puff: 0.85 }, // nasal, narrow
 ];
 
-const PITCH = { incendio: 1.0, gwen: 1.22, noir: 0.78, miles: 1.06, peter: 1.12 };
+const PITCH = { prowler: 0.84, incendio: 1.0, gwen: 1.22, noir: 0.78, miles: 1.06, peter: 1.12 };
 
 export const HEARING = 110; // m beyond which other players are silent
 let shared = null; // noise buffers and curves, built once for every voice
@@ -1317,7 +1319,10 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     wristClick(profile, pitch, 0.16, master, 0);
     thwipWhip(profile, pitch, 0.55, master, 0.005, { wet: 0.12 });
     const at = 0.1;
-    if (profile === 'miles') {
+    if (profile === 'prowler') {
+      tone('sawtooth', 185, 59, 0.09, 0.015, 0.45, at, 0.18, master, { type: 'lowpass', f0: 720, f1: 165, q: 1 });
+      crackleBurst(4, 0.16, 0.24, at, master, 0.08);
+    } else if (profile === 'miles') {
       bodyThud(140, 52, 0.3, 0.2, at, 0.1);
       crackleBurst(6, 0.26, 0.3, at, master, 0.15);
     } else if (profile === 'gwen') {

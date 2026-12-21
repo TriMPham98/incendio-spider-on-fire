@@ -6,6 +6,7 @@ export const CHARACTERS = [
   { id: 'gwen', label: 'Gwen', accent: '#ff5fa2' },
   { id: 'noir', label: 'Noir', accent: '#b8b8b8' },
   { id: 'peter', label: 'Peter', accent: '#2e8bff' },
+  { id: 'prowler', label: 'Prowler', accent: '#bb78ff' },
 ];
 
 export const CHARACTER_IDS = CHARACTERS.map((c) => c.id);

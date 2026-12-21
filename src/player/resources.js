@@ -123,6 +123,8 @@ export const RESOURCE_PROFILES = {
   },
 };
 
+RESOURCE_PROFILES.prowler = { ...RESOURCE_PROFILES.noir };
+
 export function getResourceProfile(charId) {
   return RESOURCE_PROFILES[charId] ?? RESOURCE_PROFILES.incendio;
 }

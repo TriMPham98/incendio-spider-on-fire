@@ -247,6 +247,23 @@ RIGS.peter = (() => {
   };
 })();
 
+// Same joint names as the veteran rig, re-bound in metres. The mantle has
+// seven vertical chains across the back, with five articulated sections each.
+RIGS.prowler = {
+  ...RIGS.peter,
+  url: `${BASE}models/prowler.glb`,
+  height: 2.02, // includes the crown
+  palm: [0, 0.09, 0],
+  armSplay: 0.27,
+  // The points of the rigid collar follow the chest even when the head turns.
+  collarTips: [[0, 1.916, -0.21], [-0.213, 1.825, -0.098], [0.213, 1.825, -0.098]],
+  cloth: {
+    chains: Array.from({ length: 7 }, (_, c) => Array.from({ length: 5 }, (_, j) => `Mantle${c}Seg${j}`)),
+    stiff: [0.28, 0.14, 0.085, 0.06, 0.04], gravity: 8, drag: 0.04,
+    settle: 0.11, max: 0.85, legs: 0.11, sheet: false,
+  },
+};
+
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _qf = new THREE.Quaternion();
@@ -606,6 +623,9 @@ function attach(rig, model, cfg) {
   }
   const contacts = createBodyContacts({
     rig, meshes: skinnedMeshes, legs, arms, hands, headBone, chest, hipBone,
+    extraGuards: cfg.collarTips?.map(point => ({
+      bone: chest, offset: chest.worldToLocal(model.localToWorld(new THREE.Vector3(...point))), radius: 0.014,
+    })),
     volumes: [
       ...legs.map((l) => ({ bone: l.upper, to: l.lower, match: thighOf(l) })),
       { bone: hipBone, to: chest, below: cfg.skirt ?? 0.16, match: (b) => trunk(b) && !lead.has(b) },

@@ -65,7 +65,10 @@ export function synthesizeGlitch(buffer, character) {
     const hiss = random();
     const env = Math.min(1, t * 500) * Math.exp(-12 * t);
     let voice = 0;
-    if (character === 'miles') {
+    if (character === 'prowler') {
+      const growl = tau * (76 * t + 1.5 * (1 - Math.exp(-40 * t)));
+      voice = 0.13 * Math.tanh(2 * Math.sin(growl) + Math.sin(2.04 * growl));
+    } else if (character === 'miles') {
       const arc = t % 0.031;
       voice = 0.165 * (hiss + 0.6 * Math.sin(tau * 3120 * arc)) * Math.exp(-180 * arc);
     } else if (character === 'gwen') {

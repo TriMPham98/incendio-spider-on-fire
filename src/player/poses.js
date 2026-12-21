@@ -24,6 +24,12 @@
 
 // Each perch keeps weight over the ledge while the head scans the city.
 export const LEDGE_POSES = {
+  prowler: {
+    feet: [[0.13, 0, 0.46], [0.13, -0.04, 0.46]], heel: [0.3, 0.32], solePad: 0.026, open: 0.95,
+    hips: [0, 0.63, -0.1], pelvis: 0.15, lean: 0.93, twist: -0.08, tilt: 0.1,
+    hands: [{ knee: 0 }, { knee: 1 }], kneeReach: 0.09,
+    scan: [0.64, 2.2, -0.15], sway: 0.8,
+  },
   // one hand trailing to the stone by his foot, the other arm across his knee
   peter: {
     feet: [[0.11, 0, 0.46], [0.11, -0.02, 0.46]], heel: [0.3, 0.3], solePad: 0.019, open: 1, kneeReach: 0.086,
@@ -66,6 +72,7 @@ export const LEDGE_POSES = {
 //          chest: rad the trunk stays up while the legs give; dip: m the hips sink below the hold
 //          time: s until the arms have come to rest
 export const CATCHES = {
+  prowler: { arms: [[-0.35, 0.85, -0.8], [0.15, 0.9, -0.7]], chest: 0.19, dip: 0.055, time: 0.56 },
   peter: { arms: [null, [0.35, 1.25, -0.45]], chest: 0.22, dip: 0.035, time: 0.5 },
   miles: { arms: [[-0.55, 1.2, -0.5], [0.3, 1.05, -0.7]], chest: 0.34, dip: 0.045, time: 0.52 },
   gwen: { arms: [[-0.35, 1.4, -0.2], null], chest: 0.38, dip: 0.025, time: 0.6 },
@@ -77,6 +84,7 @@ export const CATCHES = {
 export const LEDGE_EDGE = 0.2;
 
 export const HANGS = {
+  prowler: { feet: [0.44, 0.48], grip: [1.04, 1.14], lean: 0.11, head: -0.08 },
   // soles together on the line, knees wide, both hands at the belt
   peter: { feet: [0.42, 0.46], grip: [1.0, 1.14], lean: 0.12, head: -0.15 },
   // one hand, one foot, everything else loose

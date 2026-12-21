@@ -13,6 +13,7 @@ const FIRST = 4.5, REST = 3.2; // s before the first, and between them
 const LET_GO = 0.3, REACH = 0.5; // s to open a hand, and to put it back
 const LENGTH = { shake: 7.6, pullUp: 6.4, chalk: 4.6, lSit: 4.8, swing: 4.6 };
 const ORDER = {
+  prowler: ['pullUp', 'lSit', 'swing', 'shake'],
   miles: ['shake', 'swing', 'pullUp', 'chalk', 'lSit'],
   gwen: ['lSit', 'shake', 'swing', 'chalk', 'pullUp'],
   peter: ['shake', 'chalk', 'lSit', 'pullUp', 'swing'],

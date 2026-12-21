@@ -17,7 +17,7 @@ const MOMENTS = {
   near_miss: { word: 'WHOOSH!' },
   hard_land: { startle: 13, bass: 0.6 },
 };
-const SPECIAL_WORDS = { miles: 'BZZZT!', gwen: 'TWIRL!', noir: 'BLAM!', peter: 'THWIP!', incendio: 'FWOOM!' };
+const SPECIAL_WORDS = { prowler: 'KRAK!', miles: 'BZZZT!', gwen: 'TWIRL!', noir: 'BLAM!', peter: 'THWIP!', incendio: 'FWOOM!' };
 const HIT_WORDS = {
   miles: ['KRACK!', 'BZZT!'],
   gwen: ['WHAP!', 'SNAP!'],

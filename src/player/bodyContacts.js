@@ -43,6 +43,27 @@ const twistAbout = (axis, q) => 2 * Math.atan2(q.x * axis.x + q.y * axis.y + q.z
 const nearTurn = (a, last, w) => (w > 0.999 ? wrapPi(a) : last + wrapPi(a - last));
 
 const pos = (b, out) => out.setFromMatrixPosition(b.matrixWorld);
+const _ankle = new THREE.Vector3();
+const RIM_CELL = 0.015; // m: the underside of a foot is kept as its lowest point every this far
+
+// Height above its centre of a ball of radius R at horizontal distance d and azimuth a (atan2(dz, dx))
+// from its axis, or -Infinity past its widest. seg: [width, height] segments of the THREE.SphereGeometry
+// it was built from, whose flat faces sit inside the true sphere; null for a true sphere.
+function orbTop(d, a, R, seg) {
+  if (!seg) return d < R ? Math.sqrt(R * R - d * d) : -Infinity;
+  const [W, H] = seg, sector = (2 * Math.PI) / W; // a vertex every sector round, starting from +x
+  const off = (((a % sector) + sector) % sector) - sector / 2;
+  const rho = (d * Math.cos(off)) / Math.cos(sector / 2); // the same spot on a ray through the vertices
+  for (let i = 0; i < H; i++) {
+    const r0 = R * Math.sin((i * Math.PI) / H), r1 = R * Math.sin(((i + 1) * Math.PI) / H);
+    if (r1 <= r0) break; // past the widest ring
+    if (rho <= r1) {
+      const h0 = R * Math.cos((i * Math.PI) / H), h1 = R * Math.cos(((i + 1) * Math.PI) / H);
+      return h0 + ((h1 - h0) * (rho - r0)) / (r1 - r0);
+    }
+  }
+  return -Infinity;
+}
 const _m1 = new THREE.Vector3();
 const _m2 = new THREE.Vector3();
 const quat = (b, out) => { b.matrixWorld.decompose(_m1, out, _m2); return out; };
@@ -151,7 +172,7 @@ function solveLimb(limb, target, hint, wallGuard = null, poleWeight = 0) {
  * `volumes`: [{ bone, to, below, match(bone) }] parts of the trunk the hands must stay out of,
  * from `below` metres under `bone` up to `to`.
  */
-export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, chest, hipBone, volumes, hipRoot }) {
+export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, chest, hipBone, volumes, hipRoot, extraGuards = [] }) {
   const g = rig.group;
   const v = new THREE.Vector3(), t = new THREE.Vector3();
 
@@ -177,6 +198,13 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     leg.sole = [pick((p) => -p.z), pick((p) => p.z), pick((p) => p.x), pick((p) => -p.x)]
       .map((p) => leg.end.worldToLocal(p.clone()));
     leg.toe = leg.sole[1];
+    // the underside of the whole foot, lowest point per column, for ground that curves away under it
+    const cols = new Map();
+    for (const p of mine) {
+      const key = `${Math.round(p.x / RIM_CELL)},${Math.round(p.z / RIM_CELL)}`;
+      if (!(cols.get(key)?.y <= p.y)) cols.set(key, p);
+    }
+    leg.rim = [...cols.values()].map((p) => leg.end.worldToLocal(p.clone()));
     if (leg.toeBone) {
       // the ball of the foot carries the push-off; the toes fold back from it
       leg.toeBind = leg.toeBone.quaternion.clone();
@@ -290,6 +318,36 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     return y;
   };
 
+  // What is under (x, z) on a perch: on a spire the ball of the finial, as built (orbTop), and
+  // nothing past its edge (-Infinity); anywhere else the level of the root.
+  function floorAt(x, z) {
+    if (!lip?.spire || !lip.orbR) return rootPos.y;
+    const dx = x - lip.spireX, dz = z - lip.spireZ;
+    return Math.min(rootPos.y, lip.orbY + orbTop(Math.hypot(dx, dz), Math.atan2(dz, dx), lip.orbR, lip.orbSeg));
+  }
+  // How far a planted foot has to come down off the level of the root so that its sole, moved
+  // to `target` (its ankle), meets the ball of a spire under it, at the point that touches first.
+  function orbDrop(leg, target) {
+    pos(leg.end, _ankle);
+    const lowY = soleLow(leg);
+    let rise = -Infinity;
+    for (const p of leg.rim) {
+      v.copy(p).applyMatrix4(leg.end.matrixWorld);
+      rise = Math.max(rise, floorAt(v.x + target.x - _ankle.x, v.z + target.z - _ankle.z) - rootPos.y - (v.y - lowY));
+    }
+    return rise > -Infinity ? rise : 0;
+  }
+  // how far the sole is above what is under it, at its closest (negative: into it)
+  function soleGap(leg) {
+    if (!lip?.spire || !lip.orbR) return soleLow(leg) - rootPos.y;
+    let gap = Infinity;
+    for (const p of leg.rim) {
+      v.copy(p).applyMatrix4(leg.end.matrixWorld);
+      gap = Math.min(gap, v.y - floorAt(v.x, v.z));
+    }
+    return gap < Infinity ? gap : soleLow(leg) - rootPos.y;
+  }
+
   // Hold `target` at the spot where the limb was planted, as far as `limit` allows.
   // Only the components across `normal` are held.
   function hold(limb, target, on, w, limit, normal) {
@@ -366,10 +424,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
 
   // Fold the toes up where the pitched foot would push them through the ground.
   // They uncurl over a few frames once the foot leaves.
-  function bendToes(leg, floor, toeOff, dt, S) {
+  function bendToes(leg, toeOff, dt, S) {
     if (!leg.toeBone) return;
     const ball = pos(leg.toeBone, _A);
     const tip = v.copy(leg.tip).applyMatrix4(leg.toeBone.matrixWorld);
+    const floor = floorAt(tip.x, tip.z);
     leg.bend = (leg.bend ?? 0) * Math.exp(-dt * 16);
     if (tip.y >= floor && leg.bend < 0.01 && toeOff < 0.01) return;
     _dir.copy(tip).sub(ball);
@@ -383,7 +442,6 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   }
 
   function feetOnGround(c, dt, S) {
-    const floor = rootPos.y;
     let need = 0;
     for (let i = 0; i < 2; i++) {
       const leg = legs[i];
@@ -400,7 +458,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       quat(leg.end, q);
       let lift = 0;
       const standing = c.stance && c.stand > 0.05;
-      if (standing) lift = standFoot(i, c, dt, S, soleLow(leg) - floor);
+      if (standing) lift = standFoot(i, c, dt, S, soleLow(leg) - rootPos.y);
       else { leg.standing = false; leg.step = -1; }
       if (w > 0) {
         _wq.multiplyQuaternions(yawQ, leg.flat);
@@ -413,7 +471,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
         q.slerp(_wq, w * (c.flat[i] ?? 1));
         setWorldQuat(leg.end, q);
       }
-      const low = soleLow(leg) - floor;
+      const low = soleLow(leg) - rootPos.y;
       const target = leg.target ??= new THREE.Vector3();
       pos(leg.end, target);
       const hip = pos(leg.upper, _A);
@@ -431,7 +489,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
           const slip = (ballAhead(leg, c.perch.heel[i]) - ballAhead(leg, leg.heel)) * S * c.stand;
           target.x += Math.sin(leg.yaw) * slip; target.z += Math.cos(leg.yaw) * slip;
         }
-        target.y += lift + (c.perch?.solePad ?? 0) * S;
+        // on a spire the whole underside of the foot meets the ball, so the pad for the sole proxies is not needed
+        if (c.perch && lip?.spire && lip.orbR) target.y += lift + orbDrop(leg, target) * c.stand;
+        else target.y += lift + (c.perch?.solePad ?? 0) * S;
       } else hold(leg, target, w > 0.05, w, 0.3 * S, up);
       leg.w = w;
       if (w > 0.3) {
@@ -444,6 +504,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     // a hand that holds the lip draws the body down until the arm reaches
     for (let i = 0; i < 2; i++) {
       const h = c.hands[i];
+      if (h.kind === 'touch' && arms[i].sink) need = Math.max(need, arms[i].sink * h.w); // reaching down a spire's ball
       if (h.kind !== 'lip') continue;
       const wrist = lipHold(i, h, S, _C), shoulder = pos(arms[i].upper, _A);
       const flat = Math.hypot(wrist.x - shoulder.x, wrist.z - shoulder.z), L = arms[i].len * S * 0.985;
@@ -460,7 +521,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       solveLimb(leg, leg.target, hint, null, c.perch ? c.stand : 0);
       if (c.perch) alignHinge(leg, 1, c.stand);
       setWorldQuat(leg.end, leg.q);
-      bendToes(leg, floor, c.toeOff[legs.indexOf(leg)], dt, S);
+      bendToes(leg, c.toeOff[legs.indexOf(leg)], dt, S);
     }
   }
 
@@ -788,15 +849,26 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     _dir.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld).sub(pos(arm.end, _C))
       .applyQuaternion(quat(arm.end, _dq).invert()).applyQuaternion(keep);
     onLip(out * h.at[0] * S, h.at[1] * S, 0.004 * S, t);
-    if (lip.spire) { // up onto the curve of the finial
-      const round = lip.orbR ** 2 - (t.x - lip.spireX) ** 2 - (t.z - lip.spireZ) ** 2;
-      if (round > 0) t.y = Math.max(t.y, lip.orbY + Math.sqrt(round) + 0.004 * S);
+    if (lip.spire) { // onto the curve of the finial
+      const floor = floorAt(t.x, t.z);
+      if (floor > -Infinity) t.y = floor + 0.004 * S;
     }
     t.sub(_dir);
+    // further down than the arm reaches: the body sinks toward it over the next frames (feetOnGround)
+    const over = lip.spire ? t.distanceTo(pos(arm.upper, _A)) - arm.len * S * 0.985 : -Infinity;
+    arm.sink = clamp((arm.sink ?? 0) + over * 0.5, 0, 0.1 * S);
     wrist.lerpVectors(pos(arm.end, _C), t, h.w);
     hint.copy(lipDir).multiplyScalar(-0.5).addScaledVector(lipRight, out * 0.7);
     solveLimb(arm, wrist, hint);
     setWorldQuat(arm.end, keep);
+    if (lip.spire) { // the fingertips came to rest over another part of the curve: take them down onto it
+      const tip = v.copy(arm.tip).applyMatrix4(arm.tipBone.matrixWorld), floor = floorAt(tip.x, tip.z);
+      if (floor > -Infinity) {
+        wrist.y -= (tip.y - floor - 0.004 * S) * h.w;
+        solveLimb(arm, wrist, hint);
+        setWorldQuat(arm.end, keep);
+      }
+    }
   }
 
   // The hand carries on from the forearm and only its weight bends the wrist, by `droop` rad, with
@@ -1002,6 +1074,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
   // Include broad headwear when looking sideways during a wall idle.
   const size = headBox.getSize(new THREE.Vector3());
   const guards = [
+    ...extraGuards,
     { bone: headBone, offset: headCenter, radius: Math.max(0.16, 0.63 * Math.max(size.x, size.z)) },
     { bone: chest, radius: 0.2 }, { bone: hipBone, radius: 0.16 },
     ...arms.map(arm => ({ bone: arm.upper, radius: 0.12 })),
@@ -1068,7 +1141,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     // the physical player or feeding the correction into the next solve.
     clearFloor() {
       if (rig.contact.mode !== 'ground' || Math.cos(g.rotation.x) * Math.cos(g.rotation.z) <= 0.75) return;
-      const depth = (this.floor - Math.min(soleLow(legs[0]), soleLow(legs[1]))) / this.scale;
+      const depth = -Math.min(soleGap(legs[0]), soleGap(legs[1])) / this.scale;
       if (depth > 1e-4) hipRoot.lower(-Math.min(depth, 0.08));
     },
     /** The shoulder has moved: bring the hand back to where it was. `wrist`, `hand`: world position and rotation. */

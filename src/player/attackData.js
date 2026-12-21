@@ -112,6 +112,14 @@ export const CHARACTER_STYLES = {
     audioProfile: 'peter',
     reticle: { shape: 'web', color: '#ff3044', lock: '#ff5060', glow: true },
   },
+  prowler: {
+    id: 'prowler', name: 'Prowler', accent: '#bb78ff', accentCss: '#bb78ff', secondaryCss: '#edcaff',
+    primaryHex: 0xb347ff, secondaryHex: 0x7037bf, accentHex: 0xff9fff,
+    webCoreHex: 0xf6dfff, webGlowHex: 0xb12aff, webDual: true, webElectric: true,
+    webSpiral: false, webThick: 1.2, particleRgb: [0.72, 0.18, 1], particleAltRgb: [1, 0.53, 1],
+    audioProfile: 'noir',
+    reticle: { shape: 'brackets', color: '#cf86ff', lock: '#ffadff', glow: true },
+  },
   incendio: {
     id: 'incendio',
     name: 'Incendio',
@@ -1107,6 +1115,23 @@ export const CHARACTER_KITS = {
     pullChain: 'incendio_pull_chain',
     special: 'incendio_special',
   },
+};
+
+// Reuse the heavy brawler poses and timings with Prowler's own attack IDs.
+const prowlerMoves = {
+  m1: 'Claw Jab', m2: 'Backhand', m3: 'Raking Hook', m4: 'Gauntlet Smash',
+  dash: 'Pounce', heavy: 'Charged Claw', air1: 'Rising Claw', air2: 'Midair Hook',
+  air: 'Diving Strike', pull: 'Talon Grapple', pull_chain: 'Talon Rush', special: 'Plasma Cross',
+};
+for (const [move, label] of Object.entries(prowlerMoves)) {
+  const id = 'prowler_' + move;
+  ATTACKS[id] = { ...ATTACKS['noir_' + move], id, label, char: 'prowler' };
+}
+CHARACTER_KITS.prowler = {
+  melee: ['prowler_m1', 'prowler_m2', 'prowler_m3', 'prowler_m4'],
+  dash: 'prowler_dash', heavy: 'prowler_heavy',
+  airCombo: ['prowler_air1', 'prowler_air2', 'prowler_air'], air: 'prowler_air',
+  pull: 'prowler_pull', pullChain: 'prowler_pull_chain', special: 'prowler_special',
 };
 
 export function getKit(charId) {

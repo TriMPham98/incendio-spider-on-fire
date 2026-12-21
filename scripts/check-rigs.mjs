@@ -22,7 +22,7 @@ globalThis.fetch = async request => {
   return new Response(await readFile(new URL('../public' + url.pathname, import.meta.url)));
 };
 
-for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
+for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
   const rig = buildHero(), root = new THREE.Group();
   root.add(rig.group);
   let skin;
@@ -77,6 +77,7 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir']) {
     });
   }
   checkPerchMesh(charId, rig, meshes, feet);
+  checkSpirePerch(charId, rig, root, skin, meshes, feet);
   for (let i = 0; i < 120; i++) {
     const t = i / 60;
     animate(rig, 1 / 60, {
@@ -439,6 +440,50 @@ function checkPerchMesh(id, rig, meshes, feet) {
     assert(bend < 0.6, `${id} wrist bent ${bend.toFixed(2)} rad at rest`);
   }
   if (id === 'peter') assert(gloveGap > 0.075, 'glove inside knee');
+}
+
+// Perched on the low-poly ball topping a spire (city.js beacon, cathedral.js finial), the boots and a
+// hand put down rest on its faces as built: not over the level of the perch, not through the ball.
+function checkSpirePerch(id, rig, root, skin, meshes, feet) {
+  const hands = rig.gauntlets.map(g => g.parent), ends = [...feet, ...hands];
+  const ray = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0), p = new THREE.Vector3(), from = new THREE.Vector3();
+  for (const [orbR, seg, perch, radius] of [[0.32, [8, 6], 0.29, 0.3], [0.19, [6, 4], 0.165, 0.19]]) {
+    const info = { x: 0, y: perch, z: 0, radius, tipBox: null, orbY: 0, orbR, orbSeg: seg };
+    const tip = new THREE.Box3(new THREE.Vector3(-0.2, -3, -0.2), new THREE.Vector3(0.2, perch, 0.2));
+    tip.spire = info; tip.spireTip = true; info.tipBox = tip;
+    const grid = createColliderGrid([tip]), orb = new THREE.Mesh(new THREE.SphereGeometry(orbR, ...seg));
+    orb.updateMatrixWorld(true);
+    for (const yaw of [0, 1.1]) {
+      root.position.set(0, perch, 0);
+      for (let i = 0; i < 210; i++) {
+        rig.group.rotation.y = yaw;
+        animate(rig, 1 / 60, { charId: id, time: i / 60, yaw, grid, grounded: true, hSpeed: 0, tilt: 0, ...(i < 30 ? {} : { move: MOVE.PERCH, moveU: 0 }) });
+        skin.update(1 / 60);
+        root.updateMatrixWorld(true);
+      }
+      const gap = ends.map(() => Infinity);
+      for (const mesh of meshes) {
+        const { skinIndex } = mesh.geometry.attributes;
+        const part = mesh.skeleton.bones.map(b => { while (b && !ends.includes(b)) b = b.parent; return ends.indexOf(b); });
+        for (let i = 0; i < skinIndex.count; i++) {
+          const j = part[skinIndex.getX(i)];
+          if (j < 0) continue;
+          mesh.localToWorld(mesh.getVertexPosition(i, p));
+          ray.set(from.set(p.x, 5, p.z), down);
+          const hit = ray.intersectObject(orb)[0];
+          if (hit) gap[j] = Math.min(gap[j], p.y - hit.point.y);
+        }
+      }
+      const where = `${id} on a ${orbR} m ball, facing ${yaw}`;
+      for (const g of gap.slice(0, 2)) assert(Math.abs(g) < 0.012, `${where}: boot ${(g * 100).toFixed(1)} cm off the ball`);
+      rig.contact.hands.forEach((h, i) => {
+        if (h.kind === 'touch') assert(Math.abs(gap[i + 2]) < 0.012, `${where}: fingertips ${(gap[i + 2] * 100).toFixed(1)} cm off the ball`);
+      });
+    }
+  }
+  root.position.set(0, 0, 0);
+  rig.group.rotation.y = 0;
+  root.updateMatrixWorld(true);
 }
 
 // Climbing past a planted hand must not fold the wrist back on itself.

@@ -11,7 +11,7 @@ import { getCharacterStyle } from './attackData.js';
 // dark tails show up without switching blend modes.
 // ===========================================================================
 
-const STYLE_INDEX = { miles: 0, gwen: 1, noir: 2, peter: 3, incendio: 4 };
+const STYLE_INDEX = { miles: 0, prowler: 0, gwen: 1, noir: 2, peter: 3, incendio: 4 };
 
 const VERT = /* glsl */ `
   uniform int uStyle;

@@ -331,6 +331,10 @@ const AIR_POSES = {
     w: 8.8, z: 0.58, diveW: 13.0, diveZ: 0.64, buffet: 1.0, swayRate: 2.05, swayAmp: 1.0,
   },
 };
+// Heavy cable movement keeps the bracers clear of the mask.
+SWING_POSES.prowler = SWING_POSES.noir;
+ZIP_PROFILES.prowler = ZIP_PROFILES.noir;
+AIR_POSES.prowler = AIR_POSES.noir;
 const AIR_KEYS = Object.keys(AIR_POSES.incendio.rise);
 const _airPose = {};
 
@@ -404,6 +408,7 @@ const strideAngle = (amp, sprint) => 0.45 + amp * 0.65 + sprint * 0.1; // leg sw
 // arm: [swing, in(+)/out(-), twist, elbow]; hip: how far the weight settles onto one leg;
 // hold: seconds between weight shifts; soft: metres the knees give; breath: rate, depth.
 const STANCES = {
+  prowler: { feet: [0.18, 0.05, 0.19, 0.22], soft: 0.04, lean: 0.11, headX: 0.06, hip: 0.52, hold: 7, glance: 0.42, arm: [0.06, 0.03, 0.15, -0.38], breath: [1.1, 1.15] },
   incendio: { feet: [0.13, 0.03, 0.12, 0.12], soft: 0.025, lean: 0.03, headX: 0, hip: 0.7, hold: 6, glance: 0.5, arm: [0.05, 0.08, 0, -0.28], breath: [1.7, 1] },
   // loose and restless, on the balls of his feet
   miles: { feet: [0.115, 0.06, 0.1, 0.22], soft: 0.04, lean: 0.05, headX: 0.02, hip: 0.9, hold: 4, glance: 0.7, bounce: 0.003, arm: [0.04, 0.02, 0.1, -0.38], breath: [1.9, 1] },
@@ -421,6 +426,7 @@ const STANCES = {
 // armAsym: subtle L/R elbow pump asymmetry; twist: torso twist scale;
 // hipZ: pelvis hip-drop scale; toe: extra push-off toe point.
 const RUN_STYLES = {
+  prowler:  { lean: 0.13,  bob: -0.036, bounce: 0.79, knee: 1.03, armOut: 0.08, fore: -0.16, armAsym: 0.02, twist: 0.94, hipZ: 0.85, toe: -0.02 },
   incendio: { lean: 0.00,  bob:  0.000, bounce: 1.00, knee: 1.00, armOut: 0.04,  fore:  0.00, armAsym: 0.00, twist: 1.00, hipZ: 1.00, toe:  0.00 },
   miles:    { lean: 0.04,  bob: -0.010, bounce: 1.18, knee: 1.06, armOut: 0.06,  fore: -0.05, armAsym: 0.14, twist: 1.14, hipZ: 1.12, toe:  0.06 },
   gwen:     { lean: -0.06, bob:  0.012, bounce: 0.84, knee: 0.96, armOut: 0.025, fore:  0.06, armAsym: 0.00, twist: 0.92, hipZ: 1.08, toe:  0.18 },

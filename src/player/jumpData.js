@@ -213,6 +213,8 @@ export const JUMP_PROFILES = {
   },
 };
 
+JUMP_PROFILES.prowler = { ...JUMP_PROFILES.noir, id: 'prowler' };
+
 export function getJumpProfile(charId) {
   return JUMP_PROFILES[charId] ?? JUMP_PROFILES.incendio;
 }
