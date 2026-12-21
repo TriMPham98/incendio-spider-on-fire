@@ -95,6 +95,10 @@ export function getWebSilkStyle(charId) {
   return WEB_SILK_STYLES[charId] ?? WEB_SILK_STYLES.incendio;
 }
 
+const HELD_THIN = 0.6; // of its thickness left to silk held upside down, seen from close by
+/** How thick the web is that a hero hangs from upside down. The silk draws out thin under weight, a cable does not. */
+export const webRadius = (charId) => { const st = getWebSilkStyle(charId); return st.cable ? st.radius : st.radius * 0.82 * HELD_THIN; };
+
 /** Whether `charId` swings on a grapple cable instead of web silk: no splat, no silk mist. */
 export const isGrapple = (charId) => !!getWebSilkStyle(charId).cable;
 
@@ -467,10 +471,10 @@ export function writeSilkTube(geo, pts, segs, sides, baseRadius, profileFn = nul
 // Default radius profile along an active spider web strand:
 //   - While shooting (`extend < 1`): pressurized leading silk bolus/spearhead near t=1
 //   - Once anchored (`extend >= 1`): slender nozzle exit, natural organic cord, subtle anchor root flare
-function makeMainProfile(extend, tension) {
+function makeMainProfile(extend, tension, held = 0) {
   return (t) => {
     // Nozzle exit taper (wrist web-shooter aperture)
-    const wristTaper = t < 0.05 ? 0.55 + 0.45 * (t / 0.05) : 1.0;
+    const wristTaper = t < 0.05 ? 1 - (1 - held) * 0.45 * (1 - t / 0.05) : 1.0; // none where fists hold it
     // Slight organic fiber undulation along the cord
     const organic = 0.93 + 0.07 * Math.sin(t * 27.0);
     // Slightly thinner as silk stretches taut under heavy load
@@ -575,13 +579,14 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
     anchorNormal = null,
     seed = 0,
     wispScale = 1,
+    held = 0, // 0..1 how far a hero hanging upside down has it in the fists
   }) {
     const st = getWebSilkStyle(charId);
-    const radius = st.radius;
+    const radius = st.radius * (st.cable ? 1 : 1 - (1 - HELD_THIN) * held);
     const wispR = st.wispRadius;
 
     // 1. Main braided tensile cord (a plain steel line behind a grapple)
-    writeSilkTube(mainGeo, pts, segs, MAIN_SIDES, radius, st.cable ? cableProfile : makeMainProfile(extend, tension));
+    writeSilkTube(mainGeo, pts, segs, MAIN_SIDES, radius, st.cable ? cableProfile : makeMainProfile(extend, tension, held));
     const mu = mainMat.uniforms;
     mu.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
     mu.uSheenColor.value.set(st.sheenColor[0], st.sheenColor[1], st.sheenColor[2]);

@@ -194,7 +194,7 @@ function frame() {
     // a suit picked in the menu loads while paused; one tiny step poses the new model
     if (playerRef.skinId !== pausedSkin) {
       pausedSkin = playerRef.skinId;
-      playerRef.update(0.001);
+      playerRef.repose();
     }
     dimensionalGlitch.update(dt);
     if (photoMode.active) playerRef.updateInspectCamera(dt, photoMode);

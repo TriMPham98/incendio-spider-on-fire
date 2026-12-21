@@ -83,24 +83,43 @@ export const CATCHES = {
 /** Metres from the body centre to the lip on a perch. */
 export const LEDGE_EDGE = 0.2;
 
+// How a hero holds the web line upside down. grip: how far up the upright body each fist is, in metres.
+// A foot on the line: `at`, how far up the body; `from`, the side of the line it lies on; `ankle`, metres from there to
+// the ankle (how far off the line is measured from the skin); the ways its `top`, `toes` and `knee` point.
+// Directions are [away from the body's middle, up the line, away from the body].
+// SOLE: the arch pressed on the line from the side, the toes `rise` rad up from straight ahead.
+const SOLE = (at, rise) => ({
+  at, from: [1, 0, 0], ankle: [0, -0.06 * Math.sin(rise), -0.06 * Math.cos(rise)],
+  top: [1, 0, 0], toes: [0, Math.sin(rise), Math.cos(rise)], knee: [1, -0.1, 0.25],
+});
 export const HANGS = {
-  prowler: { feet: [0.44, 0.48], grip: [1.04, 1.14], lean: 0.11, head: -0.08 },
-  // soles together on the line, knees wide, both hands at the belt
-  peter: { feet: [0.42, 0.46], grip: [1.0, 1.14], lean: 0.12, head: -0.15 },
+  prowler: { feet: [SOLE(0.42, 0.75), SOLE(0.42, 0.75)], grip: [1.12, 1.28], lean: 0.11, head: -0.08 },
+  // soles together on the line, toes up it, knees wide, fists apart so the web shows between them
+  peter: { feet: [SOLE(0.5, 1.25), SOLE(0.5, 1.25)], grip: [1.1, 1.3], lean: 0.12, head: -0.15 },
   // one hand, one foot, everything else loose
   miles: {
-    feet: [null, 0.36], grip: [1.02, 1.02], lean: -0.05, head: -0.2,
+    feet: [null, SOLE(0.36, 0.5)], grip: [1.14, 1.14], lean: -0.05, head: -0.2,
     legs: [[-0.75, -0.35, 1.5], null], arm: [-2.7, 0.4, -0.35],
   },
   // aerial silks: one leg straight up the line, the other in passe, free arm open
   gwen: {
-    feet: [0.12, null], grip: [0.98, 0.98], lean: -0.22, head: -0.3,
+    feet: [{ at: 0.14, from: [0, 0, -1], ankle: [0.01, 0, 0], top: [0.25, 0, 1], toes: [-0.45, 1, 0.75], knee: [0.4, 0, 1] }, null],
+    grip: [1.1, 1.1], lean: -0.22, head: -0.3,
     legs: [null, [-1.0, 0.75, 1.9]], arm: [-2.2, 1.15, -0.2],
   },
-  // ankles crossed tight, two fingers on the brim
-  noir: { feet: [0.3, 0.22], grip: [1.04, 1.04], lean: 0.1, head: 0.1, arm: [-2.2, 0.35, -1.95] },
-  incendio: { feet: [0.4, 0.44], grip: [1.0, 1.14], lean: 0.1, head: -0.15 },
+  // ankles crossed tight over the line, two fingers on the brim
+  noir: {
+    feet: [
+      { at: 0.24, from: [0, 0, 1], ankle: [-0.02, 0, 0], top: [0.3, 0, 1], toes: [-0.5, 1, 0.95], knee: [0.7, 0, 1.6] },
+      { at: 0.24, from: [0, 0, -1], ankle: [-0.035, 0, 0], top: [0.3, 0, 1], toes: [-0.5, 1, 0.95], knee: [1, 0, 0.8] },
+    ],
+    grip: [1.18, 1.18], lean: 0.1, head: 0.1, arm: [-2.2, 0.35, -1.95],
+  },
+  incendio: { feet: [SOLE(0.42, 0.2), SOLE(0.42, 0.2)], grip: [1.0, 1.14], lean: 0.1, head: -0.15 },
 };
 
 /** Metres in front of the body centre at which the line runs while hanging. */
-export const HANG_LINE = 0.2;
+export const HANG_LINE = 0.28;
+
+/** Rad the web runs slantwise over a palm that pulls on it, so that the arm can reach along the web. */
+export const PULL_ACROSS = -0.6;

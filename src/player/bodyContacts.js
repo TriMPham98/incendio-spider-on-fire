@@ -23,6 +23,7 @@ const PULL_BACK = 0.19; // m behind the bar the chest passes on the way up
 const PULL_UP = 0.64; // of the arm's length taken up at the top of a pull-up
 const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
+const LINE_END = 0.02; // m past the middle of the lower fist: the web ends inside it, with nothing sticking out
 const WEB_TILT = 0.35; // the web crosses the palm at a slant: fingers this far forward of it
 const WEB_PALM = 0.35; // rad: palm on the web, turned from facing the midline toward straight ahead
 const WEB_FOREARM = 0.6; // share of the twist from elbow to palm taken by the forearm, the wrist does the rest
@@ -184,7 +185,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     for (let i = 0; i < J.count; i += stride) {
       let best = 0;
       for (let k = 1; k < 4; k++) if (W.getComponent(i, k) > W.getComponent(i, best)) best = k;
-      samples.push({ bone: m.skeleton.bones[J.getComponent(i, best)], p: m.localToWorld(m.getVertexPosition(i, new THREE.Vector3())) });
+      samples.push({ m, i, bone: m.skeleton.bones[J.getComponent(i, best)], p: m.localToWorld(m.getVertexPosition(i, new THREE.Vector3())) });
     }
   }
   const under = (b, top) => { for (; b; b = b.parent) if (b === top) return true; return false; };
@@ -198,6 +199,14 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     leg.sole = [pick((p) => -p.z), pick((p) => p.z), pick((p) => p.x), pick((p) => -p.x)]
       .map((p) => leg.end.worldToLocal(p.clone()));
     leg.toe = leg.sole[1];
+    // the skin that can lie against a web line: the whole foot and the shin above it
+    const heel = leg.end.getWorldPosition(new THREE.Vector3());
+    leg.skin = samples.filter((s) => under(s.bone, leg.end) || (under(s.bone, leg.lower) && s.p.distanceTo(heel) < 0.24))
+      .map(({ m, i, p }) => [0, 1, 2, 3].map((k) => ({ // a bent ankle draws the heel in, so every bone has its say
+        w: m.geometry.attributes.skinWeight.getComponent(i, k), bone: m.skeleton.bones[m.geometry.attributes.skinIndex.getComponent(i, k)], p,
+      })).filter(({ w }) => w > 0.02).map(({ w, bone }, _, all) => ({
+        w: w / all.reduce((sum, a) => sum + a.w, 0), bone, p: bone.worldToLocal(p.clone()),
+      })));
     // the underside of the whole foot, lowest point per column, for ground that curves away under it
     const cols = new Map();
     for (const p of mine) {
@@ -694,31 +703,81 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     }
   }
 
-  // a point `height` up the upright body, on the web line running in front of it
-  const onLine = (x, height, out) => out.set(x, height, HANG_LINE).applyMatrix4(g.matrixWorld);
+  // Upside down the web runs from the hands straight to its anchor, close in front of the body. `lineUp` points along
+  // it toward the feet, lineSide toward box side 1 and lineFwd away from the body.
+  const lineAt = new THREE.Vector3(), lineUp = new THREE.Vector3(), lineSide = new THREE.Vector3(), lineFwd = new THREE.Vector3();
+  const lineSpot = new THREE.Vector3(), lineFrom = new THREE.Vector3(), lineAcross = new THREE.Vector3();
+  const tail = new THREE.Vector3(), _tailM = new THREE.Matrix4(); // where the web ends, in the root's frame
+  let lineGrip = 0; // the height up the upright body of lineAt
+  function findLine(c) {
+    const { grip } = c.hang;
+    lineGrip = (grip[0] + grip[1]) / 2;
+    lineAt.set(0, lineGrip, HANG_LINE).applyMatrix4(g.matrixWorld);
+    lineUp.set(0, -1, 0).transformDirection(g.matrixWorld);
+    if (c.hangAnchor) lineUp.lerp(v.copy(c.hangAnchor).sub(lineAt).normalize(), c.hangW).normalize();
+    lineFwd.set(0, 0, 1).transformDirection(g.matrixWorld).projectOnPlane(lineUp).normalize();
+    lineSide.crossVectors(lineFwd, lineUp).normalize(); // the body is head down, so this is still its box side 1
+  }
+  const onLine = (height, S, out) => out.copy(lineAt).addScaledVector(lineUp, (lineGrip - height) * S);
+  // [away from the body's middle, along the line, away from the body] in world space
+  const inLine = (a, side, out) => out.copy(lineSide).multiplyScalar(a[0] * side).addScaledVector(lineUp, a[1]).addScaledVector(lineFwd, a[2]);
 
-  // upside down: the feet that grip the line close on it, knees out to the sides
-  function feetOnLine(c) {
+  // The feet that hold the line lie against it, skin on silk, each from its own side (HANGS).
+  function feetOnLine(c, S) {
+    const r = c.lineRadius * S;
     for (let i = 0; i < 2; i++) {
-      const leg = legs[i], height = c.hang.feet[i], out = i === 0 ? -1 : 1;
-      if (height === null || c.hangW <= 0) continue;
-      quat(leg.end, keep);
+      const leg = legs[i], hold = c.hang.feet[i], side = i === 0 ? -1 : 1;
+      if (!hold || c.hangW <= 0) { leg.lineOff = null; continue; }
+      pos(leg.end, webFrom); quat(leg.end, keep);
+      inLine(hold.toes, side, _B).normalize();
+      inLine(hold.top, side, _A).projectOnPlane(_B).normalize();
+      q.setFromRotationMatrix(footBasis.makeBasis(v.crossVectors(_A, _B), _A, _B)).multiply(leg.flat);
+      keep.slerp(q, c.hangW);
+      inLine(hold.from, side, lineFrom).normalize();
+      lineAcross.crossVectors(lineFrom, lineUp).normalize();
+      onLine(hold.at, S, lineSpot);
+      leg.lineOff ??= 0.08 * S;
       const target = leg.target ??= new THREE.Vector3();
-      target.lerpVectors(pos(leg.end, _C), onLine(out * 0.05, height, v), c.hangW);
-      hint.copy(right).multiplyScalar(out * 2);
-      solveLimb(leg, target, hint);
-      setWorldQuat(leg.end, keep);
+      // the skin's distance settles in a frame or two and then follows the sway
+      for (let round = 0; round < 3; round++) {
+        target.copy(lineSpot).add(inLine(hold.ankle, side, v).multiplyScalar(S)).addScaledVector(lineFrom, leg.lineOff);
+        target.lerpVectors(webFrom, target, c.hangW);
+        solveLimb(leg, target, inLine(hold.knee, side, hint), null, c.hangW);
+        alignHinge(leg, 1, c.hangW);
+        setWorldQuat(leg.end, keep);
+        let short = -Infinity;
+        for (const point of leg.skin) {
+          v.copy(lineSpot).negate();
+          for (const { bone, p, w } of point) v.addScaledVector(_A.copy(p).applyMatrix4(bone.matrixWorld), w);
+          // wide enough that a thin line finds skin between the points it is known at
+          if (Math.abs(v.dot(lineAcross)) < Math.max(r, 0.013 * S)) short = Math.max(short, r - v.dot(lineFrom));
+        }
+        if (short === -Infinity) break; // still on the way there
+        leg.lineOff = clamp(leg.lineOff + short * smooth(0.8, 1, c.hangW), 0, 0.2 * S);
+      }
     }
   }
 
-  function handOnLine(arm, i, h) {
-    const out = i === 0 ? -1 : 1;
-    quat(arm.end, keep);
+  // A fist pulling on the line, thumb toward the head, the arm reaching along the web toward the anchor. The hand may
+  // turn about the line, so it carries on from the forearm.
+  function handOnLine(arm, i, h, S) {
+    const side = i === 0 ? -1 : 1, hold = arm.hand.onBar(h.radius, h.across);
+    pos(arm.end, webFrom); quat(arm.end, webTurn);
     const wrist = arm.target ??= new THREE.Vector3();
-    wrist.lerpVectors(pos(arm.end, _C), onLine(out * 0.07, h.at, v), h.w);
-    hint.copy(right).multiplyScalar(out);
-    solveLimb(arm, wrist, hint);
-    setWorldQuat(arm.end, keep);
+    onLine(h.at, S, lineSpot);
+    inLine([1, 0, -0.35], side, hint); // elbows out
+    into.copy(lineSpot).sub(pos(arm.upper, _A));
+    for (let round = 0; round < 4; round++) {
+      into.projectOnPlane(lineUp).normalize(); // from the elbow to the line
+      v.crossVectors(into, lineUp).multiplyScalar(-arm.hand.outward);
+      palmToSurface(hold, v, into, q);
+      wrist.copy(lineSpot).sub(_A.copy(hold.centre).multiplyScalar(S).applyQuaternion(q));
+      wrist.lerpVectors(webFrom, wrist, h.w);
+      solveLimb(arm, wrist, hint, null, h.w);
+      into.copy(pos(arm.end, _A)).sub(pos(arm.lower, _B));
+    }
+    setWorldQuat(arm.end, keep.copy(webTurn).slerp(q, h.w));
+    alignContactArm(arm, h.w, hint);
   }
 
   // Swinging arm: shoulder, wrist and web in one line, elbow out to the side, palm on the line.
@@ -1184,13 +1243,20 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     },
     floor: 0, // world height under the feet
     scale: 1, // world scale of the rig
+    /** Upside down a web ends in the lower fist: moves `p` there from the wrist, and returns how far (0..1). */
+    webEnd(p) {
+      const c = rig.contact;
+      if (c.mode !== 'hang' || !c.hang || c.hangW <= 0) return 0;
+      p.lerp(v.copy(tail).applyMatrix4((g.parent ?? g).matrixWorld), c.hangW);
+      return c.hangW;
+    },
     ledge: null, // the ledge being perched on (ledge.js), so cloth hangs over its edges
     wall: null, // { point, normal } when clinging/running on a wall, so cloth stays outside it
     update(dt) {
       const c = rig.contact;
       legs.forEach((leg, i) => {
         if (!leg.toeBone) return;
-        if (airToes) curlToes(leg, (i === 0 ? rig.legL : rig.legR).foot.rotation.x, c.mode === null || c.mode === 'hang', Math.min(dt, 1 / 24));
+        if (airToes) curlToes(leg, (i === 0 ? rig.legL : rig.legR).foot.rotation.x, c.mode === null || (c.mode === 'hang' && !c.hang?.feet[i]), Math.min(dt, 1 / 24));
         else leg.toeBone.quaternion.copy(leg.toeBind);
       });
       g.parent?.updateWorldMatrix(true, false);
@@ -1241,7 +1307,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
             wallPlane.point.copy(rootPos).addScaledVector(wallInto, (WALL - 0.03) * S);
           }
           this.wall = wallPlane;
-        } if (c.mode === 'hang') feetOnLine(c);
+        } if (c.mode === 'hang') { findLine(c); feetOnLine(c, S); }
         else legs[0].planted = legs[1].planted = false;
       }
       hangFromBar(c, S);
@@ -1250,7 +1316,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       for (let i = 0; i < 2; i++) {
         const h = c.hands[i];
         if (h.kind === 'post' || h.kind === 'bar' || h.kind === 'vault') handOnStreet(arms[i], i, h, S);
-        else if (h.kind === 'line') handOnLine(arms[i], i, h);
+        else if (h.kind === 'line') handOnLine(arms[i], i, h, S);
         else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
         else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
         else if (h.kind === 'knee') handOnKnee(arms[i], i, h, S);
@@ -1265,6 +1331,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
           alignContactArm(arms[i], h.w);
         }
       }
+      if (c.mode === 'hang') onLine(Math.max(...c.hang.grip) + LINE_END, S, tail).applyMatrix4(_tailM.copy(root.matrixWorld).invert());
     },
   };
 }

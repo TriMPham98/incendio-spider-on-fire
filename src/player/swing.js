@@ -135,7 +135,7 @@ export const SWING = {
 const S = WEB_SEGMENTS; // rope segments
 const MAX_WRAPS = 3;
 
-export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter, resources = null, heli = null) {
+export function createSwing(scene, domElement, camera, gauntlets, grid, audio, getCharacter, resources = null, heli = null, webEnd = null) {
   const P = SWING;
   const handObjs = Array.isArray(gauntlets) ? gauntlets : [gauntlets, gauntlets];
   const getCharId = () => getCharacter?.() || 'incendio';
@@ -1560,6 +1560,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const charId = getCharId();
     const handObj = handObjs[swingHand] || handObjs[0];
     handObj.getWorldPosition(_s);
+    const held = webEnd?.(_s) ?? 0;
 
     // Emit pressurized wrist nozzle mist on the first rendered frame after firing
     if (muzzlePending) {
@@ -1735,6 +1736,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       charId,
       anchorNormal,
       seed: shotSeed,
+      held,
     });
 
     if (zipping) {

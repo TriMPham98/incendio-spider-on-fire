@@ -204,6 +204,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
 
   function updateStrand(handObj, strand, pts, phaseOffset, seedOffset) {
     handObj.getWorldPosition(_s);
+    const held = zipping ? 0 : skin.webEnd(_s);
     const l1 = _s.distanceTo(anchor);
     const l2 = wrapped ? anchor.distanceTo(finalAnchor) : 0;
     const total = (l1 + l2) * extend;
@@ -267,6 +268,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
       charId: skin.wanted,
       anchorNormal: _an,
       seed: shotSeed + seedOffset,
+      held,
     });
     return total;
   }

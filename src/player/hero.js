@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { getAttack, sampleAttackPose } from './attackData.js';
 import { getJumpTrick, sampleJumpPose } from './jumpData.js';
 import { createWallGait } from './wallGait.js';
-import { LEDGE_POSES, CATCHES, HANGS } from './poses.js';
+import { LEDGE_POSES, CATCHES, HANGS, PULL_ACROSS } from './poses.js';
+import { webRadius } from './webVisuals.js';
 import { readLedge } from './ledge.js';
 import { GRAVITY } from './physics.js';
 import { createRagdoll } from './ragdoll.js';
@@ -141,13 +142,14 @@ export function buildHero(palette = null) {
 //   feet: 0..1 planted; flat: 0..1 sole levelled; footLift: 0..1 peeled off the wall; clear: metres a swinging foot must stay up
 //   perch / hang: the LEDGE_POSES / HANGS entry being held, or null; lip: the ledge under a perch (ledge.js);
 //   perchHeel: rad the heels come up further; hangW: how far the hang has blended in
+//   hangAnchor, lineRadius: what the web hung from is stuck to, and how thick it is
 //   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | 'lip' | 'touch' | 'knee' | 'line' | null surface under the palm;
-//   radius: of the bar a 'bar' hand closes round; pull: 0..1 how far he has pulled himself up to it
+//   radius, across: of the bar a 'bar' hand closes round, and how slantwise it lies in the palm; pull: 0..1 how far he has pulled himself up to it
 //   at: where on it ('lip': metres from the middle, 'touch': [that, metres past the lip], 'knee': which, 'line': height)
 function restContact() {
-  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false, at: null, radius: 0 });
+  const hand = () => ({ shape: 'relax', kind: null, w: 0, lift: 0, aim: false, at: null, radius: 0, across: 0 });
   return {
-    mode: 'ground', pull: 0, stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, w: 0,
+    mode: 'ground', pull: 0, stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, hangAnchor: null, lineRadius: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
@@ -182,6 +184,10 @@ function spring(rig, key, target, dt, w, z, wrap = false, push = 0) {
   if (wrap) {
     while (st[0] - target > Math.PI) st[0] -= TAU;
     while (st[0] - target < -Math.PI) st[0] += TAU;
+  }
+  if (rig.snap && key !== 'roll' && key !== 'sway') { // a hero swapped in while the game is frozen has no time to ease
+    st[0] = target; st[1] = 0;
+    return target;
   }
   // Fast casts use stiff springs. Integrate those at a smaller step so
   // their initial acceleration stays close across render rates.
@@ -753,9 +759,9 @@ export function animate(rig, dt, s) {
     // frog legs; bodyContacts.js closes the feet on the line
     lLeg = -1.1; rLeg = -1.1; lLegZ = -0.85; rLegZ = 0.85; lLegY = -0.7; rLegY = 0.7;
     lKnee = 1.9; rKnee = 1.9; lFoot = rFoot = 0.5;
-    if (h.feet[0] !== null && h.feet[0] < 0.25) { lLeg = -0.25; lLegZ = 0.1; lLegY = 0; lKnee = 0.2; lFoot = 0.9; }
+    if (h.feet[0]?.at < 0.25) { lLeg = -0.25; lLegZ = 0.1; lLegY = 0; lKnee = 0.2; lFoot = 0.9; }
     if (h.legs?.[0]) { [lLeg, lLegZ, lKnee] = h.legs[0]; lLeg += 0.05 * lag; lLegY = -0.3; }
-    if (h.legs?.[1]) { [rLeg, rLegZ, rKnee] = h.legs[1]; rLeg += 0.05 * lag; rLegY = 0.3; rFoot = 0.9; }
+    if (h.legs?.[1]) { [rLeg, rLegZ, rKnee] = h.legs[1]; rLeg += 0.05 * lag; rLegY = 0.3; rFoot = 0.6; }
     lean = h.lean; torsoZ = 0.035 * drift;
     headX = h.head; headY = 0.5 * Math.sin(s.time * 0.37) * Math.sin(s.time * 0.23);
     w = 10; z = 0.75;
@@ -2353,7 +2359,8 @@ function updateContact(rig, dt, s, p) {
   if (c.perch) c.crouch = Math.max(c.crouch, c.perch.open * rig._squat);
   c.hang = s.swinging && rig._hang > 0 ? HANGS[p.charId] ?? HANGS.incendio : null;
   c.hangW = smooth(0.35, 1, rig._hang);
-  if (c.hang) c.mode = 'hang';
+  c.hangAnchor = c.hang ? s.anchor : null;
+  if (c.hang) { c.mode = 'hang'; c.lineRadius = webRadius(p.charId); }
   c.settle = !p.moving && !free && p.land < 0.2;
   const cos = Math.cos(rig._phase);
   for (let i = 0; i < 2; i++) {
@@ -2455,7 +2462,7 @@ function updateContact(rig, dt, s, p) {
   } else if (c.hang) {
     c.hands.forEach((h, i) => {
       const free = c.hang.arm && i !== (s.swingHand === 0 ? 0 : 1);
-      h.shape = free ? 'relax' : 'grip';
+      h.shape = free ? 'relax' : 'bar'; h.radius = c.lineRadius; h.across = PULL_ACROSS;
       if (free) return;
       h.kind = 'line'; h.at = c.hang.grip[i]; h.w = c.hangW; h.aim = true;
     });
@@ -2472,7 +2479,7 @@ function updateContact(rig, dt, s, p) {
       h.at = s.street.grip;
       h.turns = skid; // this bar turns with the hero; a traffic bar lies along x
       h.shape = vault ? 'splay' : bar ? 'bar' : 'grip';
-      h.radius = skid ? GRIP_RADIUS : MAST_ARM_RADIUS;
+      h.radius = skid ? GRIP_RADIUS : MAST_ARM_RADIUS; h.across = 0;
       h.w = s.street.weight;
       h.aim = true;
       if (skid) { // a hand may be off the bar for a moment (barHang.js)

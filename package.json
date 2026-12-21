@@ -25,6 +25,7 @@
     "check:city": "node scripts/check-city.mjs",
     "check:sky": "node scripts/check-sky.mjs",
     "check:heli": "node scripts/check-heli.mjs",
+    "check:hang": "node scripts/check-hang.mjs",
     "check:zfight": "node scripts/check-zfight.mjs",
     "check:cathedral": "node scripts/check-cathedral.mjs",
     "check:share": "node scripts/check-share.mjs",

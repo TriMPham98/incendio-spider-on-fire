@@ -375,7 +375,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     skimIntensity: 0,
   };
 
-  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted, resources, helicopter);
+  const swing = createSwing(scene, domElement, camera, rig.gauntlets, grid, audio, () => skin.wanted, resources, helicopter, p => skin.webEnd(p));
   abilities.register(swing);
 
   let combatHudCb = null;
@@ -3572,6 +3572,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     setPhotoLens({ roll, fov }) {
       photoRoll = roll;
       photoFov = fov;
+    },
+    /** A new hero in a frozen game: one tiny step, straight into their own version of the pose. */
+    repose() {
+      rig.snap = true;
+      this.update(0.001);
+      rig.snap = false;
     },
     /** Orbit the frozen hero: only the camera moves. */
     updateInspectCamera(dt, lens) {

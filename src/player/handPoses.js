@@ -120,10 +120,10 @@ export function createHand(bone, forearm, fingers, thumb, outward, meshes = []) 
     return palmSkin;
   }
   const skinOfPalm = readSkin(); // now, while the hand is still in its bind pose
-  function wrap(radius) {
+  function wrap(radius, across) {
     const knuckles = chains.filter((c) => c.finger >= 0).map((c) => c.links[0].from.clone().sub(origin));
     const first = knuckles[0], last = knuckles[knuckles.length - 1];
-    const slant = BAR_SLANT * Math.atan2(_v.subVectors(first, last).dot(along), _v.dot(side));
+    const slant = BAR_SLANT * Math.atan2(_v.subVectors(first, last).dot(along), _v.dot(side)) + across;
     const axis = side.clone().multiplyScalar(Math.cos(slant)).addScaledVector(along, Math.sin(slant));
     const reach = along.clone().multiplyScalar(Math.cos(slant)).addScaledVector(side, -Math.sin(slant));
     const R = radius + GAP, centre = new THREE.Vector3();
@@ -219,10 +219,15 @@ export function createHand(bone, forearm, fingers, thumb, outward, meshes = []) 
     }
     return { turns, centre: centre.applyQuaternion(inv), along: reach.applyQuaternion(inv), palm: palm.clone().applyQuaternion(inv) };
   }
-  /** How this hand holds a bar of `radius` metres; hand-local, with the bar's middle in metres from the wrist. */
-  function onBar(radius) {
-    if (!bars.has(radius)) bars.set(radius, wrap(radius));
-    return bars.get(radius);
+  /**
+   * How this hand holds a bar of `radius` metres; hand-local, with the bar's middle in metres from the wrist.
+   * `across`: rad it runs slantwise over the palm, + out past the index finger, - out past the little finger, as a rope
+   * being pulled on does. 0 is square to the fingers.
+   */
+  function onBar(radius, across = 0) {
+    const key = `${radius},${across}`;
+    if (!bars.has(key)) bars.set(key, wrap(radius, across));
+    return bars.get(key);
   }
 
   return {
@@ -232,8 +237,8 @@ export function createHand(bone, forearm, fingers, thumb, outward, meshes = []) 
     along: along.clone().applyQuaternion(inv), // hand-local
     palm: palm.clone().applyQuaternion(inv),
     /** Ease the fingers toward a named shape, or round a bar of `radius` for 'bar'. */
-    pose(name, dt, radius) {
-      const held = name === 'bar' && fingers.length > 1 ? onBar(radius).turns : null;
+    pose(name, dt, radius, across) {
+      const held = name === 'bar' && fingers.length > 1 ? onBar(radius, across).turns : null;
       const s = SHAPES[name] ?? SHAPES.relax;
       const k = 1 - Math.exp(-dt * 22);
       for (const j of joints) {

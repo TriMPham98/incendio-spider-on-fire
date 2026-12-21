@@ -4,6 +4,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { createHand } from './handPoses.js';
 import { addTwistBones, limitArm, limitWrist, spreadRoll } from './armJoints.js';
+import { PULL_ACROSS } from './poses.js';
+import { webRadius } from './webVisuals.js';
 import { createBodyContacts } from './bodyContacts.js';
 import { GRIP_RADIUS, MAST_ARM_RADIUS } from '../world/config.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
@@ -401,6 +403,7 @@ export function createCharacterSkin(rig, { onChange } = {}) {
       detach();
       current = attach(rig, cloneSkinned(src), RIGS[id]);
       currentId = id;
+      for (const { hand } of current.arms) hand.onBar(webRadius(id), PULL_ACROSS); // worked out now, not in the first frame of a hang
       setBoxVisible(rig, false);
       onChange?.(id);
       return id;
@@ -422,6 +425,8 @@ export function createCharacterSkin(rig, { onChange } = {}) {
     get arms() { return current?.arms ?? []; }, // [model right, model left] for armJoints.js
     get wanted() { return wanted; },
     update(dt = 1 / 60, distance = 0) { current?.update(dt, distance); },
+    /** Upside down a web ends in the lower fist: moves `p` there from the wrist, and returns how far (0..1). */
+    webEnd(p) { return current?.webEnd(p) ?? 0; },
     dispose() { token++; detach(); },
   };
 }
@@ -453,7 +458,7 @@ function attach(rig, model, cfg) {
   // (the player root sits wherever the player is when the model finishes loading)
   const gParent = g.parent;
   gParent?.remove(g);
-  const savedQ = g.quaternion.clone(), savedP = g.position.clone();
+  const savedR = g.rotation.clone(), savedP = g.position.clone();
   g.quaternion.identity(); g.position.set(0, 0, 0);
   g.add(holder);
   g.updateMatrixWorld(true);
@@ -662,7 +667,8 @@ function attach(rig, model, cfg) {
   const loose = [...follow].map(([bone, f]) => ({ bone, leader: f.leader, offset: f.offset }))
     .filter(({ bone, leader }) => { for (let b = bone; b; b = b.parent) if (b === leader) return false; return true; });
 
-  g.quaternion.copy(savedQ); g.position.copy(savedP);
+  g.rotation.copy(savedR); // the angles themselves: hero.js carries on from them, and a head-down turn has two sets
+  g.position.copy(savedP);
   gParent?.add(g);
 
   // ---- hand anchors (embers / web origin) move to the skinned hands
@@ -797,6 +803,7 @@ function attach(rig, model, cfg) {
   return {
     holder,
     arms: twisted,
+    webEnd: (p) => contacts.webEnd(p),
     dispose() { suit?.dispose(); },
     update(dt, distance) {
       // Optional Spider-Verse "Animated on Twos" (12fps character pose stepping while camera/city stay 60fps)
@@ -812,7 +819,7 @@ function attach(rig, model, cfg) {
         twosInitialized = true;
       }
       suit?.update(dt, distance);
-      hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt, rig.contact.hands[i].radius));
+      hands.forEach((h, i) => h.pose(rig.contact.hands[i].shape, dt, rig.contact.hands[i].radius, rig.contact.hands[i].across));
       poolI = 0;
       for (const r of roots) apply(r.bone, r.baseQ);
       unwringShoulders(dt);
