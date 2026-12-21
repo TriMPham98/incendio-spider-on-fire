@@ -260,4 +260,62 @@ const perched = (g) => g.state().mv === MOVE.PERCH;
   check('tap-zip from spire base auto-perches', perched(zClose), true);
   check('tap-zip from spire base centered (m)', Math.hypot(zClose.pos.x, zClose.pos.z), [0, 0.08]);
 }
+{ // X: over the edge and upside down on a web
+  const tap = (code) => { key('keydown', code); key('keyup', code); };
+  const hold = (g, code, time) => { key('keydown', code); g.run(time); key('keyup', code); };
+  const hung = (g) => g.state().mv === MOVE.HANG && Boolean(g.player.swing.line);
+  const reach = (colliders, x = 0, y = 60) => {
+    const g = start(colliders, [x, y, 0.8]);
+    key('keydown', 'KeyW'); g.run(0.03); key('keyup', 'KeyW');
+    g.run(3.5);
+    return g;
+  };
+  const balcony = box(-2.5, 20, 0, 2.5, 20.14, 1.5);
+  for (const [name, colliders, y] of [
+    ['roof', roof(60), 60], ['parapet', [box(-20, 0, 0, 20, 60, 0.4)], 60],
+    ['fire escape', [balcony, box(-20, 0, 1.5, 20, 60, 40)], 20.14], ['lowest fire escape', [box(-2.5, 6, 0, 2.5, 6.14, 1.5)], 6.14],
+  ]) {
+    const g = reach(colliders, 0, y);
+    check(`${name}: on the edge first`, perched(g), true);
+    let fastest = 0;
+    const last = g.pos.clone();
+    tap('KeyX');
+    g.run(3, () => { fastest = Math.max(fastest, g.pos.distanceTo(last) * 60); last.copy(g.pos); });
+    check(`${name}: X hangs upside down on a web`, hung(g), true);
+    check(`${name}: dives without a snap (m/s)`, fastest, [2, 14]);
+    check(`${name}: clear of the wall (m)`, g.pos.z, [-1.1, -0.4]);
+    check(`${name}: below the edge, above the street (m)`, y - g.pos.y, [3.4, Math.min(4.6, y - 0.5)]);
+    check(`${name}: chest to the city`, Math.abs(Math.sin(g.player.facing)) + Math.abs(Math.cos(g.player.facing) - 1), [0, 0.02]);
+    const at = g.pos.y;
+    hold(g, 'KeyS', 1);
+    check(`${name}: S lets out line (m)`, at - g.pos.y, y > 10 ? [3.5, 4.5] : [0, 1]);
+    hold(g, 'KeyS', 12);
+    check(`${name}: never into the street (m)`, g.pos.y, [0.5, 60]);
+    tap('KeyX'); g.run(4);
+    check(`${name}: X climbs all the way back`, perched(g) && Math.abs(g.pos.y - y) < 0.01, true);
+    tap('KeyX'); g.run(1.5); hold(g, 'KeyW', 1); g.run(1.5);
+    check(`${name}: W climbs back`, perched(g), true);
+    if (y > 10) {
+      tap('KeyX'); g.run(1.5); tap('Space'); g.run(0.5);
+      check(`${name}: Space leaps out over the city`, !g.player.swing.active && g.pos.z < -4, true);
+    }
+  }
+  const sign = reach([...roof(60), box(-3, 57, -1, 3, 59, 0)]);
+  tap('KeyX'); sign.run(1);
+  check('a sign just below: stays on the roof', !sign.player.swing.active && sign.pos.y === 60, true);
+  const under = reach([...roof(60), box(-3, 40, -1, 3, 42, 0)]);
+  tap('KeyX'); under.run(1.5); hold(under, 'KeyS', 8);
+  check('stops above a sign further down (m)', under.pos.y, [42.4, 44]);
+  const hit = reach(roof(60));
+  tap('KeyX'); hit.run(1.5); hit.player.onCombatHitReceived({ x: 0, y: 2, z: 6 }, 'miles'); hit.run(0.1);
+  check('a hit knocks him off the line', hit.player.swing.active, false);
+  const web = reach([...roof(60), box(-20, 0, -60, 20, 110, -40)]);
+  tap('KeyX'); web.run(1.5);
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: web.player.yaw / 0.0025, movementY: 0 }); // look back out
+  web.run(0.2);
+  key('keydown', 'KeyE'); web.run(1);
+  check('a new web swings straight off', web.player.swing.active && !web.player.swing.line, true);
+  check('and away from the wall (m)', web.pos.z, [-40, -0.6]);
+  key('keyup', 'KeyE');
+}
 if (failed) { console.error(`${failed} check(s) failed`); process.exit(1); }

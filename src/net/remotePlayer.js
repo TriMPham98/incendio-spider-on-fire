@@ -493,6 +493,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (riding) {
       _ridePos.copy(helicopter.grip).y -= HANG_DROP;
       curPos.lerp(_ridePos, ride.weight);
+    } else if (helicopter && swinging && moveId === MOVE.HANG && finalAnchor.distanceTo(helicopter.grip) < 8) {
+      // the same for one let down from it on a web
+      curPos.copy(targetPos).sub(finalAnchor).add(helicopter.grip);
+      targetPos.copy(curPos);
+      anchor.copy(helicopter.grip);
+      finalAnchor.copy(helicopter.grip);
     }
     root.position.copy(curPos);
 

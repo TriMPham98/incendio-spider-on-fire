@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { GRAVITY, DRAG, applyDrag, airSteer } from './physics.js';
 import { WORLD, isInSanctuary } from '../world/config.js';
+import { HANG_LINE } from './poses.js';
+import { LINE_OUT } from './lineHold.js';
 import {
   WEB_SEGMENTS,
   createWebStrand,
@@ -87,6 +89,14 @@ export const SWING = {
   HANG_WALL: 1.3,         // m kept between a braking hero and a facade, so the hang is not a cling
   HANG_PUSH: 14,          // 1/s^2
   HANG_WALL_SPEED: 12,    // m/s above which a braking hero still meets the wall normally
+  // let down on a line from a ledge, a fire escape or the helicopter (X)
+  LINE_START: 3.2,        // m of line he drops to
+  LINE_MIN: 2.2,          // m, reeled in further he climbs back up
+  LINE_MAX: 25,
+  LINE_FLOOR: 0.6,        // m kept under the head
+  LINE_DROP_TIME: 0.95,   // s for the dive over the edge
+  LINE_SPEED: 4,          // m/s down (S) or up (W)
+  LINE_REEL: 14,          // m/s climbing all the way back (X)
   // zip
   ZIP_ACCEL: 44,          // m/s^2 base pull along the line (elastic yank, not rocket thrust)
   ZIP_BURST: 1.70,        // peak heave surge multiplier synchronized with the lat-row whip
@@ -153,6 +163,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let swingHand = 1;
   let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
   let hanging = false;
+  let line = null; // let down from a ledge: no button to hold (hangFrom)
   let runT = 0, runTotal = 0, touched = false, floorY = 0, kickCount = 0; // running out a long line
   let planted = 0; // s left in which a stride that briefly leaves the ground still counts as running
   let pumping = false, steerInput = 0, skimIntensity = 0, catchImpact = 0, skimSparkAcc = 0;
@@ -725,7 +736,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     spireZipCommitted = false;
     latched = false; latchAge = 0;
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
-    hanging = false; pointLaunchWindow = false;
+    hanging = false; line = null; pointLaunchWindow = false;
     tension = 0; releaseHint = 0;
     pumping = false; steerInput = 0; skimIntensity = 0; catchImpact = 0; skimSparkAcc = 0;
     strand1.setVisible(false);
@@ -1172,6 +1183,73 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return true;
   }
 
+  /**
+   * Dive over the edge and hang upside down on a short line. `hold` is a lineHold.js spot, or null for the
+   * bar under the helicopter. `startYaw` is the way he faces at first, `yaw` once he has turned on the line.
+   */
+  function hangFrom(ctx, hold, startYaw, yaw) {
+    const top = hold ? _e.set(hold.x + hold.nx * 0.03, hold.y - 0.07, hold.z + hold.nz * 0.03) : _e.copy(heli.grip);
+    _nTmp.set(hold ? hold.nx : 0, hold ? 0 : -1, hold ? hold.nz : 0);
+    attach(ctx, top, hold ? hold.box : { heli: true }, false, false, top, _nTmp);
+    const deepest = hold ? Math.min(P.LINE_MAX, hold.clear - P.BODY_HEIGHT - P.LINE_FLOOR) : 12;
+    line = { hold, startYaw, yaw, deepest, t: 0, climb: false, latch: true, from: ctx.pos.clone().sub(top) };
+    L = Math.min(P.LINE_START, deepest);
+    ctx.vel.set(0, 0, 0);
+    hanging = true;
+  }
+
+  // Nothing here is a pendulum: the line is short and he only lets it out, takes it in, or turns on it.
+  function updateLine(ctx, dt, spacePressed, wantsWeb) {
+    const keys = ctx.keys, { hold } = line, pos = ctx.pos;
+    if (!hold) {
+      anchorSurface.copy(heli.grip);
+      finalAnchor.copy(heli.grip);
+      anchor.copy(heli.grip);
+    }
+    line.t += dt;
+    age += dt;
+    const settled = line.t >= P.LINE_DROP_TIME;
+    if (!latched && age >= fireTime) { latched = true; latchAge = 0; latchCount++; }
+    else if (latched) latchAge += dt;
+    if (!keys.KeyW) line.latch = false; // held since before the dive
+    if (settled) {
+      if (spacePressed) {
+        const { nx, nz } = hold ?? { nx: Math.sin(ctx.facing), nz: Math.cos(ctx.facing) };
+        needRepress = true;
+        release(ctx, false);
+        ctx.leapOffLine(nx, nz, hold ? null : heli.vel);
+        return false;
+      }
+      if (wantsWeb) { release(ctx, false); return false; }
+      const up = line.climb || (keys.KeyW && !line.latch);
+      if (up) L -= (line.climb ? P.LINE_REEL : P.LINE_SPEED) * dt;
+      else if (keys.KeyS) L = Math.min(line.deepest, L + P.LINE_SPEED * dt);
+      if (L <= P.LINE_MIN) {
+        L = P.LINE_MIN;
+        if (up && ctx.climbOffLine(hold)) return false;
+        line.climb = false;
+      }
+    }
+    // He turns about the line, which runs down in front of the chest; upside down that is behind the heading.
+    const u = Math.min(1, line.t / P.LINE_DROP_TIME), yaw = ctx.facing;
+    const out = THREE.MathUtils.smoothstep(u, 0, 0.45), down = THREE.MathUtils.smoothstep(u, 0.1, 1);
+    const sway = 0.05 * Math.sin(line.t * 1.1) * down;
+    const lx = hold ? hold.nx * (LINE_OUT + sway) - hold.nz * sway : sway;
+    const lz = hold ? hold.nz * (LINE_OUT + sway) + hold.nx * sway : sway;
+    _p.set(
+      THREE.MathUtils.lerp(line.from.x, lx + Math.sin(yaw) * HANG_LINE, out),
+      THREE.MathUtils.lerp(line.from.y, -L - P.BODY_HEIGHT, down),
+      THREE.MathUtils.lerp(line.from.z, lz + Math.cos(yaw) * HANG_LINE, out),
+    ).add(finalAnchor);
+    if (hold) { if (dt > 0) ctx.vel.subVectors(_p, pos).divideScalar(dt); } else ctx.vel.copy(heli.vel);
+    pos.copy(_p);
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    ropeDir.set(0, -1, 0);
+    tension = P.TAUT * down;
+    pumping = false;
+    return true;
+  }
+
   // Returns true while the tether drives movement.
   function update(ctx, dt) {
     const keys = ctx.keys;
@@ -1279,6 +1357,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     hopCommit = false;
+    if (line) {
+      const wantsWeb = (firePressed && pickAnchor(ctx, _e)) || (zipPressed && (pickSpireZip(ctx) || pickDown(ctx) || pickAnchor(ctx, _e)));
+      return updateLine(ctx, dt, spacePressed || ctx.jumpPressed, wantsWeb);
+    }
     // a web already paid for always catches and tugs, so a quick click is never wasted
     const pulling = !zipping && (!latched || latchAge < P.MIN_PULL);
     if (spacePressed || (spireZipCommitted ? firePressed : (!fire && !zip && !pulling))) {
@@ -1750,6 +1832,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get releaseHint() { return releaseHint; },
     get hand() { return swingHand; },
     get hanging() { return attached && hanging; }, // still on the line, upside down
+    hangFrom,
+    /** Reel all the way in and climb back up. */
+    climbLine() { if (line) line.climb = true; },
+    /** Let down from a ledge or the helicopter: { hold, yaw } with the heading he wants now, or null. */
+    get line() { return attached ? line : null; },
+    get lineYaw() { return line.t < SWING.LINE_DROP_TIME * 0.8 ? line.startYaw : line.yaw; },
     get running() { return attached && latched && !zipping && planted > 0; }, // on foot, line in hand
     get kickCount() { return kickCount; },
     get pumping() { return attached && pumping; },

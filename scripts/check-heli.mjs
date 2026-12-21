@@ -83,6 +83,17 @@ function ride(skipTo, hz) {
   assert(worst < 1e-6, `${where}: drifted ${worst} m from the bar`);
   assert(jerk < 40, `${where}: snapped onto the bar at ${jerk} m/s`);
   assert.equal(player.getNetworkState().mv, MOVE.SKID);
+  // down on a web, upside down, and back up to the bar
+  send('keydown', 'KeyX'); step(); send('keyup', 'KeyX');
+  for (let i = 0; i < 2 * hz; i++) step();
+  assert.equal(player.getNetworkState().mv, MOVE.HANG, `${where}: X did not let him down`);
+  assert(Math.hypot(pos.x - heli.grip.x, pos.z - heli.grip.z) < 0.4, `${where}: the line trails off`);
+  assert(heli.grip.y - pos.y > 4 && heli.grip.y - pos.y < 5, `${where}: ${heli.grip.y - pos.y} m below the bar`);
+  send('keydown', 'KeyW');
+  for (let i = 0; i < 1.2 * hz; i++) step();
+  send('keyup', 'KeyW');
+  for (let i = 0; i < 0.5 * hz; i++) step();
+  assert.equal(player.getNetworkState().mv, MOVE.SKID, `${where}: W did not climb back to the bar`);
   send('keydown', 'Space');
   step(); step();
   send('keyup', 'Space');
@@ -206,4 +217,7 @@ const late = { x: g.x - 2, y: g.y - HANG_DROP, z: g.z, vx: 0, vy: 0, vz: 0, f: 0
 friend.applyState(late);
 for (let i = 0; i < 60; i++) friend.update(1 / 60, null);
 assert(friend.position.distanceTo(foot.copy(g).setY(g.y - HANG_DROP)) < 0.01, 'a friend does not hang from the bar');
+friend.applyState({ ...late, y: g.y - 4.5, mv: MOVE.HANG, sw: true, ax: g.x - 2, ay: g.y, az: g.z, fx: g.x - 2, fy: g.y, fz: g.z, ac: 1 });
+for (let i = 0; i < 60; i++) friend.update(1 / 60, null);
+assert(friend.position.distanceTo(foot.copy(g).setY(g.y - 4.5)) < 0.01, 'a friend on a web is not under the bar');
 console.log('ok  everyone in a room sees the same helicopter, and whoever hangs from it');

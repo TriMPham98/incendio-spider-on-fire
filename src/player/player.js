@@ -13,6 +13,7 @@ import { createCombat } from './combat.js';
 import { createRimRun } from './rimRun.js';
 import { createNearMiss } from './nearMiss.js';
 import { createHeliRide } from './heliRide.js';
+import { findLineHold, LINE_OUT } from './lineHold.js';
 import { createStreetTraversal } from './streetTraversal.js';
 import { createJump } from './jump.js';
 import { createResources } from './resources.js';
@@ -301,7 +302,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   const onMouseMove = (e) => {
     if (!inputEnabled || document.pointerLockElement !== domElement) return;
     wrapCam = false;
-    wallRunCamRem = 0;
+    wallRunCamRem = lineCamRem = 0;
     mouseIdleT = 0;
     const step = BASE_MOUSE_SENS * mouseSensitivity;
     if (inspecting && climbing) {
@@ -356,6 +357,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     tryPointLaunch,
     moveBody,
     hurdle,
+    climbOffLine,
+    leapOffLine,
   };
 
   const resources = createResources({
@@ -395,6 +398,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   });
   const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl });
   const heliRide = createHeliRide({ pos, vel, heli: helicopter, jumpCtrl });
+  let lineCam = 0, lineCamRem = 0; // lineCamRem: rad the camera has yet to swing round the hero
   const combat = createCombat({
     scene,
     camera,
@@ -1402,6 +1406,67 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return true;
   }
 
+  // X on a roof edge or a fire escape: dive over it and hang upside down on a web stuck to the edge.
+  function hangOnLine() {
+    if (heliRide.active) {
+      heliRide.stop();
+      swing.hangFrom(ctx, null, helicopter.heading, helicopter.heading);
+      return;
+    }
+    if (!grounded || perchSpire || combat.active || swing.active || mantleT >= 0 || recoverT > 0 || tumbleT >= 0 || pointWanted) return;
+    // on a corner two edges will do: take the one being looked at
+    const lx = perching ? perchDir.x : Math.sin(facing), lz = perching ? perchDir.z : Math.cos(facing);
+    let best = null, bestDot = 0.3;
+    for (let k = 0; k < 4; k++) {
+      const dx = k === 0 ? 1 : k === 1 ? -1 : 0, dz = k === 2 ? 1 : k === 3 ? -1 : 0;
+      const dot = dx * lx + dz * lz + 0.1 * (dx * _fwd.x + dz * _fwd.z);
+      if (dot <= bestDot) continue;
+      const edge = ledgeAhead(dx, dz);
+      const hold = edge === null ? null : findLineHold(grid, pos, dx, dz, edge, 4.5);
+      if (!hold || heroesNear(hold.x + dx * LINE_OUT, hold.y - 4.5, hold.z + dz * LINE_OUT, PERCH_SPACING, 3)) continue;
+      best = hold;
+      bestDot = dot;
+    }
+    if (!best) return;
+    jumpCtrl.cancelCharge();
+    cancelMoves();
+    grounded = false;
+    groundBox = null;
+    const out = Math.atan2(best.nx, best.nz);
+    swing.hangFrom(ctx, best, out, out + Math.PI);
+    turnCamera(out + 0.5); // round to where the hero's face will be
+  }
+
+  function turnCamera(to) { lineCamRem = cameraMotion ? wrapPi(to - yaw) : 0; }
+
+  // Reeled right in: back onto the edge, or the bar. False while someone else is standing there.
+  function climbOffLine(hold) {
+    if (!hold) {
+      swing.cancel(ctx);
+      heliRide.start();
+      return true;
+    }
+    const { x, y, z, nx, nz } = hold, ex = x - nx * PERCH_INSET, ez = z - nz * PERCH_INSET;
+    if (blockedAt(ex, y, ez) || heroesNear(ex, y, ez, PERCH_SPACING * 0.9)) return false;
+    swing.cancel(ctx);
+    startMantle(pos.x, y + 0.4, pos.z, ex, y, ez, 0, 0, 0.65, 1);
+    mantlePerch = 'over';
+    perching = true;
+    perchLatch = true;
+    perchCorner = perchSlot = null;
+    perchGap = 0;
+    perchDir.set(nx, 0, nz);
+    turnCamera(Math.atan2(-nx, -nz));
+    return true;
+  }
+
+  function leapOffLine(nx, nz, carry) {
+    vel.set(nx * 11, 7, nz * 11);
+    if (carry) vel.add(carry);
+    turnCamera(Math.atan2(-nx, -nz));
+    jumpCtrl.launchContact();
+  }
+
   let look = null;
   const _look = new THREE.Vector3(), _survey = new THREE.Vector3();
 
@@ -2152,6 +2217,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         onAuraEvent?.('air_trick', { pos, charId: skin.wanted || 'incendio' });
       }
     }
+    const flipOver = manualTrick;
     manualTrick = false;
     trickBoostTimer = Math.max(0, trickBoostTimer - dt);
     skimAuraCd = Math.max(0, skimAuraCd - dt);
@@ -2184,6 +2250,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const hasInput = _move.lengthSq() > 0;
     if (hasInput) _move.normalize();
     const sprint = !!(keys.ShiftLeft || keys.ShiftRight);
+
+    if (flipOver) {
+      if (swing.line) swing.climbLine();
+      else hangOnLine();
+    }
 
     // Timed Point-Launch: Space during a zip roof-vault (or brief landing grace) launches straight back into the sky!
     let pointLaunched = false;
@@ -2585,6 +2656,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
+    } else if (swing.line) {
+      facing = lerpAngle(facing, swing.lineYaw, 1 - Math.exp(-dt * 5)); // a lazy turn on the line
     } else if (moveId === MOVE.SKID) {
       facing = lerpAngle(facing, helicopter.heading, 1 - Math.exp(-dt * 14));
     } else if (moveId === MOVE.BAR) {
@@ -3330,6 +3403,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
 
+    if (Math.abs(lineCamRem) > 1e-3) {
+      const stepYaw = lineCamRem * (1 - Math.exp(-dt * 4.5));
+      yaw += stepYaw;
+      lineCamRem -= stepYaw;
+    }
+
     let viewYaw = yaw, viewPitch = pitch;
     if (inspecting && climbing) {
       // Keep the orbit outside the facade so its collision ray can't
@@ -3371,6 +3450,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     // Ease in when stationary. Inspection uses the same orbit and collision tests.
     perchCam += ((moveId === MOVE.PERCH ? 1 : 0) - perchCam) * (1 - Math.exp(-dt * 1.8));
     camPivot.y += motion * swingCamDrop - 0.5 * perchCam + wallCamLeadY * 0.45;
+
+    lineCam += ((swing.line ? 1 : 0) - lineCam) * (1 - Math.exp(-dt * 4));
+    camPivot.y -= 0.45 * lineCam; // the middle of the hanging body
 
     const wantChargeCam = grounded && jumpCtrl.charging ? jumpCtrl.chargeVisual : 0;
     chargeCam += (wantChargeCam - chargeCam) * (1 - Math.exp(-dt * (wantChargeCam > chargeCam ? 10 : 14)));
