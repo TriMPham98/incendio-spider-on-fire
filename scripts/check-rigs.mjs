@@ -55,6 +55,37 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
     assert.ok(shader.vertexShader.includes('length(mat3(modelMatrix) * objectNormal)'));
     assert.ok(shader.fragmentShader.includes('float relief'));
   }
+  // hands hang on from the forearm, the same on both sides, and every finger bends in three places
+  for (let i = 0; i < 60; i++) {
+    animate(rig, 1 / 60, { time: i / 60, charId, grounded: true, hSpeed: 0, tilt: 0 });
+    skin.update(1 / 60);
+    root.updateMatrixWorld(true);
+  }
+  for (const { hand, lower, end } of skin.arms) {
+    for (const finger of [-1, 0, 1, 2, 3]) assert.equal(hand.joints.filter(j => j.finger === finger).length, 3, `${charId} finger ${finger} joints`);
+    const at = b => b.getWorldPosition(new THREE.Vector3()), knuckle = hand.joints.find(j => j.finger === 1 && j.i === 0).bone;
+    const bend = THREE.MathUtils.radToDeg(at(end).sub(at(lower)).angleTo(at(knuckle).sub(at(end))));
+    assert.ok(bend < 30, `${charId} wrist bent ${bend.toFixed(0)} deg at rest`);
+  }
+  if (charId === 'gwen') { // a dancer's feet: pointed through to the toes in the air, flat again on the ground
+    const at = b => b.getWorldPosition(new THREE.Vector3());
+    const toes = feet.map(f => f.children.find(b => /Toe0/.test(b.name))), rest = toes.map(b => b.quaternion.clone());
+    const pose = (state, seconds) => {
+      for (let i = 0; i < seconds * 60; i++) {
+        animate(rig, 1 / 60, { time: i / 60, charId, hSpeed: 0, tilt: 0, ...state });
+        skin.update(1 / 60);
+        root.updateMatrixWorld(true);
+      }
+    };
+    pose({ grounded: false, vy: -25, hSpeed: 12, vz: 12 }, 2);
+    feet.forEach((foot, i) => {
+      const bend = at(foot).sub(at(foot.parent)).angleTo(at(toes[i]).sub(at(foot)));
+      assert.ok(bend < 0.35, `gwen foot ${i} not pointed in the air: ${bend.toFixed(2)} rad`);
+      assert.ok(toes[i].quaternion.angleTo(rest[i]) > 0.2, `gwen toes ${i} stiff in the air`);
+    });
+    pose({ grounded: true }, 2);
+    toes.forEach((toe, i) => assert.ok(toe.quaternion.angleTo(rest[i]) < 0.1, `gwen toes ${i} still curled on the ground`));
+  }
   const anchors = feet.map(() => new THREE.Vector3());
   const knees = feet.map(() => new THREE.Vector3());
   const hips = new THREE.Vector3();

@@ -46,7 +46,7 @@ export const LEDGE_POSES = {
   },
   // neat and tall on her toes, the other hand down
   gwen: {
-    feet: [[0.07, 0, 0.55], [0.07, 0, 0.55]], heel: [0.32, 0.32], solePad: 0.022, open: 0.76, kneeReach: 0.065, elbowDrop: 0.55,
+    feet: [[0.07, 0, 0.55], [0.07, 0, 0.55]], heel: [0.55, 0.55], solePad: 0.004, open: 0.76, kneeReach: 0.065, elbowDrop: 0.55,
     hips: [0, 0.712, -0.08], pelvis: 0.16, lean: 1.01, side: -0.09, twist: 0.05, tilt: 0.08,
     hands: [{ knee: 0 }, { touch: [0.035, -0.035] }],
     scan: [0.65, 2.8, -0.34], sway: 0.7,

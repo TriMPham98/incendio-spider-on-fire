@@ -172,7 +172,7 @@ function solveLimb(limb, target, hint, wallGuard = null, poleWeight = 0) {
  * `volumes`: [{ bone, to, below, match(bone) }] parts of the trunk the hands must stay out of,
  * from `below` metres under `bone` up to `to`.
  */
-export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, chest, hipBone, volumes, hipRoot, extraGuards = [] }) {
+export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, chest, hipBone, volumes, hipRoot, extraGuards = [], airToes = 0 }) {
   const g = rig.group;
   const v = new THREE.Vector3(), t = new THREE.Vector3();
 
@@ -208,9 +208,20 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     if (leg.toeBone) {
       // the ball of the foot carries the push-off; the toes fold back from it
       leg.toeBind = leg.toeBone.quaternion.clone();
-      leg.tip = leg.toeBone.worldToLocal(leg.end.localToWorld(leg.toe.clone()));
+      leg.toeAxis = new THREE.Vector3(1, 0, 0).applyQuaternion(leg.toeBone.getWorldQuaternion(new THREE.Quaternion()).invert()); // + curls them down
+      leg.curl = leg.curlSpeed = 0;
+      // furthest along the foot itself, which may stand turned out
+      const ahead = leg.toeBone.getWorldPosition(new THREE.Vector3()).sub(leg.end.getWorldPosition(v)).setY(0).normalize();
+      const front = low.reduce((a, b) => (b.dot(ahead) > a.dot(ahead) ? b : a));
+      leg.tip = leg.toeBone.worldToLocal(front.clone());
+      // the nose and the top of the toe box, middle and corners: they meet a wall before the sole under them does
+      const box = mine.filter((p) => p.y < floor + 0.07);
+      leg.caps = [0, 0.5].flatMap((rise) => [-0.6, 0, 0.6].map((side) => {
+        const score = (p) => p.dot(ahead) + rise * p.y + side * (p.z * ahead.x - p.x * ahead.z);
+        return leg.toeBone.worldToLocal(box.reduce((a, b) => (score(b) > score(a) ? b : a)).clone());
+      }));
       const joint = leg.toeBone.getWorldPosition(new THREE.Vector3());
-      const tip = leg.end.localToWorld(leg.toe.clone());
+      const tip = front;
       leg.droop = (tip.y - joint.y) / tip.distanceTo(joint); // slope from the joint to the tip at rest
       const ankle = leg.end.getWorldPosition(new THREE.Vector3());
       leg.ball = [joint.z - ankle.z, ankle.y - floor]; // from the ankle: ahead, down
@@ -267,6 +278,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     arm.len = reach + arm.upper.getWorldPosition(new THREE.Vector3()).distanceTo(arm.lower.getWorldPosition(t));
     const upperLen = arm.len - reach; // shortest the arm gets with the elbow folded as far as it goes
     arm.fold = Math.sqrt(reach * reach + upperLen * upperLen + 2 * reach * upperLen * Math.cos(LIMITS.elbow - 0.1));
+    arm.shut = Math.sqrt(reach * reach + upperLen * upperLen + 2 * reach * upperLen * Math.cos(LIMITS.elbow - 0.02)); // and not a hair more
     arm.palmLen = reach * 0.32; // wrist to the middle of the palm
     arm.tipLen = reach * 0.62;
     // Capture the padded fingertip in its own bone's frame. Different gloves
@@ -422,6 +434,15 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     return up01 * (0.03 + 0.12 * leg.from.distanceTo(leg.home)) * S;
   }
 
+  // Off the ground the toes carry on the line of a pointed foot. They trail it on a loose spring, so a kick
+  // or a turn of the ankle runs out through the shoe instead of stopping at the ankle.
+  function curlToes(leg, ankle, free, dt) {
+    const want = free ? airToes * smooth(0.1, 0.8, ankle) : 0, w = free ? 15 : 26;
+    leg.curlSpeed += ((want - leg.curl) * w * w - 2 * (free ? 0.4 : 0.9) * w * leg.curlSpeed) * dt;
+    leg.curl = clamp(leg.curl + leg.curlSpeed * dt, -0.3, 0.85);
+    leg.toeBone.quaternion.copy(leg.toeBind).multiply(_dq.setFromAxisAngle(leg.toeAxis, leg.curl));
+  }
+
   // Fold the toes up where the pitched foot would push them through the ground.
   // They uncurl over a few frames once the foot leaves.
   function bendToes(leg, toeOff, dt, S) {
@@ -569,6 +590,15 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     if (_pole.lengthSq() < 1e-6) return;
     _pole.normalize();
     rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, leg.bend));
+    // the toe box is thick: fold on until its nose is out of the wall as well
+    for (let round = 0; round < 3; round++) {
+      let deep = 0;
+      for (const cap of leg.caps) deep = Math.max(deep, _C.copy(cap).applyMatrix4(leg.toeBone.matrixWorld).sub(surfPoint).dot(surfInto));
+      const more = Math.min((deep - 0.004 * S) / len, 1.18 - leg.bend);
+      if (more < 0.005) break;
+      leg.bend += more;
+      rotateWorld(leg.toeBone, _dq.setFromAxisAngle(_pole, more));
+    }
   }
 
   function feetOnWall(c, dt, S) {
@@ -1146,6 +1176,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     },
     /** The shoulder has moved: bring the hand back to where it was. `wrist`, `hand`: world position and rotation. */
     reachAgain(arm, wrist, hand) {
+      // a collarbone that came up toward the hand must not fold the elbow shut
+      const near = v.subVectors(wrist, pos(arm.upper, _A)).length(), least = arm.shut * this.scale;
+      if (near < least && near > 1e-4) wrist.addScaledVector(v, least / near - 1);
       solveLimb(arm, wrist, _still);
       setWorldQuat(arm.end, hand);
     },
@@ -1155,7 +1188,11 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     wall: null, // { point, normal } when clinging/running on a wall, so cloth stays outside it
     update(dt) {
       const c = rig.contact;
-      for (const leg of legs) if (leg.toeBone) leg.toeBone.quaternion.copy(leg.toeBind);
+      legs.forEach((leg, i) => {
+        if (!leg.toeBone) return;
+        if (airToes) curlToes(leg, (i === 0 ? rig.legL : rig.legR).foot.rotation.x, c.mode === null || c.mode === 'hang', Math.min(dt, 1 / 24));
+        else leg.toeBone.quaternion.copy(leg.toeBind);
+      });
       g.parent?.updateWorldMatrix(true, false);
       g.updateMatrixWorld(true);
       const root = g.parent ?? g;

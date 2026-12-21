@@ -354,6 +354,8 @@ const SOAR_POSES = {
   // heavier: elbows bent, hunched lower, less of a bank, the face kept clear of the hat brim
   noir: { ...SOAR, lFore: -0.5, rFore: -0.5, lean: 0.78, headX: 0.2, roll: -0.28, lFoot: 0.4, rFoot: 0.4 },
 };
+// A dancer's line: rad a foot already pointed in the air points further. One flexed for a landing or a kick stays as it is.
+const AIR_POINT = { gwen: 0.42 };
 const mirrorPose = (p) => Object.fromEntries(Object.keys(p).map((key) => {
   const from = key[0] === 'l' && key !== 'lean' ? 'r' + key.slice(1) : key[0] === 'r' && key !== 'roll' ? 'l' + key.slice(1) : key;
   return [key, /^[lr].*[YZ]$|^twist$|^roll$/.test(key) ? -p[from] : p[from]];
@@ -2215,6 +2217,8 @@ export function animate(rig, dt, s) {
   armR.pivot.rotation.y = spring(rig, 'rArmY', aimR ? 0 : rArmY, dt, zipArm ? 26 : 14, zipArm ? 0.72 : 0.85);
   legL.pivot.rotation.y = spring(rig, 'lLegY', lLegY, dt, 14, 0.85);
   legR.pivot.rotation.y = spring(rig, 'rLegY', rLegY, dt, 14, 0.85);
+  const point = !s.grounded && !s.climbing && !s.move ? AIR_POINT[s.charId] ?? 0 : 0;
+  if (point) [lFoot, rFoot] = [lFoot, rFoot].map((f) => Math.max(f, Math.min(1, f + point * smooth(-0.1, 0.25, f))));
   legL.foot.rotation.x = spring(rig, 'lFoot', lFoot, dt, w, z) + doll.shudder('foot', 0);
   legR.foot.rotation.x = spring(rig, 'rFoot', rFoot, dt, w, z) + doll.shudder('foot', 1);
   armL.hand.rotation.x = spring(rig, 'lHand', lHand, dt, Math.min(w, 20), 0.8) + (aimL ? 0 : doll.shudder('hand', 0));

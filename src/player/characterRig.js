@@ -8,6 +8,7 @@ import { createBodyContacts } from './bodyContacts.js';
 import { GRIP_RADIUS, MAST_ARM_RADIUS } from '../world/config.js';
 import { addCoatBones, coatChains, createCloth } from './cloth.js';
 import { addFingerBones } from './fingerBones.js';
+import { refineMesh } from './gwenMesh.js';
 import '../render/volumeSkinning.js';
 
 // ===========================================================================
@@ -41,6 +42,14 @@ function paintedPose(bone, meshes) {
     return q;
   }
   return null;
+}
+
+// Put the bones `which` matches back into the pose the skin was painted in, so that is their rest.
+function restAsPainted(scene, which) {
+  const meshes = [], bones = [];
+  scene.traverse((o) => { if (o.isSkinnedMesh) meshes.push(o); else if (o.isBone && which.test(o.name)) bones.push(o); });
+  for (const bone of bones) bone.quaternion.copy(paintedPose(bone, meshes) ?? bone.quaternion);
+  scene.updateMatrixWorld(true);
 }
 
 const WEB_SHOULDER = 1.85; // rad of twist the shoulder keeps while that arm hangs from the web
@@ -155,13 +164,16 @@ const RIGS = {
       hands: ['Bip001 R Hand', 'Bip001 L Hand'],
       ...digits(
         (s) => `Bip001 ${s} Clavicle`,
-        (s, f) => [`Bip001 ${s} Finger${f + 1}`, `Bip001 ${s} Finger${f + 1}1`],
-        (s) => [`Bip001 ${s} Finger0`, `Bip001 ${s} Finger01`],
+        (s, f) => ['', 1, 2].map((j) => `Bip001 ${s} Finger${f + 1}${j}`),
+        (s) => ['', 1, 2].map((j) => `Bip001 ${s} Finger0${j}`),
       ),
       palm: [0.065, 0, 0],
       // drop the props baked into the file (Kingpin, web strands) and the unmasked
       // head variant: the masked "wait head" stays
       hide: /kingpin|SpiderMan_web|head02_/i,
+      airToes: 0.55, // rad her toes curl on from a pointed foot in the air
+      // the file was saved mid-stride: one wrist bent 51 degrees and the other 14, the right shoe tipped 30 off the ground
+      prepare(scene) { restAsPainted(scene, /^Bip001_[LR]_?(Hand|Finger|Thigh|Calf|Foot|Toe)|^Bonehip/); refineMesh(scene); },
     };
   })(),
 };
@@ -622,7 +634,7 @@ function attach(rig, model, cfg) {
     limb.lowerAxis = axis(limb.lower);
   }
   const contacts = createBodyContacts({
-    rig, meshes: skinnedMeshes, legs, arms, hands, headBone, chest, hipBone,
+    rig, meshes: skinnedMeshes, legs, arms, hands, headBone, chest, hipBone, airToes: cfg.airToes,
     extraGuards: cfg.collarTips?.map(point => ({
       bone: chest, offset: chest.worldToLocal(model.localToWorld(new THREE.Vector3(...point))), radius: 0.014,
     })),
