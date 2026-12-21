@@ -252,11 +252,11 @@ RIGS.peter = (() => {
 RIGS.prowler = {
   ...RIGS.peter,
   url: `${BASE}models/prowler.glb`,
-  height: 2.02, // includes the crown
+  height: 2.145, // includes the crown
   palm: [0, 0.09, 0],
   armSplay: 0.27,
   // The points of the rigid collar follow the chest even when the head turns.
-  collarTips: [[0, 1.916, -0.21], [-0.213, 1.825, -0.098], [0.213, 1.825, -0.098]],
+  collarTips: [[0, 2.035, -0.238], [-0.198, 1.922, -0.128], [0.198, 1.922, -0.128]],
   cloth: {
     chains: Array.from({ length: 7 }, (_, c) => Array.from({ length: 5 }, (_, j) => `Mantle${c}Seg${j}`)),
     stiff: [0.28, 0.14, 0.085, 0.06, 0.04], gravity: 8, drag: 0.04,

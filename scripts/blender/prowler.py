@@ -2,7 +2,6 @@
 import bpy, re, math
 from math import pi, sin, cos, sqrt
 from mathutils import Vector, Matrix
-from mathutils.bvhtree import BVHTree
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
@@ -53,41 +52,22 @@ def finish(name,color,metal=0,rough=.48,glow=0):
         inputs['Emission Strength'].default_value=glow
     return m
 
-suit=finish('Ballistic knit',(.013,.009,.026),.06,.64)
-mask=finish('Amethyst',(.094,.022,.173),.12)
-silk=finish('Midnight mantle',(.014,.008,.027),.1,.58)
-silk.use_backface_culling=False
-plate=finish('Anodized violet',(.068,.026,.126),.38,.36)
-scarf=finish('Wool scarf',(.013,.01,.02),.02,.82)
-stiff=finish('Stiffened collar',(.016,.011,.026),.12,.46)
+suit=finish('Ballistic knit',(.035,.003,.062),.04,.58)
+mask=finish('Amethyst',(.139,.016,.18),.03,.52)
+ink=finish('Mask ink',(.0012,.0004,.002),0,.85)
+ink.node_tree.nodes.get('Principled BSDF').inputs['Specular IOR Level'].default_value=.035
+silk=finish('Midnight mantle',(.007,.012,.038),.04,.64)
+plate=finish('Violet lining',(.064,.014,.095),.02,.61)
+scarf=finish('Wool scarf',(.006,.012,.035),.02,.78)
+stiff=finish('Stiffened collar',(.024,.003,.045),.02,.77)
 leather=finish('Boot leather',(.012,.01,.016),.12,.3)
 claw=finish('Talons',(.105,.085,.145),.82,.18)
-stud=finish('Titanium studs',(.18,.16,.21),.9,.3)
+stud=finish('Brass studs',(.55,.29,.054),.9,.3)
 black=finish('Carbon',(.009,.006,.014),.14)
 metal=finish('Gunmetal',(.047,.041,.062),.64,.36)
 rim=finish('Brushed edges',(.136,.122,.158),.72,.34)
-light=finish('Plasma',(.35,.006,.92),.15,.3,1.65)
-lens=finish('Lenses',(.72,.45,1),0,.23,3)
-mark=finish('Crest',(.095,.028,.164),.22)
-
-# Tiled halftone pigment on the crest and collar, packed for both GLB and Blender.
-dots = bpy.data.images.new('Screen print', width=64, height=64, alpha=False)
-pixels = []
-for y in range(64):
-    for x in range(64):
-        dx = (x + 0.5) % 16 - 8
-        dy = (y + 0.5) % 16 - 8
-        ink = .77 + .23 * min(1, max(0, math.hypot(dx,dy) - 3))
-        pixels.extend([ink,ink,ink,1])
-nodes=mark.node_tree.nodes
-texture=nodes.new('ShaderNodeTexImage')
-texture.image=dots
-texture.location=(-600,280)
-# Use the image directly so glTF keeps the base colour texture.
-colour=mark.diffuse_color
-dots.pixels[:] = [v*colour[i%4]**(1/2.2) for i,v in enumerate(pixels)]
-dots.pack()
-mark.node_tree.links.new(texture.outputs[0],nodes.get('Principled BSDF').inputs['Base Color'])
+light=finish('Plasma',(.45,.001,.78),.15,.3,1.55)
+lens=finish('Lenses',(.88,.97,1),0,.23,1.9)
 
 # The scalloped hem follows seven independently driven strips.
 def drape(u,v):
@@ -134,11 +114,8 @@ def add(group,mat,verts,faces,weights,smooth=True):
     sm.extend([smooth]*len(faces))
 
 for name,(verts,faces,weights) in parts.items():
-    add('Body' if name!='HANDS' else 'Gloves',suit if name!='HANDS' else black,verts,faces,weights)
-torso=BVHTree.FromPolygons(*parts['TORSO'][:2])
-def chest(x,z):
-    p,_,idx,_=torso.ray_cast((x,-.4,z),(0,1,0))
-    return p,idx
+    fabric={'TORSO':silk,'HANDS':black}.get(name,suit)
+    add('Gloves' if name=='HANDS' else 'Body',fabric,verts,faces,weights)
 
 def surface(group,mat,bone,rows,closed=True,caps=True,smooth=True):
     n=len(rows[0])
@@ -175,14 +152,6 @@ def box(group,m,bone,c,size):
     a,b,d=[v/2 for v in size]
     loft(group,m,bone,[(z+d*t,a*f,b*f,y) for t,f in [(-1,.91),(-.84,1),(.84,1),(1,.91)]],x,12,.24,smooth=False)
 
-def shield(group,m,bone,x,profile):
-    # Horizontal sections run from the tip up. Fold each face along a raised spine.
-    rows=[]
-    for z,w,y,rise in profile:
-        rows.append([(x+w*u,y-rise*v,z) for u,v in
-                     [(-1,0),(-.82,.46),(0,1),(.82,.46),(1,0),(.85,-.45),(-.85,-.45)]])
-    surface(group,m,bone,rows,smooth=False)
-
 # Wrap a graphic around a curved surface. Subdivide the triangles before projection.
 from mathutils.geometry import tessellate_polygon
 def applique(group,m,bone,outline,project,depth=3,reverse=False):
@@ -205,49 +174,48 @@ def applique(group,m,bone,outline,project,depth=3,reverse=False):
     for tri in tessellate_polygon([poly]):split(*(poly[i] for i in tri),depth)
     add(group,m,vs,fs,ws)
 
-# Tapered jaw, temples and domed crown.
-head=[(1.566,.031,.038,-.028),(1.589,.049,.061,-.025),(1.624,.061,.079,-.012),(1.666,.074,.094,-.002),(1.71,.079,.098,.002),(1.745,.076,.093,.005),(1.772,.067,.081,.006),(1.795,.051,.065,.007),(1.81,.031,.042,.008),(1.816,.015,.022,.008),(1.818,.002,.003,.008)]
-loft('Cowl',mask,'Head',head,n=64)
+# Smooth, pointed cowl. The flat pattern uses pixel offsets from the centre
+# of the 104 x 156 px face in the front reference, corrected for head roll.
+head=[(1.569,.003,.006,-.057),(1.576,.019,.03,-.045),
+      (1.593,.04,.053,-.031),(1.616,.061,.072,-.019),
+      (1.641,.076,.086,-.009),(1.665,.082,.094,-.004),
+      (1.692,.084,.098,0),(1.723,.083,.098,.002),
+      (1.752,.08,.093,.004),(1.775,.074,.085,.005),
+      (1.793,.063,.073,.006),(1.805,.049,.059,.006),
+      (1.813,.033,.043,.006),(1.818,.016,.022,.006),(1.819,.002,.003,.006)]
+# Round the silhouette while projecting the print onto the same sections.
+for _ in range(2):
+    head=[head[0]]+[tuple(u+(v-u)*t for u,v in zip(a,b))
+                    for a,b in zip(head,head[1:]) for t in (.25,.75)]+[head[-1]]
+loft('Cowl',mask,'Head',head,n=72)
 def face(x,z,pad):
     for a,b in zip(head,head[1:]):
         if a[0]<=z<=b[0]:
             t=(z-a[0])/(b[0]-a[0])
             r,d,y=[v+(w-v)*t for v,w in zip(a[1:],b[1:])]
-            if abs(x)>.05:
-                angle=math.asin(.05/r)+(abs(x)-.05)*32
-                return (math.copysign((r+pad)*sin(angle),x),y-(d+pad)*cos(angle),z),None
-            return (x,y-d*sqrt(max(.005,1-(x/r)**2))-pad,z),None
+            assert abs(x)<r
+            return (x,y-d*sqrt(1-(x/r)**2)-pad,z),None
+
+# The upper hook turns inward before the brow sweeps out to the temple.
+patch=[(8,-2),(24,-17),(21,-21),(13,-26),(9,-21),(9,-31),
+       (16,-29.6),(23,-27.4),(29,-24.5),(34,-21),(38,-16.5),
+       (41,-11),(43,-5),(44.5,2),(45,11),(44.5,22),(42,32),
+       (15,32),(4,48)]
+eye=[(14.8,18.5),(15.6,16.5),(20,13),(34.2,5.4),(33.7,8.7),
+     (32.5,12),(30.6,14.6),(28,16),(22,17.2)]
 for s in (-1,1):
-    # Recessed visor, sloped brow, cheek armour and gill vents.
-    def shell(m,pad,outline):
-        applique('Cowl',m,'Head',[(s*x,z) for x,z in outline],lambda x,z:face(x,z,pad))
-    shell(black,.003,[(0,1.625),(0,1.716),(.037,1.753),(.069,1.739),(.086,1.709),(.077,1.654),(.036,1.642)])
-    shell(plate,.005,[(0,1.707),(0,1.723),(.042,1.767),(.062,1.75),(.041,1.747)])
-    shell(metal,.007,[(.002,1.702),(.045,1.746),(.079,1.739),(.054,1.723),(.012,1.689)])
-    shell(light,.006,[(.009,1.686),(.057,1.72),(.042,1.695),(.019,1.684)])
-    shell(lens,.008,[(.013,1.687),(.052,1.715),(.04,1.697),(.02,1.687)])
-    shell(plate,.006,[(.013,1.674),(.046,1.687),(.079,1.721),(.073,1.678),(.032,1.654),(.012,1.62)])
-    shell(metal,.008,[(.024,1.653),(.069,1.677),(.061,1.65),(.023,1.621)])
-    for k in range(3):
-        z=1.646-k*.007
-        shell(black,.011,[(.029,z),(.053,z+.015),(.052,z+.011),(.029,z-.004)])
-shield('Cowl',metal,'Head',0,[(1.614,.004,-.092,.005),(1.659,.018,-.096,.016),(1.686,.006,-.1,.009),(1.703,.001,-.098,.003)])
+    for material,outline,pad in [(ink,patch,.0016),(lens,eye,.003)]:
+        applique('Cowl',material,'Head',[(s*x*.00161,1.694-y*.0016) for x,y in outline],
+                 lambda x,z:face(x,z,pad),4)
 
 # High folded collar. Each wing has a stiffened dark backing.
 for s in (-1,1):
-    edge=[(0,1.916),(.073,1.765),(.153,1.801),(.213,1.825),(.161,1.64),(.104,1.567),(0,1.548)]
+    edge=[(0,2.035),(.078,1.842),(.198,1.922),(.096,1.641),(0,1.548)]
     def collar(x,z):return .124-.42*abs(x)+.24*(z-1.56)
-    for stripe in [[(.102,1.746),(.205,1.817),(.126,1.65),(.164,1.773)],
-                   [(.117,1.731),(.154,1.76),(.119,1.676)]]:
-        applique('Mantle crown',plate,'Spine2',[(s*x,z) for x,z in stripe],lambda x,z:((x,collar(x,z)-.002,z),None),1)
     for mat,dy in [(stiff,0),(black,.009)]:
         applique('Mantle crown',mat,'Spine2',[(s*x,z) for x,z in edge],lambda x,z:((x,collar(x,z)+dy,z),None),1,reverse=dy>0)
-    for points in [[(.006,1.89),(.063,1.755),(.012,1.644),(.038,1.753)],
-                   [(.024,1.629),(.083,1.741),(.196,1.814),(.105,1.717)]]:
-        applique('Mantle crown',plate,'Spine2',[(s*x,z) for x,z in points],
-                 lambda x,z:((x,collar(x,z)+.011,z),None),1,reverse=True)
     rows=[[(s*x,collar(x,z)+dy,z) for x,z in edge] for dy in [0,.009]]
-    surface('Mantle crown',black,'Spine2',rows,caps=False,smooth=False)
+    surface('Mantle crown',black,'Spine2',rows[::s],caps=False,smooth=False)
 # Thick wound scarf up to the chin.
 for i in range(4):
     rows=[]
@@ -256,36 +224,10 @@ for i in range(4):
         row=[]
         for k in range(52):
             t=k*pi/26
-            r=.139-i*.009+.019*cos(a)+.004*sin(7*t+i)
-            row.append((r*cos(t),.018+.86*r*sin(t),1.512+i*.031+.027*sin(a)+.026*sin(t)+.016*cos(2*t+i)+.01*cos(t+i*2)))
+            r=.154-i*.02+.02*cos(a)+.004*sin(7*t+i)
+            row.append((r*cos(t),.011+.94*r*sin(t),1.508+i*.029+.024*sin(a)+.035*sin(t)+.009*cos(2*t+i)+.009*cos(t+i*2)))
         rows.append(row)
     surface('Neck wraps',scarf,'Spine2',rows,caps=False)
-
-# Chest graphics fitted to the weighted surface.
-def insignia(pad):
-    def project(x,z):
-        p,idx=chest(x,z)
-        w={}
-        for k in parts['TORSO'][1][idx]:
-            for b,v in parts['TORSO'][2][k].items():w[b]=w.get(b,0)+v/3
-        return (x,p.y-pad,z),w
-    return project
-# A printed violet yoke across the chest carries the dark bat crest.
-yoke=[(0,1.5),(.1,1.5),(.15,1.49),(.168,1.45),(.165,1.4),(.15,1.36),(.115,1.33),(.06,1.305),(0,1.295)]
-applique('Breastplate',mark,'Spine2',yoke+[(-x,z) for x,z in yoke[-2:0:-1]],insignia(.006),4)
-# Swept chest inlays and interlocking abdominal plates.
-for s in (-1,1):
-    for mat,pad,points in [
-        (black,.012,[(.006,1.32),(.016,1.382),(.072,1.421),(.156,1.439),(.117,1.403),(.073,1.39),(.039,1.342)]),
-        (plate,.015,[(.02,1.359),(.033,1.389),(.081,1.414),(.13,1.426),(.068,1.402)]),
-        (light,.017,[(.035,1.379),(.073,1.401),(.056,1.387)]),
-        (metal,.011,[(.042,1.311),(.095,1.359),(.148,1.386),(.111,1.34)])]:
-        applique('Breastplate',mat,'Spine2',[(s*x,z) for x,z in points],insignia(pad))
-    for k in range(3):
-        z=1.15+.05*k
-        points=[(.006,z),(.099,z+.041),(.115,z+.083),(.006,z+.045)]
-        applique('Breastplate',metal if k==2 else black,'Spine1',[(s*x,h) for x,h in points],insignia(.009))
-        applique('Breastplate',plate,'Spine1',[(s*x,h) for x,h in [(.008,z+.033),(.112,z+.08),(.006,z+.045)]],insignia(.012))
 
 # Utility belt with segmented keeper loops.
 loft('Belt',black,'Spine',[(z,w,d,.009) for z,w,d in [(1.085,.126,.105),(1.091,.14,.11),(1.144,.135,.106),(1.15,.124,.1)]],power=.82)
@@ -295,17 +237,16 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     for x in (.079,.113):
         box('Belt',metal,'Spine',(s*x,-.093+(x-.079)*.93,1.115),(.025,.026,.07))
     box('Belt',metal,'Spine',(s*.14,.013,1.116),(.032,.078,.066))
-    # Overlapping deltoid shells wrap from the front to the back of the arm.
-    for a,r,m in [(.24,.082,metal),(.172,.095,plate)]:
-        rows=[]
-        for u,f in [(0,.61),(.22,.92),(.5,1),(.92,.94),(.96,.95),(1,.86)]:
-            row=[]
-            for j in range(25):
-                t=(j-12)*pi/20
-                radius=r*f
-                row.append((s*(a+.103*u-.038*abs(sin(t))**2),.043+radius*sin(t),1.455+radius*cos(t)))
-            rows.append(row)
-        surface('Bracers',m,side+'Arm',rows[::-1] if s>0 else rows,False,False)
+    # Soft cape over the deltoid, following the upper arm as it lifts.
+    rows=[]
+    for u,f in [(0,.64),(.3,.96),(.6,1),(.96,.89),(1,.86)]:
+        row=[]
+        for j in range(29):
+            t=(j-14)*pi/20
+            radius=.096*f
+            row.append((s*(.135+.162*u-.027*sin(t)**2),.043+radius*sin(t),1.455+radius*cos(t)))
+        rows.append(row)
+    surface('Cape',silk,side+'Arm',rows[::-1] if s>0 else rows,False,False)
     arm=side+'ForeArm'
     def barrel(m,a,b,r,q):
         profile=[(s*z,w,w,.035) for z,w in [(a,r*.95),(a+.004,r),(b-.004,q),(b,q*.95)]]
@@ -326,30 +267,24 @@ for s,side in [(1,'Left'),(-1,'Right')]:
             surface('Bracers',m,arm,sections)
         tube(metal,.476,.674,.013)
         tube(black,.49,.557,.015)
-        tube(light,.506,.513,.0155)
-        tube(light,.526,.533,.0155)
+        tube(light,.497,.538,.0155)
+        tube(rim,.54,.548,.0155)
         tube(rim,.567,.575,.0145)
         tube(rim,.589,.594,.0145)
         for x,r in [(.468,.082),(.68,.071)]:
             drum('Bracers',rim,arm,(s*x,.035+r*cos(a),1.459+r*sin(a)),.005,.009,'x',8)
-    # Dorsal fins with a swept cutting edge.
-    for k in range(3):
-        a=.489+k*.052
-        rows=[]
-        for z,u,v,w in [(1.52,0,.068,.023),(1.548,0,.05,.014),(1.592-.011*k,-.039,-.036,.001)]:
-            rows.append([(s*(a+q),.035+y,z) for q,y in [(u,-w),(v,-w),(v,w),(u,w)]][::s])
-        surface('Bracers',metal,arm,rows,smooth=False)
     hand=side+'Hand'
-    # Armoured back of the hand, a raised plate over each knuckle and titanium rivets.
-    box('Gloves',metal,hand,(s*.766,.039,1.479),(.088,.09,.022))
-    box('Gloves',black,hand,(s*.744,.039,1.492),(.04,.07,.008))
+    # Armoured back of the hand, a raised plate over each knuckle and brass spikes.
+    box('Gloves',metal,hand,(s*.766,.039,1.479),(.098,.095,.025))
+    box('Gloves',black,hand,(s*.744,.039,1.492),(.038,.069,.009))
     for dx in (.735,.792):
         for dy in (.004,.074):
             drum('Gloves',stud,hand,(s*dx,dy,1.491),.0045,.006,n=8)
     for finger in ['Index','Middle','Ring','Pinky']:
         k=rest[hand+finger+'1'][0]
         box('Gloves',metal,hand,(k.x-s*.004,k.y,k.z+.014),(.026,.019,.012))
-        drum('Gloves',stud,hand,(k.x-s*.004,k.y,k.z+.021),.004,.005,n=8)
+        loft('Gloves',stud,hand,[(k.z+h,r,r,k.y) for h,r in
+             [(.018,.009),(.022,.009),(.037,.0004)]],k.x-s*.004,6,smooth=False)
     for finger in ['Index','Middle','Ring','Pinky','Thumb']:
         for j in range(1,4):
             n=hand+finger+str(j)
@@ -368,8 +303,8 @@ for s,side in [(1,'Left'),(-1,'Right')]:
             # Long faceted talon hooked toward the palm, flattened into a blade.
             rows=[]
             for f,w,h in [(0,.0098,.011),(.12,.0108,.0124),(.34,.0086,.0112),(.58,.006,.0088),(.8,.0032,.0054),(1,.0003,.0006)]:
-                c=start+d*(.126*f)+up*(.004-.057*f**2.2)
-                rows.append([c+cross*w*cos(t)+up*h*sin(t) for t in [i*pi/3 for i in range(6)]])
+                c=start+d*(.089*f)+up*(.004-.046*f**2.2)
+                rows.append([c+cross*w*1.36*cos(t)+up*h*1.38*sin(t) for t in [i*pi/3 for i in range(6)]])
             surface('Gloves',claw,n,rows,smooth=False)
 
     leg=side+'Leg'
@@ -378,15 +313,6 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     loft('Greaves',leather,leg,[(.104,.047,.058,.023),(.154,.049,.062,.023),(.26,.07,.082,.026),(.34,.078,.083,.023),(.375,.071,.077,.022)],x,24,.78)
     for z,w,d in [(.353,.08,.087),(.138,.057,.068)]:
         loft('Greaves',metal,leg,[(z+a,w*f,d*f,.024) for a,f in [(0,.96),(.004,1),(.029,1),(.033,.97)]],x,24,.78)
-    shield('Greaves',metal,leg,x,[(.37,.018,-.058,.015),(.471,.061,-.039,.038),(.523,.054,-.039,.034),(.554,.026,-.045,.016)])
-    shield('Greaves',plate,leg,x,[(.435,.017,-.068,.008),(.482,.046,-.064,.017),(.509,.045,-.061,.017),(.528,.031,-.058,.011)])
-    shield('Greaves',plate,leg,x,[(.149,.009,-.043,.009),(.307,.056,-.053,.026),(.365,.064,-.051,.032),(.388,.015,-.061,.017)])
-    shield('Greaves',metal,leg,x,[(.17,.002,-.054,.005),(.327,.022,-.08,.009),(.36,.009,-.083,.008)])
-    for z in (.719,.833):
-        loft('Greaves',leather,side+'UpLeg',[(z+h,.075*f,.094*f,-.009) for h,f in [(0,.98),(.002,1),(.019,1),(.021,.98)]],s*.074,24,.85)
-    box('Greaves',metal,side+'UpLeg',(s*.142,-.009,.789),(.033,.115,.162))
-    for k in range(3):
-        box('Greaves',leather,side+'UpLeg',(s*.16,-.009,.745+k*.046),(.012,.097,.038))
     for m,r,dx in [(black,.032,.048),(rim,.026,.056),(light,.018,.065)]:
         drum('Boots',m,foot,(x+s*dx,.02,.105),r,.019,'x')
     # Thick sole and instep. Split the toes at the ball for the crouch.
@@ -421,28 +347,12 @@ for j in range(41):
     rows.append(row)
 surface('Cape',silk,weights,rows,False,False)
 
-# Inset chevrons across the back. Reuse the cape grid and its skin weights
-# so the trim follows the same folds when the mantle chains swing.
-for sign in (-1,1):
-    for start,length,width in [(3,12,2),(8,9,1)]:
-        trim=[];binding=[]
-        for k in (range(21,-1,-1) if sign>0 else range(22)):
-            i=24+sign*k
-            j=start+length*(1-k/21)**1.65
-            band=[]
-            for offset in (0,width*(1-.96*k/21)):
-                h=int(j+offset)
-                f=j+offset-h
-                point=Vector(rows[h][i]).lerp(Vector(rows[h+1][i]),f)
-                point.y+=.003
-                band.append(point)
-                w={}
-                for index,factor in [(h,1-f),(h+1,f)]:
-                    for bone,value in weights[index*49+i].items():
-                        w[bone]=w.get(bone,0)+value*factor
-                binding.append(w)
-            trim.append(band)
-        surface('Cape',plate,binding,trim,False,False)
+# Reverse the inner lining so its violet face shows when the cape lifts.
+lining=[[(x,y-.0015,z) for x,y,z in reversed(row)] for row in rows]
+binding=[weights[j*49+i] for j in range(41) for i in range(48,-1,-1)]
+surface('Cape',plate,binding,lining,False,False)
+silk.use_backface_culling=True
+plate.use_backface_culling=True
 
 # Reinforced piping down the two outside edges and along the hem.
 for indices in ([i*49 for i in range(41)], [i*49+48 for i in range(41)], list(range(1960,2009))):
@@ -471,11 +381,6 @@ for name,(vs,fs,ws,ms,sm) in groups.items():
         bump.location=(-420,-200)
         nt.links.new(grain.outputs['Fac'],bump.inputs['Height'])
         nt.links.new(bump.outputs['Normal'],nt.nodes.get('Principled BSDF').inputs['Normal'])
-    if mark in ms:
-        uv=data.uv_layers.new(name='UVMap')
-        for loop in data.loops:
-            x,y,z=data.vertices[loop.vertex_index].co
-            uv.data[loop.index].uv=((x+.42*z)*31,(z-.42*x)*31)
     o=link(name,data)
     for mat in dict.fromkeys(ms):data.materials.append(mat)
     for p,m,smooth in zip(data.polygons,ms,sm):
@@ -548,10 +453,20 @@ for piece in list(rig.children):
     scene.collection.objects.link(copy)
     copy.parent=rear
     copy.modifiers[0].object=rear
-aim(cam,(1.295,-5,.95),(1.295,0,.95))
+aim(cam,(1.295,-5,1.01),(1.295,0,1.01))
 cam.data.ortho_scale=3.94
 scene.render.resolution_x=2364
-scene.render.resolution_y=1296
+scene.render.resolution_y=1370
 scene.cycles.samples=12
 scene.render.filepath=str(assets/'Prowler.png')
+bpy.ops.render.render(write_still=True)
+
+# Close views for checking the print across the curve of the mask.
+scene.render.resolution_x=1440
+scene.render.resolution_y=800
+cam.data.ortho_scale=.63
+duplicate.location.x=.322
+duplicate.rotation_euler.z=-.69
+aim(cam,(.16,-5,1.68),(.16,0,1.68))
+scene.render.filepath=str(assets/'Prowler-mask.png')
 bpy.ops.render.render(write_still=True)
