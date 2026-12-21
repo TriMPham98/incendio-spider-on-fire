@@ -129,7 +129,8 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     // Twin bell towers, openwork crowns and crocketed corner pinnacles.
     const x = s * 11.6;
     masonry(x, 1.38, 12, 7.6, 36.62, 8, pearl);
-    for (const y of [2, 10.03, 21, 23.03, 36, 37.6]) box(x, y, 12, 8.2, 0.45, 8.6, ivory);
+    // Bands and courses stand proud of the wall, so they are solid: a climber steps out over them.
+    for (const y of [2, 10.03, 21, 23.03, 36, 37.6]) solid(x, y, 12, 8.2, 0.45, 8.6, ivory);
     for (const dx of [-3.5, 3.5])
       for (const z of [8, 16]) {
         solid(x + dx, 1.36, z, 1, 38.02, 1, ivory);
@@ -140,10 +141,15 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       // The tower is narrower in x than in z. Sills on the nave side start above the roof.
       const sill = i === 2 ? 27.4 : i === (s > 0 ? 3 : 1) ? 29 : 24;
       for (const offset of [-1.25, 1.25]) {
-        const px = x + Math.sin(a) * 3.86 + Math.cos(a) * offset;
-        const pz = 12 + Math.cos(a) * 4.06 - Math.sin(a) * offset;
+        // Nearly flush with the stone, so hands and feet on the wall stay in front of the glass.
+        const px = x + Math.sin(a) * 3.83 + Math.cos(a) * offset;
+        const pz = 12 + Math.cos(a) * 4.03 - Math.sin(a) * offset;
         lancet(px, sill, pz, 1.8, 35 - sill, a, gold);
         lancet(px, 11, pz, 1.8, 9, a, 0x498aed);
+        // The tracery stands 0.13 m proud: a climber's hands and feet rest on it, not behind the glass.
+        const nx = Math.round(Math.sin(a)), nz = Math.round(Math.cos(a));
+        for (const [y, h] of [[sill, 35 - sill], [11, 9]])
+          collider(px - nx * 0.015, y, pz - nz * 0.015, Math.abs(nz) * 2 + Math.abs(nx) * 0.23, h, Math.abs(nx) * 2 + Math.abs(nz) * 0.23);
       }
     }
     lancet(x, 3, 16.08, 3.8, 6, 0, gold);
@@ -299,11 +305,12 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     for (const dx of [-2.78, 0, 2.78]) {
       const x = s * 11.6 + dx;
       solid(x, 2, 16.2, 0.28, 35, 0.38, ivory);
-      for (const y of [1.97, 9.8, 20.97, 22.97, 35.7, 37.4]) box(x, y, 16.36, 0.61, 0.36, 0.56, trim);
+      for (const y of [1.97, 9.8, 20.97, 22.97, 35.7, 37.4]) solid(x, y, 16.36, 0.61, 0.36, 0.56, trim);
     }
     for (const y of [2.6, 10.5, 22.5, 36.5]) {
       box(s * 11.6, y, 12, 8.5, 0.14, 8.9, trim);
       box(s * 11.6, y + 0.14, 12, 8.4, 0.13, 8.8, ivory);
+      collider(s * 11.6, y, 12, 8.5, 0.27, 8.9);
     }
     for (let i = 0; i < 6; i++) {
       const y = 40 + i * 3.5;

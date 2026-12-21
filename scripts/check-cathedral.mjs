@@ -37,10 +37,10 @@ buildCathedral(scene, { box, inlay: box, solid, geo, beam, collider, pool() {} }
 
 const ray = new THREE.Raycaster(), from = new THREE.Vector3(), dir = new THREE.Vector3();
 // Distance the chest is behind the first drawn surface met on the way in along `into`.
-function buried(pos, into) {
+function buried(pos, into, dy = 0, ahead = 0) {
   dir.set(...into);
-  from.copy(pos).addScaledVector(dir, -3);
-  from.y += 1.1;
+  from.copy(pos).addScaledVector(dir, ahead - 3);
+  from.y += 1.1 + dy;
   ray.set(from, dir);
   const hit = ray.intersectObject(solids)[0];
   return hit ? Math.max(0, 3 - hit.distance) : 0;
@@ -58,7 +58,7 @@ let failed = false;
 function report(name, ok, text) { failed ||= !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${text}`); }
 
 // Hold W (north, -z) or S (south) into the stone; W also climbs.
-for (const [name, x, y, z, rise, into = -1] of [
+for (const [name, x, y, z, rise, into = -1, limbs = false] of [
   ['tower corner buttress', 15.1, 26, 17.6, 4],
   ['tower front shaft', 11.6, 26, 17.6, 4],
   ['facade pier', 5.6, 13, 16.6, 4],
@@ -66,20 +66,46 @@ for (const [name, x, y, z, rise, into = -1] of [
   ['side buttress', 15.45, 12, -2.6, 4],
   ['spire', 11.6, 42, 17, 5],
   ['tower corner, nave side', 15.1, 28, 6.2, 0, 1],
+  // Up the face between the shafts, over the string courses and bands.
+  ['tower face over the low bands', 10.2, 8, 17.6, 4, -1, true],
+  ['tower face over the mid bands', 13, 19, 17.6, 4, -1, true],
+  ['tower face over the crown bands', 10.2, 33, 17.6, 4, -1, true],
 ]) {
   const player = spawn([x, y, z], [0, 0, 4 * into]);
   const pos = player.object.position;
-  let deepest = 0, clung = false, top = y;
+  let deepest = 0, limbsDeep = 0, clung = false, top = y;
   key('keydown', into < 0 ? 'KeyW' : 'KeyS');
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < (limbs ? 300 : 150); i++) {
     player.update(1 / 60);
     clung ||= player.getNetworkState().cl;
     top = Math.max(top, pos.y);
     deepest = Math.max(deepest, buried(pos, [0, 0, into]));
+    // Hands and feet on the wall, from the knees to the head: a band or window in front of them shows as clipping.
+    if (limbs) for (const dy of [-0.6, -0.2, 0.2, 0.5]) limbsDeep = Math.max(limbsDeep, buried(pos, [0, 0, into], dy, 0.38));
   }
-  report(name, deepest < 0.05 && top - y >= rise, `sinks ${deepest.toFixed(2)} m, clung ${clung}, climbed ${(top - y).toFixed(1)} m, ends ${pos.toArray().map((n) => n.toFixed(1))}`);
+  report(name, deepest < 0.05 && top - y >= rise && (!limbs || limbsDeep < 0.06), `sinks ${deepest.toFixed(2)} m${limbs ? `, limbs ${limbsDeep.toFixed(2)} m` : ''}, clung ${clung}, climbed ${(top - y).toFixed(1)} m, ends ${pos.toArray().map((n) => n.toFixed(1))}`);
 }
 
+// Up the bell-tower front over its bands, sills and window frames: the body eases out and back in
+// without popping, and never stops dead under a lip.
+{
+  const player = spawn([10.2, 8, 17.4], [0, 0, 0]);
+  const pos = player.object.position;
+  key('keydown', 'KeyW');
+  let prevZ = null, prevY = null, pop = 0, stalls = 0, moving = false;
+  for (let i = 0; i < 480; i++) {
+    player.update(1 / 60);
+    if (!player.getNetworkState().cl) continue;
+    if (prevZ !== null) {
+      pop = Math.max(pop, Math.abs(pos.z - prevZ) * 60);
+      if (moving && pos.y - prevY < 0.01) stalls++;
+      moving ||= pos.y - prevY > 0.045; // up to climbing pace after the grab
+    }
+    prevZ = pos.z;
+    prevY = pos.y;
+  }
+  report('smooth climb up the tower front', pop < 3.5 && stalls === 0, `fastest in or out ${pop.toFixed(2)} m/s, ${stalls} stalled frames, reached y ${pos.y.toFixed(1)}`);
+}
 // Drop on the roof pitch: feet should rest on the copper.
 for (const x of [1, 4, 7, 10, 13, -5.5]) {
   const player = spawn([x, 36, -10], [0, 0, 0]);

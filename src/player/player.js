@@ -40,6 +40,7 @@ const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
 const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb steps out around
 const SIDE_CLEAR_MAX = 1.4; // deepest sideways protrusion (billboard/trim) to shimmy out around; deeper walls wrap an inner corner
 const CLEAR_SPEED = 6; // m/s sideways shimmy while stepping out around a protrusion
+const LEAN_AHEAD = 0.9, LEAN_MAX = 0.7, LEAN_MIN = 0.75; // m, m, m/s: easing out ahead of a shallow lip while climbing, and its slowest pace
 const REACH = 1.2; // how far past a protrusion the climb reaches back for the wall behind it
 const WRAP_MIN_DEPTH = 0.80; // min depth of an adjacent wall face to wrap around an outer building corner
 const WRAP_EXIT = 0.22; // m onto the new face past an outer corner edge
@@ -1582,16 +1583,28 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
 
   // Probe straight up across the body's wall-facing span to catch even thin architectural lips/cornices.
-  function probeOverhead(dist, normal) {
+  function probeOverhead(dist, normal, front = RADIUS - 0.03) {
     let best = null;
     _dir.set(0, 1, 0);
     for (let k = 0; k < 3; k++) {
-      const off = k === 0 ? RADIUS - 0.03 : k === 1 ? RADIUS * 0.5 : 0;
+      const off = k === 0 ? front : k === 1 ? RADIUS * 0.5 : 0;
       _probe.set(pos.x - normal.x * off, pos.y + HEIGHT - 0.04, pos.z - normal.z * off);
       const hit = grid.raycast(_probe, _dir, dist + 0.04);
       if (hit && hit.normal.y < -0.5 && (!best || hit.distance < best.distance)) best = hit;
     }
     return best;
+  }
+
+  // How far the body can move in toward the wall without its head going under a lip just above.
+  function overheadSlack(dist, normal) {
+    let slack = Infinity;
+    _dir.set(0, 1, 0);
+    for (const off of [RADIUS - 0.03, RADIUS + 0.2, RADIUS + 0.45, RADIUS + LEAN_MAX]) {
+      _probe.set(pos.x - normal.x * off, pos.y + HEIGHT - 0.04, pos.z - normal.z * off);
+      const hit = grid.raycast(_probe, _dir, dist + 0.04);
+      if (hit && hit.normal.y < -0.5) slack = Math.min(slack, Math.max(0, -clearance(hit.box, normal)));
+    }
+    return slack;
   }
 
   // Space on a wall: boost straight up it, or kick off it when steering away or short of headroom.
@@ -2943,7 +2956,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (clearLeft > 0) { // shimmy out around a sign / ledge lip before climbing on
       const step = Math.min(clearLeft, CLEAR_SPEED * dt);
       clearLeft -= step;
-      vel.set(0, 0, 0);
+      // Hold the climbing pace for afterwards, so a run of shallow bands is not a stop at each one.
+      if (clearLeft > 0.6) vel.set(0, 0, 0);
       if (moveBody(climbN.x * step, 0, climbN.z * step)) clearLeft = 0;
       wallN.copy(climbN);
       return;
@@ -2980,7 +2994,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
     const preHoriz = Math.hypot(vel.x, vel.z);
-    const contact = moveBody((vel.x - wallN.x * 0.5) * dt, vel.y * dt, (vel.z - wallN.z * 0.5) * dt);
+    const preX = vel.x, preY = vel.y, preZ = vel.z;
+    // Lean out ahead of a shallow lip coming up (a band, a sill, a window frame), timed to clear it
+    // as the head arrives, so a run of them reads as one deliberate line instead of a pop at each.
+    let lean = 0, hold = false;
+    if (wantY > 0.1 && vel.y > 0.3) {
+      const hit = probeOverhead(LEAN_AHEAD, climbN, RADIUS + EPS * 2);
+      const need = hit ? clearance(hit.box, climbN) + 0.01 : 0; // a hair over, so the head never brushes it
+      if (need > 0.01 && need <= LEAN_MAX) {
+        const eta = Math.max(dt, (hit.distance - 0.04) / vel.y - dt); // clear it a frame before the head arrives
+        lean = Math.min(need, Math.max(need / eta, LEAN_MIN) * dt);
+      }
+      hold = !!hit && need > -0.05 && need <= 0.01; // already just clear: don't press back under it
+    }
+    const push = lean > 0 || hold ? 0 : 0.5;
+    const contact = moveBody((vel.x - wallN.x * push) * dt + climbN.x * lean, vel.y * dt, (vel.z - wallN.z * push) * dt + climbN.z * lean);
 
     // Sideways blocker: shimmy out around shallow billboards/trim, or smoothly turn onto deep inside-corner walls
     if (sideBox) {
@@ -3000,6 +3028,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (need > 0 && need <= MAX_CLEAR) {
         wallN.copy(climbN);
         clearLeft = need;
+        vel.set(preX, preY, preZ); // the lip stopped the body, not the climb
         return;
       }
     }
@@ -3031,6 +3060,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
 
+    if (!contact && (lean > 0 || hold)) { wallN.copy(climbN); return; } // out for a lip just above, still in reach of the wall
     if (!contact) {
       if (wantY > 0.1 && wallBox?.spire && pos.y >= wallBox.spire.y - LIP - 0.35) {
         if (perchOnSpire(wallBox.spire, { dirX: -climbN.x, dirZ: -climbN.z })) return;
@@ -3068,8 +3098,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         }
       }
       if (gap < Infinity) {
-        const step = THREE.MathUtils.clamp(gap - RADIUS - EPS, -CLEAR_SPEED * dt, CLEAR_SPEED * dt);
-        if (Math.abs(step) > 1e-6) moveBody(_move.x * step, 0, _move.z * step);
+        // Settle back onto the face behind a lip, quick over a deep step, gentle over the last few centimetres.
+        let want = gap - RADIUS - EPS;
+        if (want > 0 && wantY > 0.1) want = Math.min(want, overheadSlack(LEAN_AHEAD, climbN)); // a lip just above: stay out for it
+        const speed = Math.min(CLEAR_SPEED, Math.abs(want) * 5 + 0.35);
+        const step = THREE.MathUtils.clamp(want, -speed * dt, speed * dt);
+        if (Math.abs(want) > 0.02) moveBody(_move.x * step, 0, _move.z * step); // the climb's own push closes a hair
         wallN.copy(climbN);
         return;
       }
