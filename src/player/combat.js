@@ -370,7 +370,7 @@ export function createCombat({
           }
         }
       }
-      audio?.webPull?.(style.audioProfile, 'cast');
+      audio?.webPull?.(style.lineAudio ?? style.audioProfile, 'cast');
     } else {
       // Soft-homing toward close target for crisp 3D melee feel
       const home = findMeleeTarget(ctx.pos, _aimFwd.x, _aimFwd.z, spec.range + 3.4);
@@ -435,7 +435,7 @@ export function createCombat({
     const fwdZ = Math.cos(attackFacing);
 
     if (spec.kind === 'pull') {
-      audio?.webPull?.(style.audioProfile, 'pull');
+      audio?.webPull?.(style.lineAudio ?? style.audioProfile, 'pull');
       pullChainTimer = PULL_CHAIN_WINDOW;
       if (pullTargetRef) {
         // Refresh pullTarget to current entity position

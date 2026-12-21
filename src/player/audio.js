@@ -482,7 +482,7 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
 
   // Mechanical wrist-shooter trigger: a dry little click, different hardware per character
   function wristClick(profile, pitch, vol, out, at = 0) {
-    const isNoir = profile === 'noir';
+    const isNoir = profile === 'noir' || profile === 'prowler'; // heavy hardware
     noiseShot(0.011, (isNoir ? 1900 : 2700) * jitter(0.12), isNoir ? 1000 : 1600, vol * 1.1, 1.9, at, 0, 'bandpass', 0.0012, out, true);
     tone('triangle', (isNoir ? 1150 : 1950) * pitch * jitter(0.08), (isNoir ? 620 : 1150) * pitch, vol * 0.7, 0.0015, 0.016, at, 0, out, {
       type: 'lowpass', f: 3200,
@@ -508,6 +508,7 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
   // dry: a little air weight, one focused sweep, one consonant, and the cord singing under it.
   function thwipWhip(profile, pitch, lvl, out, at = 0, opts = {}) {
     const { scale = 1.0, short = false, wet = 0.08 } = opts;
+    if (profile === 'prowler') { grappleShot(pitch, lvl * scale, out, at, wet); return; }
     const S = nextShot();
     const cap = (f) => Math.min(f, 3500);
     const dur = S.len * (short ? 0.75 : 1) * jitter(0.1);
@@ -530,6 +531,23 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     } else if (profile === 'incendio') {
       emberBurst(1, 0.04, 0.16 * v, at + 0.01, out, 0);
     }
+  }
+
+  // Prowler's gauntlet launcher: a pneumatic punch, then steel cable paying out off the spool.
+  function grappleShot(pitch, v, out, at, wet) {
+    bodyThud(118 * pitch * jitter(0.05), 44, 0.34 * v, 0.09, at, 0, out);
+    noiseShot(0.04, 900 * pitch, 260, 0.62 * v, 0.9, at, wet * 0.5, 'lowpass', 0.001, out, false);
+    noiseShot(0.17 * jitter(0.1), 1400 * pitch, 3100 * pitch, 0.5 * v, 6, at + 0.012, wet, 'bandpass', 0.006, out, true);
+    tone('sawtooth', 330 * pitch * jitter(0.05), 520 * pitch, 0.045 * v, 0.008, 0.16, at + 0.01, wet * 0.4, out, { type: 'lowpass', f: 1600 });
+  }
+
+  // The grapple's talons biting into stone or steel: a hard bright clank with a short ring.
+  function talonBite(level, weight, at, wet, out) {
+    const p = jitter(0.08);
+    noiseShot(0.022, 3300 * p, 2100, 0.75 * level, 2.6, at, wet, 'bandpass', 0.0008, out, true);
+    tone('triangle', 1760 * p, 1520 * p, 0.09 * level, 0.001, 0.12, at, wet, out, { type: 'bandpass', f: 1800, q: 3 });
+    tone('triangle', 2630 * p, 2380 * p, 0.05 * level, 0.001, 0.08, at + 0.002, wet, out, { type: 'bandpass', f: 2600, q: 3 });
+    noiseShot(0.1 + 0.05 * weight, 170, 60, (0.7 + 0.5 * weight) * level, 0.6, at, 0, 'lowpass', 0.003, out, false);
   }
 
   // ----------------------------------------------------------------- Web Shots
@@ -575,7 +593,7 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
     const lv = (zip ? 1.15 : 1) * (1 - 0.35 * far);
     const wet = 0.04 + 0.1 * far;
     const spot = panned(clamp(anchorPan * 0.6 + hand * 0.12, -0.65, 0.65), undefined, 0, LATCH);
-    webGrip(lv, weight, LATCH, wet, spot);
+    (profile === 'prowler' ? talonBite : webGrip)(lv, weight, LATCH, wet, spot);
     if (surfaces && anchor) contact(surfaces.wall(anchor), 0.6 * lv, spot, LATCH);
     if (weight > 0.25) strain(profile, weight, LATCH + 0.02);
   }
@@ -952,7 +970,7 @@ export function createAudio({ role = 'hero', surfaces = null } = {}) {
       wristClick(profile, pitch * 1.03, 0.18, outR, 0.018);
       thwipWhip(profile, pitch, 0.9, outL, 0.005, { scale: 0.92, wet: 0.1 });
       // Latch snap at the end of the cast
-      webGrip(0.75, 0.2, 0.075, 0.08, master);
+      (profile === 'prowler' ? talonBite : webGrip)(0.75, 0.2, 0.075, 0.08, master);
     } else {
       // Taut cord yank: rising rope-strain tension -> sharp whip-back snap + deep kinetic tug
       strain(profile, 0.9, 0);

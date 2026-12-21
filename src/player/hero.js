@@ -2317,6 +2317,8 @@ function updateContact(rig, dt, s, p) {
     h.w = rig._side;
   } else if (p.move === MOVE.SLIDE) hr.shape = 'splay';
   if (p.move !== MOVE.RUN_LEFT && p.move !== MOVE.RUN_RIGHT) rig._side = 0;
+  // Prowler fires his grapple from the gauntlet with a clenched fist, not the web-shooter sign.
+  const castShape = p.charId === 'prowler' ? 'fist' : 'thwip';
   if (p.aimL || p.aimR) {
     // thwip while the web projectile is in flight, then close into grip at anchor latch
     const latched = s.swingLatched ?? s.zipLatched;
@@ -2325,19 +2327,19 @@ function updateContact(rig, dt, s, p) {
       : p.jumpSpec
         ? (s.jump?.u ?? 0) < 0.12
         : (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
-    const grip = s.point && !p.atkSpec ? 'point' : cast ? 'thwip' : 'grip';
+    const grip = s.point && !p.atkSpec ? 'point' : cast ? castShape : 'grip';
     if (p.aimL) hl.shape = grip;
     if (p.aimR) hr.shape = grip;
   }
   if (s.zipping && !p.atkSpec && !s.point) {
     const cast = s.zipLatched === false || (s.zipLatched === undefined && (s.swingAge ?? 1) < 0.14);
     const released = s.zipReleased ?? (!cast && (s.zipLatchAge ?? Math.max(0, (s.swingAge ?? 0) - 0.10)) >= 0.46);
-    hl.shape = hr.shape = cast ? 'thwip' : released ? (p.charId === 'noir' ? 'loose' : 'blade') : 'grip';
+    hl.shape = hr.shape = cast ? castShape : released ? (p.charId === 'noir' ? 'loose' : 'blade') : 'grip';
   }
   if ((s.swingHop ?? 0) > 0.01 && !s.swinging && !p.atkSpec && !p.jumpSpec && !s.point) {
     const hopHand = s.swingHand === 0 ? 0 : 1;
-    if (hopHand === 1) hr.shape = 'thwip';
-    else hl.shape = 'thwip';
+    if (hopHand === 1) hr.shape = castShape;
+    else hl.shape = castShape;
   }
   // the hand holding the web line reaches along it (bodyContacts.js)
   c.webHand = s.swinging && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;

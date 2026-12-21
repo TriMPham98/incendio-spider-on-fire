@@ -67,6 +67,18 @@ export const WEB_SILK_STYLES = {
     wispAmp: 0.024,
     wispTurns: 2.1,
   },
+  // Not silk: a braided steel line fired from the gauntlet on a clawed grapple.
+  prowler: {
+    cable: true,
+    baseColor: [0.2, 0.19, 0.24],
+    sheenColor: [0.7, 0.52, 0.95],
+    radius: 0.011,
+    wispRadius: 0.004,
+    twist: 9.0,
+    roughness: 0.2,
+    wispAmp: 0,
+    wispTurns: 0,
+  },
   incendio: {
     baseColor: [0.91, 0.92, 0.95],
     sheenColor: [0.98, 0.97, 0.96],
@@ -81,6 +93,74 @@ export const WEB_SILK_STYLES = {
 
 export function getWebSilkStyle(charId) {
   return WEB_SILK_STYLES[charId] ?? WEB_SILK_STYLES.incendio;
+}
+
+/** Whether `charId` swings on a grapple cable instead of web silk: no splat, no silk mist. */
+export const isGrapple = (charId) => !!getWebSilkStyle(charId).cable;
+
+// ---------------------------------------------------------------------------
+// Grapple head: a steel spike with three hooked talons that fold back along it in
+// flight and spring open as it bites. Local +z points along the line, away from the hand.
+// ---------------------------------------------------------------------------
+const HOOK_SCALE = 1.5; // the head is about 0.3 m long, so it still reads at swinging range
+const HOOK_SEGS = 6;
+let hookParts = null;
+function getHookParts() {
+  if (hookParts) return hookParts;
+  const steel = new THREE.MeshStandardMaterial({ color: 0x2a2633, metalness: 0.7, roughness: 0.3, side: THREE.DoubleSide });
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.8, 0.25, 1.6) });
+  const shaft = new THREE.CylinderGeometry(0.016, 0.02, 0.15, 8).rotateX(Math.PI / 2).translate(0, 0, -0.085);
+  const nose = new THREE.ConeGeometry(0.02, 0.05, 8).rotateX(Math.PI / 2).translate(0, 0, 0.015);
+  const ring = new THREE.TorusGeometry(0.021, 0.0055, 6, 16).translate(0, 0, -0.13);
+  // One talon: out from the collar, then hooked back toward the line, tapering to a point.
+  const talon = createSilkTubeGeometry(HOOK_SEGS, 5);
+  const pts = [];
+  for (let i = 0; i <= HOOK_SEGS; i++) {
+    const t = i / HOOK_SEGS;
+    pts.push(new THREE.Vector3(0, 0.012 + 0.07 * Math.sin(t * 1.9), -0.1 * t * t + 0.02 * t));
+  }
+  writeSilkTube(talon, pts, HOOK_SEGS, 5, 0.009, (t) => 1.0 - 0.9 * t);
+  talon.computeBoundingSphere();
+  hookParts = { steel, glow, shaft, nose, ring, talon };
+  return hookParts;
+}
+
+function createGrappleHook(scene) {
+  const P = getHookParts();
+  const group = new THREE.Group();
+  group.add(new THREE.Mesh(P.shaft, P.steel), new THREE.Mesh(P.nose, P.steel), new THREE.Mesh(P.ring, P.glow));
+  const talons = [];
+  for (let k = 0; k < 3; k++) {
+    const spoke = new THREE.Group();
+    spoke.rotation.z = (k / 3) * Math.PI * 2;
+    const hinge = new THREE.Group();
+    hinge.position.z = -0.03;
+    hinge.add(new THREE.Mesh(P.talon, P.steel));
+    spoke.add(hinge);
+    group.add(spoke);
+    talons.push(hinge);
+  }
+  group.scale.setScalar(HOOK_SCALE);
+  group.visible = false;
+  scene.add(group);
+  const _q = new THREE.Quaternion();
+  const _z = new THREE.Vector3(0, 0, 1);
+  const _dir = new THREE.Vector3();
+  return {
+    group,
+    /** Tip at `tip`, pointing from `from` to `tip`; `open` 0 folded, 1 biting. */
+    place(tip, from, open) {
+      _dir.subVectors(tip, from);
+      if (_dir.lengthSq() < 1e-8) return;
+      _dir.normalize();
+      group.quaternion.copy(_q.setFromUnitVectors(_z, _dir));
+      group.position.copy(tip);
+      for (const h of talons) h.rotation.x = -(1 - open) * 0.7;
+      group.visible = true;
+    },
+    hide() { group.visible = false; },
+    dispose() { scene.remove(group); },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +494,9 @@ function makeMainProfile(extend, tension) {
   };
 }
 
+// Even steel line with a short taper where it leaves the launcher.
+const cableProfile = (t) => (t < 0.04 ? 0.6 + 10 * t : 1.0);
+
 function wispProfile(t) {
   return Math.sin(Math.PI * t) * 0.85 + 0.15;
 }
@@ -458,6 +541,7 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
 
   const wispPath = [];
   for (let i = 0; i <= segs; i++) wispPath.push(new THREE.Vector3());
+  const hook = createGrappleHook(scene);
 
   const _dir = new THREE.Vector3();
   const _u = new THREE.Vector3();
@@ -470,6 +554,7 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
   function setVisible(vis) {
     mainMesh.visible = vis;
     wispMesh.visible = vis;
+    if (!vis) hook.hide();
     if (rootMeshes) {
       for (let r = 0; r < ROOT_STRANDS; r++) rootMeshes[r].visible = vis;
     }
@@ -495,8 +580,8 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
     const radius = st.radius;
     const wispR = st.wispRadius;
 
-    // 1. Main braided tensile cord
-    writeSilkTube(mainGeo, pts, segs, MAIN_SIDES, radius, makeMainProfile(extend, tension));
+    // 1. Main braided tensile cord (a plain steel line behind a grapple)
+    writeSilkTube(mainGeo, pts, segs, MAIN_SIDES, radius, st.cable ? cableProfile : makeMainProfile(extend, tension));
     const mu = mainMat.uniforms;
     mu.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
     mu.uSheenColor.value.set(st.sheenColor[0], st.sheenColor[1], st.sheenColor[2]);
@@ -508,6 +593,19 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
     mu.uOpacity.value = opacity;
     mu.uNominalRadius.value = radius;
     mainMesh.visible = opacity > 0.01;
+
+    if (st.cable) {
+      // The head rides the end of the line and bites a few centimetres in once it lands.
+      wispMesh.visible = false;
+      if (rootMeshes) for (let r = 0; r < ROOT_STRANDS; r++) rootMeshes[r].visible = false;
+      if (opacity < 0.3) { hook.hide(); return; }
+      const open = THREE.MathUtils.smoothstep(extend, 0.9, 1.0);
+      _dir.subVectors(pts[segs], pts[Math.max(0, segs - 3)]).normalize();
+      _rootEnd.copy(pts[segs]).addScaledVector(_dir, 0.04 * open);
+      hook.place(_rootEnd, pts[Math.max(0, segs - 3)], open);
+      return;
+    }
+    hook.hide();
 
     // 2. Companion gossamer wisp spiraling organically around the primary cord
     _dir.subVectors(pts[segs], pts[0]);
@@ -609,6 +707,7 @@ export function createWebStrand(scene, { segs = WEB_SEGMENTS, withRoots = true }
 
   function dispose() {
     scene.remove(mainMesh, wispMesh);
+    hook.dispose();
     mainGeo.dispose();
     wispGeo.dispose();
     mainMat.dispose();
@@ -829,9 +928,10 @@ export function createWebSplatPool(scene, poolSize = 6, grid = null) {
    * Returns a handle index so the caller can unpin it when the web releases.
    */
   function spawn(pos, normal, { charId = 'peter', scale = 1.0, life = 4.5, pinned = true, loose = false } = {}) {
+    const st = getWebSilkStyle(charId);
+    if (st.cable) return -1; // the grapple head marks the anchor itself
     const idx = cursor++ % poolSize;
     const s = slots[idx];
-    const st = getWebSilkStyle(charId);
 
     if (normal && normal.lengthSq() > 0.25) _n.copy(normal).normalize();
     else _n.set(0, 1, 0);
@@ -987,7 +1087,9 @@ export function createWebMistPool(scene, maxParticles = 72) {
   /**
    * Emit pressurized web-fluid spray mist from the wrist web-shooter nozzle.
    */
-  function emitMuzzle(origin, dir, baseVel = null, count = 12) {
+  // A grapple (`charId`) fires dry and bites without a splash.
+  function emitMuzzle(origin, dir, baseVel = null, count = 12, charId = null) {
+    if (isGrapple(charId)) return;
     buildBasis(dir);
     const bvx = baseVel ? baseVel.x * 0.45 : 0;
     const bvy = baseVel ? baseVel.y * 0.45 : 0;
@@ -1023,7 +1125,8 @@ export function createWebMistPool(scene, maxParticles = 72) {
   /**
    * Emit silk fluid splash & surface dust when the web impacts the wall/roof.
    */
-  function emitImpact(origin, normal, count = 14) {
+  function emitImpact(origin, normal, count = 14, charId = null) {
+    if (isGrapple(charId)) return;
     buildBasis(normal || _d.set(0, 1, 0));
     for (let k = 0; k < count; k++) {
       const i = cursor++ % maxParticles;
@@ -1238,6 +1341,9 @@ export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS, 
       geo,
       mat,
       mesh,
+      hook: createGrappleHook(scene),
+      reel: false,
+      carry: new THREE.Vector3(),
       base,
       cur,
       vel: new THREE.Vector3(),
@@ -1273,6 +1379,10 @@ export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS, 
     tr.radius = st.radius * 0.92;
     tr.seed = Math.random() * 20;
     tr.active = true;
+    // A grapple lets go and winds back into the gauntlet, travelling on with the hand.
+    tr.reel = !!st.cable;
+    tr.carry.copy(handVel);
+    if (tr.reel) tr.dur = Math.min(dur, 0.3);
 
     const u = tr.mat.uniforms;
     u.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);
@@ -1294,9 +1404,14 @@ export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS, 
       if (tr.age >= tr.dur) {
         tr.active = false;
         tr.mesh.visible = false;
+        tr.hook.hide();
         continue;
       }
       const u = tr.age / tr.dur;
+      if (tr.reel) {
+        reelIn(tr, u, dt);
+        continue;
+      }
       // Air drag slows the detached silk whip, gravity pulls it downward
       const dragK = Math.exp(-3.5 * dt);
       tr.vel.x *= dragK;
@@ -1364,9 +1479,27 @@ export function createDetachedWebPool(scene, poolSize = 3, segs = WEB_SEGMENTS, 
     }
   }
 
+  // The free end races back toward the hand, the slack line sagging as it goes.
+  function reelIn(tr, u, dt) {
+    const wound = u * u * (3 - 2 * u);
+    for (let j = 0; j <= segs; j++) tr.base[j].addScaledVector(tr.carry, dt);
+    const hand = tr.base[0];
+    for (let j = 0; j <= segs; j++) {
+      const t = j / segs;
+      tr.cur[j].lerpVectors(hand, tr.base[j], 1 - wound);
+      tr.cur[j].y = Math.max(0.03, tr.cur[j].y - 0.6 * Math.sin(Math.PI * t) * wound * (1 - wound));
+    }
+    writeSilkTube(tr.geo, tr.cur, segs, WISP_SIDES, tr.radius, cableProfile);
+    tr.mat.uniforms.uNominalRadius.value = tr.radius;
+    tr.mat.uniforms.uOpacity.value = 0.95;
+    if (tr.cur[segs].distanceToSquared(hand) > 0.04) tr.hook.place(tr.cur[segs], tr.cur[Math.max(0, segs - 3)], 0);
+    else tr.hook.hide();
+  }
+
   function dispose() {
     for (const tr of trails) {
       scene.remove(tr.mesh);
+      tr.hook.dispose();
       tr.geo.dispose();
       tr.mat.dispose();
     }

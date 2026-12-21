@@ -1452,19 +1452,19 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (muzzlePending) {
       muzzlePending = false;
       _d.subVectors(anchorSurface, _s);
-      webMist.emitMuzzle(_s, _d, shotVel, 12);
+      webMist.emitMuzzle(_s, _d, shotVel, 12, charId);
       if (zipping) {
         const otherHand = handObjs[1 - swingHand] || handObjs[0];
         otherHand.getWorldPosition(_s2);
         _d.subVectors(anchorSurface, _s2);
-        webMist.emitMuzzle(_s2, _d, shotVel, 10);
+        webMist.emitMuzzle(_s2, _d, shotVel, 10, charId);
       }
     }
 
     // Trigger flush surface web splat + silk splash at the exact latch moment
     if (!impactSpawned && latched) {
       impactSpawned = true;
-      if (anchorBox?.heli) webMist.emitImpact(anchorSurface, anchorNormal, 14); // no splat: it would be left hanging in the air
+      if (anchorBox?.heli) webMist.emitImpact(anchorSurface, anchorNormal, 14, charId); // no splat: it would be left hanging in the air
       else if (!isInSanctuary(anchorSurface)) {
         activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
           charId,
@@ -1472,7 +1472,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
           life: 4.6,
           pinned: true,
         });
-        webMist.emitImpact(anchorSurface, anchorNormal, 14);
+        webMist.emitImpact(anchorSurface, anchorNormal, 14, charId);
       }
     }
 

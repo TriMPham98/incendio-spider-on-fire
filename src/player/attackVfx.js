@@ -717,7 +717,7 @@ export function createAttackVfx(scene, grid = null) {
             if (!hObj) return;
             hObj.getWorldPosition(_start);
             _dir.subVectors(attack.target, _start);
-            pullMist.emitMuzzle(_start, _dir, null, 10);
+            pullMist.emitMuzzle(_start, _dir, null, 10, style.id);
           };
           if (style.webDual) {
             emitFrom(gauntlets[0]);
@@ -737,11 +737,11 @@ export function createAttackVfx(scene, grid = null) {
           lastPullLatchKey = pullKey;
           _nrm.subVectors(rootPos, attack.target).normalize();
           pullSplats.spawn(attack.target, _nrm, { charId: style.id, scale: 0.95, life: 1.6, pinned: false });
-          pullMist.emitImpact(attack.target, _nrm, 12);
+          pullMist.emitImpact(attack.target, _nrm, 12, style.id);
         }
         if (castFrac >= 0.9 && u < 0.88) {
           const silk = getWebSilkStyle(style.id);
-          snareGroup.visible = true;
+          snareGroup.visible = !silk.cable; // a grapple holds by its talons, not a wrap
           snareGroup.position.copy(attack.target);
           const tighten = Math.min(1, (u - pullPeak * 0.6) / 0.2);
           const s = 1.15 - tighten * 0.25;
@@ -824,12 +824,12 @@ export function createAttackVfx(scene, grid = null) {
           if (h0) {
             h0.getWorldPosition(_start);
             _dir.subVectors(env.a, _start);
-            pullMist.emitMuzzle(_start, _dir, _rootVel, 9);
+            pullMist.emitMuzzle(_start, _dir, _rootVel, 9, jStyle.id);
           }
           if (dual && h1) {
             h1.getWorldPosition(_start);
             _dir.subVectors(env.b, _start);
-            pullMist.emitMuzzle(_start, _dir, _rootVel, 9);
+            pullMist.emitMuzzle(_start, _dir, _rootVel, 9, jStyle.id);
           }
         }
         if (ju < 0.36) {
@@ -838,10 +838,10 @@ export function createAttackVfx(scene, grid = null) {
           if (ju >= 0.10 && jKey !== lastJumpWebLatchKey) {
             lastJumpWebLatchKey = jKey;
             pullSplats.spawn(env.a, env.nA, { charId: jStyle.id, scale: 0.85, life: 2.2, pinned: false });
-            pullMist.emitImpact(env.a, env.nA, 10);
+            pullMist.emitImpact(env.a, env.nA, 10, jStyle.id);
             if (dual) {
               pullSplats.spawn(env.b, env.nB, { charId: jStyle.id, scale: 0.85, life: 2.2, pinned: false });
-              pullMist.emitImpact(env.b, env.nB, 10);
+              pullMist.emitImpact(env.b, env.nB, 10, jStyle.id);
             }
           }
         } else if (jKey !== lastJumpWebReleaseKey) {

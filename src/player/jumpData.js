@@ -213,8 +213,6 @@ export const JUMP_PROFILES = {
   },
 };
 
-JUMP_PROFILES.prowler = { ...JUMP_PROFILES.noir, id: 'prowler' };
-
 export function getJumpProfile(charId) {
   return JUMP_PROFILES[charId] ?? JUMP_PROFILES.incendio;
 }
@@ -986,6 +984,28 @@ export const JUMP_TRICKS = {
       { t: 1.0, lArm: -1.9, rArm: -1.6, lArmZ: -0.45, rArmZ: 0.5, lFore: -0.5, rFore: -0.6, lLeg: -0.75, rLeg: -0.2, lKnee: 1.2, rKnee: 0.6, lFoot: 0.2, rFoot: 0.25, lean: 0.12 },
     ],
   },
+};
+
+// Prowler shares the weighted vault poses, but owns the trick IDs sent to
+// the HUD and to other players, including manual directional tricks.
+function prowlerTrick(source) {
+  const id = source.replace(/^noir_/, 'prowler_');
+  JUMP_TRICKS[id] = { ...JUMP_TRICKS[source], id, char: 'prowler' };
+  return id;
+}
+const heavy = JUMP_PROFILES.noir;
+JUMP_PROFILES.prowler = {
+  ...heavy, id: 'prowler', airLabel: 'Talon Rise',
+  groundHops: heavy.groundHops.map(prowlerTrick),
+  chargeTrick: prowlerTrick(heavy.chargeTrick),
+  chainTricks: heavy.chainTricks.map(prowlerTrick),
+  manualTricks: heavy.manualTricks.map(prowlerTrick),
+  airTricks: heavy.airTricks.map(prowlerTrick),
+  reverseTrick: prowlerTrick(heavy.reverseTrick),
+  wallTricks: heavy.wallTricks.map(prowlerTrick),
+  swingTricks: heavy.swingTricks.map(prowlerTrick),
+  leapTrick: prowlerTrick(heavy.leapTrick),
+  springTrick: prowlerTrick(heavy.springTrick),
 };
 
 export function getJumpTrick(trickId) {

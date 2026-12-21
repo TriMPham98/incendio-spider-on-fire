@@ -115,9 +115,10 @@ export const CHARACTER_STYLES = {
   prowler: {
     id: 'prowler', name: 'Prowler', accent: '#bb78ff', accentCss: '#bb78ff', secondaryCss: '#edcaff',
     primaryHex: 0xb347ff, secondaryHex: 0x7037bf, accentHex: 0xff9fff,
-    webCoreHex: 0xf6dfff, webGlowHex: 0xb12aff, webDual: true, webElectric: true,
-    webSpiral: false, webThick: 1.2, particleRgb: [0.72, 0.18, 1], particleAltRgb: [1, 0.53, 1],
-    audioProfile: 'noir',
+    // One grapple cable from the right gauntlet, not twin webs.
+    webCoreHex: 0x3a3346, webGlowHex: 0xb12aff, webDual: false, webElectric: false,
+    webSpiral: false, webThick: 1.0, particleRgb: [0.72, 0.18, 1], particleAltRgb: [1, 0.53, 1],
+    audioProfile: 'noir', lineAudio: 'prowler',
     reticle: { shape: 'brackets', color: '#cf86ff', lock: '#ffadff', glow: true },
   },
   incendio: {

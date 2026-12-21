@@ -652,7 +652,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
           muzzlePending = false;
           primaryHand.getWorldPosition(_s);
           _d.subVectors(finalAnchor, _s);
-          webMist.emitMuzzle(_s, _d, vel, 10);
+          webMist.emitMuzzle(_s, _d, vel, 10, skin.wanted);
         }
         if (!impactSpawned && extend >= 1) {
           impactSpawned = true;
@@ -666,7 +666,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
             pinned: true,
             loose: true,
           });
-          webMist.emitImpact(finalAnchor, _an, 12);
+          webMist.emitImpact(finalAnchor, _an, 12, skin.wanted);
         }
         lastPathLen = updateStrand(primaryHand, strand1, path, 0, 0);
         if (zipping) {

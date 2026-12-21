@@ -55,15 +55,20 @@ def finish(name,color,metal=0,rough=.48,glow=0):
 
 suit=finish('Ballistic knit',(.031,.017,.067),.06,.64)
 mask=finish('Amethyst',(.224,.064,.41),.12)
-silk=finish('Midnight mantle',(.045,.019,.086),.12,.56)
+silk=finish('Midnight mantle',(.03,.017,.064),.1,.58)
 silk.use_backface_culling=False
-plate=finish('Anodized violet',(.221,.109,.394),.38,.36)
+plate=finish('Anodized violet',(.1,.045,.19),.38,.36)
+scarf=finish('Wool scarf',(.013,.01,.02),.02,.82)
+stiff=finish('Stiffened collar',(.016,.011,.026),.12,.46)
+leather=finish('Boot leather',(.012,.01,.016),.12,.3)
+claw=finish('Talons',(.007,.006,.01),.82,.18)
+stud=finish('Brass studs',(.42,.29,.1),.9,.3)
 black=finish('Carbon',(.009,.006,.014),.14)
 metal=finish('Gunmetal',(.047,.041,.062),.64,.36)
 rim=finish('Brushed edges',(.136,.122,.158),.72,.34)
 light=finish('Plasma',(.46,.001,1),.15,.3,2.8)
-lens=finish('Lenses',(.94,.95,1),0,.23,1.1)
-mark=finish('Crest',(.27,.146,.355),.28)
+lens=finish('Lenses',(.94,.95,1),0,.23,2)
+mark=finish('Crest',(.25,.075,.45),.22)
 
 # Tiled halftone pigment on the crest and collar, packed for both GLB and Blender.
 dots = bpy.data.images.new('Screen print', width=64, height=64, alpha=False)
@@ -129,7 +134,7 @@ def add(group,mat,verts,faces,weights,smooth=True):
     sm.extend([smooth]*len(faces))
 
 for name,(verts,faces,weights) in parts.items():
-    add('Body' if name!='HANDS' else 'Gloves',suit if name!='HANDS' else metal,verts,faces,weights)
+    add('Body' if name!='HANDS' else 'Gloves',suit if name!='HANDS' else black,verts,faces,weights)
 torso=BVHTree.FromPolygons(*parts['TORSO'][:2])
 def chest(x,z):
     p,_,idx,_=torso.ray_cast((x,-.4,z),(0,1,0))
@@ -213,10 +218,11 @@ for s in (-1,1):
 for s in (-1,1):
     edge=[(0,1.916),(.092,1.735),(.213,1.825),(.104,1.567),(0,1.548)]
     def collar(x,z):return .124-.42*abs(x)+.24*(z-1.56)
-    for mat,dy in [(mark,0),(black,.009)]:
+    for mat,dy in [(stiff,0),(black,.009)]:
         applique('Mantle crown',mat,'Spine2',[(s*x,z) for x,z in edge],lambda x,z:((x,collar(x,z)+dy,z),None),1)
     rows=[[(s*x,collar(x,z)+dy,z) for x,z in edge] for dy in [0,.009]]
     surface('Mantle crown',black,'Spine2',rows,caps=False,smooth=False)
+# Thick wound scarf up to the chin.
 for i in range(4):
     rows=[]
     for j in range(13):
@@ -224,20 +230,27 @@ for i in range(4):
         row=[]
         for k in range(52):
             t=k*pi/26
-            r=.153-i*.006+.017*cos(a)
-            row.append((r*cos(t),.018+.86*r*sin(t),1.515+i*.028+.022*sin(a)+.026*sin(t)+.006*cos(2*t+i)))
+            r=.15-i*.007+.023*cos(a)
+            row.append((r*cos(t),.018+.86*r*sin(t),1.512+i*.031+.027*sin(a)+.026*sin(t)+.008*cos(2*t+i)))
         rows.append(row)
-    surface('Neck wraps',black if i==1 else silk,'Spine2',rows,caps=False)
+    surface('Neck wraps',scarf,'Spine2',rows,caps=False)
 
-# Split bat-shaped chest plate fitted to the weighted surface.
-outline=[(0,1.491),(.059,1.50),(.094,1.493),(.12,1.474),(.13,1.45),(.126,1.43),(.105,1.409),(.1,1.431),(.084,1.44),(.061,1.436),(.043,1.419),(.038,1.403),(.046,1.392),(.071,1.375),(.066,1.361),(.044,1.35),(.043,1.37),(.028,1.377),(0,1.377)]
-def insignia(x,z):
-    p,idx=chest(x,z)
-    w={}
-    for k in parts['TORSO'][1][idx]:
-        for b,v in parts['TORSO'][2][k].items():w[b]=w.get(b,0)+v/3
-    return (x,p.y-.005,z),w
-applique('Breastplate',mark,'Spine2',outline+[(-x,z) for x,z in outline[-2:0:-1]],insignia)
+# Chest graphics fitted to the weighted surface.
+def insignia(pad):
+    def project(x,z):
+        p,idx=chest(x,z)
+        w={}
+        for k in parts['TORSO'][1][idx]:
+            for b,v in parts['TORSO'][2][k].items():w[b]=w.get(b,0)+v/3
+        return (x,p.y-pad,z),w
+    return project
+# A printed violet yoke across the chest carries the dark bat crest.
+yoke=[(0,1.5),(.1,1.5),(.15,1.49),(.168,1.45),(.165,1.4),(.15,1.36),(.115,1.33),(.06,1.305),(0,1.295)]
+applique('Breastplate',mark,'Spine2',yoke+[(-x,z) for x,z in yoke[-2:0:-1]],insignia(.006),4)
+# Two dark crescents sweep up from the sternum toward the shoulders.
+crescent=[(.03,1.37),(.05,1.4),(.085,1.418),(.125,1.42),(.155,1.405),(.125,1.405),(.095,1.395),(.07,1.375),(.058,1.35),(.04,1.345)]
+for s in (-1,1):
+    applique('Breastplate',black,'Spine2',[(s*x,z) for x,z in crescent],insignia(.01),4)
 
 # Utility belt with segmented keeper loops.
 loft('Belt',black,'Spine',[(z,w,d,.009) for z,w,d in [(1.085,.126,.105),(1.091,.14,.11),(1.144,.135,.106),(1.15,.124,.1)]],power=.82)
@@ -247,17 +260,6 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     for x in (.079,.113):
         box('Belt',metal,'Spine',(s*x,-.093+(x-.079)*.93,1.115),(.025,.026,.07))
     box('Belt',metal,'Spine',(s*.14,.013,1.116),(.032,.078,.066))
-    # Four overlapping bands of shoulder armour in the arm's rest frame.
-    for j in range(4):
-        x=.116+j*.049
-        rows=[]
-        for a,dr in [(0,-.003),(.06,0),(.3,0),(.55,0),(.91,0),(1,-.003)]:
-            r=.099-.19*(x+a*.05-.224)**2*20+dr
-            if j==0:r-=.022*(1-a)**2
-            rows.append([(s*(x+a*.05),.031+r*sin(t),1.46+r*cos(t)) for t in [-1.66+k*3.32/24 for k in range(25)]])
-        if s<0:rows.reverse()
-        surface('Pauldrons',plate,side+'Arm',rows,False,False)
-
     arm=side+'ForeArm'
     def barrel(m,a,b,r,q):
         profile=[(s*z,w,w,.035) for z,w in [(a,r*.95),(a+.004,r),(b-.004,q),(b,q*.95)]]
@@ -266,6 +268,7 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     for a,r in [(.457,.083),(.668,.071)]:
         barrel(metal,a,a+.023,r,r)
         barrel(rim,a+.004,a+.009,r+.001,r+.001)
+    barrel(black,.69,.716,.066,.056)
     for k in range(12):
         a=2*pi*k/12
         def tube(m,u,v,r):
@@ -277,40 +280,51 @@ for s,side in [(1,'Left'),(-1,'Right')]:
             surface('Bracers',m,arm,sections)
         tube(metal,.476,.674,.013)
         tube(black,.49,.557,.015)
-        tube(light,.5,.544,.0155)
+        tube(light,.499,.518,.0155)
+        tube(light,.525,.544,.0155)
         tube(rim,.567,.575,.0145)
         tube(rim,.589,.594,.0145)
         for x,r in [(.468,.082),(.68,.071)]:
             drum('Bracers',rim,arm,(s*x,.035+r*cos(a),1.459+r*sin(a)),.005,.009,'x',8)
     hand=side+'Hand'
-    box('Gloves',metal,hand,(s*.766,.039,1.478),(.091,.092,.021))
-    for dx in (.74,.79):
-        for dy in (.008,.07):
-            drum('Gloves',rim,hand,(s*dx,dy,1.49),.004,.005,n=8)
+    # Armoured back of the hand, a raised plate over each knuckle and brass rivets.
+    box('Gloves',metal,hand,(s*.766,.039,1.479),(.088,.09,.022))
+    box('Gloves',black,hand,(s*.744,.039,1.492),(.04,.07,.008))
+    for dx in (.735,.792):
+        for dy in (.004,.074):
+            drum('Gloves',stud,hand,(s*dx,dy,1.491),.0045,.006,n=8)
+    for finger in ['Index','Middle','Ring','Pinky']:
+        k=rest[hand+finger+'1'][0]
+        box('Gloves',metal,hand,(k.x-s*.004,k.y,k.z+.014),(.026,.019,.012))
+        drum('Gloves',stud,hand,(k.x-s*.004,k.y,k.z+.021),.004,.005,n=8)
     for finger in ['Index','Middle','Ring','Pinky','Thumb']:
         for j in range(1,4):
             n=hand+finger+str(j)
             start=rest[n][0]
             vec=start-rest[n[:-1]+'2'][0] if j==3 else rest[n[:-1]+str(j+1)][0]-start
-            if j==3:vec=vec.normalized()*.052
             d=vec.normalized()
             cross=d.cross(Vector((0,0,1))).normalized()
             up=cross.cross(d)
+            if j<3:
+                # Glove segment under a hinged armour scale.
+                rows=[[start+vec*f+cross*r*cos(t)+up*(.002+r*sin(t)) for t in [i*pi/4 for i in range(8)]] for f,r in [(0,.0095),(.1,.0122),(.9,.0115),(1,.0095)]]
+                surface('Gloves',black,n,rows)
+                rows=[[start+vec*f+cross*r*cos(t)+up*(.003+r*.95*sin(t)) for t in [i*pi/8 for i in range(9)]] for f,r in [(.06,.0138),(.94,.0128)]]
+                surface('Gloves',metal,n,rows,closed=False,caps=False,smooth=False)
+                continue
+            # Long faceted talon hooked toward the palm, flattened into a blade.
             rows=[]
-            for f,r in [(0,.009),(.12,.012),(.82,.011 if j<3 else .004),(1,.009 if j<3 else .0006)]:
-                c=start+vec*f+up*(.003-(.025*f*f if j==3 else 0))
-                rows.append([c+cross*r*cos(t)+up*r*sin(t) for t in [i*pi/4 for i in range(8)]])
-            surface('Gloves',metal if j<3 else rim,n,rows,smooth=False)
+            for f,w,h in [(0,.0098,.011),(.12,.0108,.0124),(.34,.0086,.0112),(.58,.006,.0088),(.8,.0032,.0054),(1,.0003,.0006)]:
+                c=start+d*(.095*f)+up*(.004-.04*f**2.2)
+                rows.append([c+cross*w*cos(t)+up*h*sin(t) for t in [i*pi/3 for i in range(6)]])
+            surface('Gloves',claw,n,rows,smooth=False)
 
     leg=side+'Leg'
     foot=side+'Foot'
     x=s*.072
-    loft('Greaves',metal,leg,[(.104,.047,.058,.023),(.154,.049,.062,.023),(.26,.07,.082,.026),(.34,.078,.083,.023),(.375,.071,.077,.022)],x,24,.78)
+    loft('Greaves',leather,leg,[(.104,.047,.058,.023),(.154,.049,.062,.023),(.26,.07,.082,.026),(.34,.078,.083,.023),(.375,.071,.077,.022)],x,24,.78)
     for z,w,d in [(.353,.08,.087),(.138,.057,.068)]:
-        loft('Greaves',black,leg,[(z+a,w*f,d*f,.024) for a,f in [(0,.96),(.004,1),(.029,1),(.033,.97)]],x,24,.78)
-    for m,scale,off in [(light,1,0),(black,.83,.004)]:
-        pt=[(0,.35),(.044,.31),(.034,.236),(0,.224),(-.034,.236),(-.044,.31)]
-        applique('Greaves',m,leg,[(x+dx*scale,.284+(z-.284)*scale) for dx,z in pt],lambda a,z:((a,-.065-off+.055*(.34-z)+2*(a-x)**2,z),None),2)
+        loft('Greaves',metal,leg,[(z+a,w*f,d*f,.024) for a,f in [(0,.96),(.004,1),(.029,1),(.033,.97)]],x,24,.78)
     for m,r,dx in [(black,.032,.048),(rim,.026,.056),(light,.018,.065)]:
         drum('Boots',m,foot,(x+s*dx,.02,.105),r,.019,'x')
     # Thick sole and instep. Split the toes at the ball for the crouch.
@@ -328,7 +342,7 @@ for s,side in [(1,'Left'),(-1,'Right')]:
         surface('Boots',m,weights,rows)
     shoe(black,[(-.014,.058,.132,-.055),(-.009,.063,.135,-.055),(.018,.063,.135,-.055),(.024,.058,.132,-.055)])
     shoe(light,[(.018,.062,.134,-.055),(.023,.062,.134,-.055)])
-    shoe(metal,[(.023,.063,.136,-.055),(.055,.063,.135,-.055),(.067,.061,.131,-.053),(.079,.057,.107,-.03),(.114,.054,.064,.017),(.145,.052,.06,.022)])
+    shoe(leather,[(.023,.063,.136,-.055),(.055,.063,.135,-.055),(.067,.061,.131,-.053),(.079,.057,.107,-.03),(.114,.054,.064,.017),(.145,.052,.06,.022)])
     for j in range(3):
         box('Boots',rim,foot,(x,-.113+j*.024,.08+j*.011),(.08,.024,.008))
 
