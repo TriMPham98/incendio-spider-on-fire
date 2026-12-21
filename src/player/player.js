@@ -340,7 +340,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     },
   };
   const ctx = {
-    pos, vel, colliders, grid, keys, camera,
+    pos, vel, colliders, grid, keys, camera, trafficCars,
     get tuck() { return rig.tuck ?? 0; },
     get counterReady() { return counterTime > 0; },
     consumeCounter() { counterTime = 0; },
@@ -783,7 +783,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       const car = b.vehicle;
       let enter = 0, exit = Infinity;
       for (const axis of ['x', 'z']) {
-        const rel = vel[axis] - (car?.axis === axis ? car.speed * car.dir : 0);
+        const rel = vel[axis] - (car?.[axis === 'x' ? 'vx' : 'vz'] ?? 0);
         const lo = b.min[axis] - RADIUS - pos[axis], hi = b.max[axis] + RADIUS - pos[axis];
         if (Math.abs(rel) < 0.001) { if (lo > 0 || hi < 0) exit = -1; continue; }
         enter = Math.max(enter, (rel > 0 ? lo : hi) / rel);
@@ -2039,7 +2039,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   function onLanding(hasInput = false) {
     const h = Math.hypot(vel.x, vel.z);
     const prof = skin.wanted || 'incendio';
-    if (groundBox?.vehicle && !hasInput) {
+    if (groundBox?.vehicle) {
+      const car = groundBox.vehicle;
+      car.panic = .68;
+      car.flash = .72;
+      car.honk = true;
+      if (hasInput) return;
       vel.x = vel.z = 0;
       audio.land(prof, impact, 'normal');
       return;
@@ -2383,7 +2388,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         });
         if (jr.jumped && grounded && groundBox?.vehicle) {
           const car = groundBox.vehicle;
-          vel[car.axis] += car.speed * car.dir;
+          vel.x += car.vx ?? (car.axis === 'x' ? car.speed * car.dir : 0);
+          vel.z += car.vz ?? (car.axis === 'z' ? car.speed * car.dir : 0);
           vel.y += 2.2;
           fovKick = Math.max(fovKick, 4.5);
           attackVfx.dustBurst(pos, _upVec, 0.85, 'land');
@@ -2426,6 +2432,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
             const rim = !jr.charging && recoverT <= 0 && tumbleT < 0 && !pointWanted && groundBox?.rim;
             rimRun.align(rim, pos, vel, _move);
             updateGroundVelocity(dt, hasInput, sprint);
+            if (groundBox?.vehicle && sprint && hasInput && !jr.charging && !sliding && tumbleT < 0) {
+              street.stride(groundBox.vehicle, dt);
+            }
             rimRun.guide(pos, vel, dt);
             if (hasInput || jr.charging || pointWanted || recoverT > 0 || tumbleT >= 0 || Math.hypot(vel.x, vel.z) > 0.3) stillT = 0;
             else findPerch(dt);
@@ -2651,6 +2660,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       else if (recoverT > 0) { moveId = MOVE.RECOVER; moveU = 1 - recoverT / recoverDur; }
       else if (sliding) moveId = MOVE.SLIDE;
       else if (grounded && jumpCtrl.charging) { moveId = MOVE.CHARGE; moveU = jumpCtrl.chargeVisual; }
+      else if (grounded && groundBox?.vehicle && !hasInput) moveId = MOVE.PERCH;
       else if (perching && grounded && Math.abs(perchGap) < (perchSpire ? 0.7 : 0.25)) moveId = MOVE.PERCH;
       else if (spireHang) moveId = MOVE.POST;
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
@@ -2658,6 +2668,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
     } else if (swing.line) {
       facing = lerpAngle(facing, swing.lineYaw, 1 - Math.exp(-dt * 5)); // a lazy turn on the line
+    } else if (moveId === MOVE.PERCH && groundBox?.vehicle) {
+      facing = lerpAngle(facing, groundBox.vehicle.yaw ?? facing, 1 - Math.exp(-dt * 10));
     } else if (moveId === MOVE.SKID) {
       facing = lerpAngle(facing, helicopter.heading, 1 - Math.exp(-dt * 14));
     } else if (moveId === MOVE.BAR) {

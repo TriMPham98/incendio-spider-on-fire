@@ -91,9 +91,10 @@ export function wetStreet(width, depth, wetness) {
 
 // Shared wet-road light footprints. One transparent draw for the whole fleet,
 // including contact shadows. The parked cars only contribute the shadow.
-export function vehicleSpill(cars, matrices, brakeColors) {
+export function vehicleSpill(cars, matrices, brakeColors, headColors) {
   const geometry = new THREE.PlaneGeometry(5, 15).rotateX(-Math.PI / 2).translate(0, 0.024, 2.5);
   geometry.setAttribute('tailIntensity', brakeColors);
+  geometry.setAttribute('beamIntensity', headColors);
   geometry.setAttribute(
     'driving',
     new THREE.InstancedBufferAttribute(
@@ -107,12 +108,15 @@ export function vehicleSpill(cars, matrices, brakeColors) {
     vertexShader: `
       attribute float driving;
       attribute vec3 tailIntensity;
+      attribute vec3 beamIntensity;
       varying vec2 pavement;
       varying float onRoad;
       varying float brake;
+      varying float highBeam;
       void main(){
         pavement=position.xz;
         onRoad=driving;
+        highBeam=beamIntensity.r;
         brake=step(2.,tailIntensity.r);
         gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
       }`,
@@ -120,6 +124,7 @@ export function vehicleSpill(cars, matrices, brakeColors) {
       varying vec2 pavement;
       varying float onRoad;
       varying float brake;
+      varying float highBeam;
       void main(){
         float z=pavement.y;
         float x=abs(pavement.x);
@@ -128,9 +133,10 @@ export function vehicleSpill(cars, matrices, brakeColors) {
         float beam=1.-smoothstep(.0,.38+.19*distanceAhead,abs(x-.68));
         float head=beam*smoothstep(1.98,2.66,z)*(1.-smoothstep(2.5,9.8,z));
         float tail=(1.-smoothstep(0.,.66,abs(x-.68)))*smoothstep(-5.,-2.2,z)*(1.-smoothstep(-2.3,-2.,z));
-        float light=(head*.31+tail*(.27+.52*brake))*onRoad;
+        float light=(head*.34*highBeam+tail*(.27+.52*brake))*onRoad;
         vec3 tint=z>0.?vec3(.92,.75,.48):vec3(.92,.016,.006);
-        gl_FragColor=vec4(mix(vec3(.002),tint,step(.001,light)),max(.7*shadow,light));
+        float alpha=max(.7*shadow,light);
+        gl_FragColor=vec4(mix(vec3(.002),tint,light/max(.001,alpha)),alpha);
       }`,
   });
   const spill = new THREE.InstancedMesh(geometry, material, cars.length);

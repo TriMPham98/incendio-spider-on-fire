@@ -520,7 +520,7 @@ async function bootWorld() {
   titleController?.setProgress(0.28, 'Building Midtown...');
   await yieldFrame();
 
-  const city = createCity(scene);
+  const city = createCity(scene, camera);
   cityRef = city;
   environment.setOccluders(city.colliders);
   cityAudio = createCityAudio({ city });

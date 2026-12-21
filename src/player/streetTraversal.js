@@ -27,7 +27,7 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
   }
   function addSolids(bounds, out) {
     for (const box of posts) if (box.intersectsBox(bounds)) out.push(box);
-    if (bounds.min.y > 1.9) return;
+    if (bounds.min.y > 3) return;
     for (const car of trafficCars) {
       if (!car.hidden && car.roof?.intersectsBox(bounds)) out.push(car.roof);
     }
@@ -109,10 +109,10 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
     let first = closeStart ? 0.11 : 0.27 + dt;
     for (const car of trafficCars) {
       const b = car.roof;
-      if (!b || car.hidden || b.max.y <= pos.y + 0.4 || b.max.y > pos.y + 1.9) continue;
+      if (!b || car.hidden || b.max.y <= pos.y + 0.4 || b.max.y > pos.y + 3) continue;
       if (pos.x < b.min.x - 12 || pos.x > b.max.x + 12 || pos.z < b.min.z - 12 || pos.z > b.max.z + 12) continue;
-      const vx = dir.x * speed - (car.axis === 'x' ? car.speed * car.dir : 0);
-      const vz = dir.z * speed - (car.axis === 'z' ? car.speed * car.dir : 0);
+      const vx = dir.x * speed - (car.vx ?? (car.axis === 'x' ? car.speed * car.dir : 0));
+      const vz = dir.z * speed - (car.vz ?? (car.axis === 'z' ? car.speed * car.dir : 0));
       let enter = 0, exit = Infinity;
       for (const axis of ['x', 'z']) {
         const v = axis === 'x' ? vx : vz;
@@ -133,6 +133,32 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
       b.clampPoint(grip, grip);
     }
     if (vehicle) begin(MOVE.VAULT, duration, 'Traffic vault');
+  }
+
+  // At the edge of a roof, take a short running hop if the current heading
+  // intersects another roof. Keep horizontal steering and collision response.
+  function stride(car, dt) {
+    if (Math.hypot(vel.x, vel.z) < 6) return;
+    const b = car.roof;
+    const x = pos.x + vel.x * .065, z = pos.z + vel.z * .065;
+    if (x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z) return;
+    let soonest = .58, lift = 0;
+    for (const next of trafficCars) {
+      if (next === car || next.hidden || !next.roof) continue;
+      const vx = vel.x - (next.vx || 0), vz = vel.z - (next.vz || 0);
+      const dx = next.x - pos.x, dz = next.z - pos.z;
+      const t = (dx*vx + dz*vz) / (vx*vx + vz*vz);
+      if (!(t >= .16 && t < soonest)) continue;
+      const roof = next.roof;
+      const tx = pos.x + vx*t, tz = pos.z + vz*t;
+      if (tx < roof.min.x+.25 || tx > roof.max.x-.25 || tz < roof.min.z+.25 || tz > roof.max.z-.25) continue;
+      const rise = roof.max.y - pos.y;
+      const vy = rise / t + .5 * GRAVITY * (t + dt);
+      if (vy <= 0 || vy > 10 || vy >= GRAVITY*t) continue;
+      soonest = t;
+      lift = vy;
+    }
+    if (lift) vel.y = lift;
   }
 
   function tryVault(dt) {
@@ -294,5 +320,5 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
     state.weight = weight;
     return true;
   }
-  return { step, addSolids, cancel, state, get active() { return !!move; }, get busy() { return !!move || !!chain; } };
+  return { step, stride, addSolids, cancel, state, get active() { return !!move; }, get busy() { return !!move || !!chain; } };
 }

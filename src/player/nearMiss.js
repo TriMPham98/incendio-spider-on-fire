@@ -40,7 +40,8 @@ export function createNearMiss({ pos, vel, cars, onWarn, onPass }) {
         const dx = car.x - pos.x, dz = car.z - pos.z;
         if (dx * dx + dz * dz > 900 || time - (recent.get(car) ?? -COOLDOWN) < COOLDOWN) continue;
         const along = car.speed * car.dir;
-        const vx = vel.x - (car.axis === 'x' ? along : 0), vz = vel.z - (car.axis === 'z' ? along : 0);
+        const vx = vel.x - (car.vx ?? (car.axis === 'x' ? along : 0));
+        const vz = vel.z - (car.vz ?? (car.axis === 'z' ? along : 0));
         const v2 = vx * vx + vz * vz;
         if (v2 < MIN_SPEED * MIN_SPEED) continue;
         const t = (dx * vx + dz * vz) / v2; // closest approach to the car's centre

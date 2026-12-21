@@ -71,7 +71,7 @@ export function laneCars(cars, random, { axis, street, side, minC, maxC, dir, co
 }
 
 // Sideways place in the lane. Depends on the road, not the clock, so a stopped car stays put.
-export const laneDrift = (c) => c.offset + 0.12 * Math.sin(c.coord * 0.045 + c.mood);
+export const laneDrift = (c) => (c.shift || 0) + c.offset + 0.12 * Math.sin(c.coord * 0.045 + c.mood);
 
 const gapTo = (c, ahead) => {
   const span = c.maxC - c.minC;
@@ -102,31 +102,138 @@ function heroAhead(c, heroes) {
   let nearest = Infinity;
   for (const h of heroes) {
     if (h.y > 1.6) continue; // over the roof, not in the way
-    const side = c.axis === 'x' ? h.z - c.z : h.x - c.x;
+    const dx = h.x - c.x, dz = h.z - c.z;
+    const side = c.curve ? dx * Math.cos(c.yaw) - dz * Math.sin(c.yaw) : c.axis === 'x' ? dz : dx;
     if (Math.abs(side) > halfW) continue;
-    const ahead = ((c.axis === 'x' ? h.x : h.z) - c.coord) * c.dir - halfL - HERO_CLEAR;
+    const along = c.curve ? dx * Math.sin(c.yaw) + dz * Math.cos(c.yaw) : (c.axis === 'x' ? dx : dz) * c.dir;
+    const ahead = along - halfL - HERO_CLEAR;
     if (ahead > -1.4 && ahead < LOOK_AHEAD) nearest = Math.min(nearest, Math.max(0, ahead));
   }
   return nearest;
 }
 
+// Splice a turning driver into the destination queue only when both gaps are clear.
+// The simulation reserves the exit immediately. Rendering follows a curved path to it.
+function turnRight(cars, c, i, crossing) {
+  const axis = c.axis === 'x' ? 'z' : 'x';
+  const dir = axis === 'z' ? c.dir : -c.dir;
+  const start = c.street + dir * 6.5;
+  let front = -1, back = -1, nearest = Infinity, behind = Infinity;
+  for (let j = 0; j < cars.length; j++) {
+    const a = cars[j];
+    if (!a.moving || a.patrol || a.axis !== axis || a.street !== crossing || a.dir !== dir) continue;
+    const d = (a.coord - start) * dir;
+    if (d >= 0 && d < nearest) { nearest = d; front = j; }
+    if (d < 0 && -d < behind) { behind = -d; back = j; }
+  }
+  if (nearest < 16 || behind < 15 || front < 0 || back < 0 || cars[back].leader !== front) return;
+  const tail = cars.find(a => a.moving && a.leader === i);
+  if (!tail || tail === c) return;
+  tail.leader = c.leader;
+  cars[back].leader = i;
+  c.leader = front;
+  const lane = cars[front];
+  c.curve = { start, from: c.coord, lateral: c.fixed + laneDrift(c) };
+  Object.assign(c, { axis, dir, street: crossing, fixed: lane.fixed, coord: start,
+    minC: lane.minC, maxC: lane.maxC, through: null, shift: 0, slope: 0, light: null });
+}
+
+export function roadPose(c, p) {
+  const alongX = c.axis === 'x';
+  const side = alongX ? 'z' : 'x';
+  p[c.axis] = c.coord;
+  p[side] = c.fixed + (c.moving ? laneDrift(c) : 0);
+  let yaw = alongX ? c.dir * Math.PI / 2 : c.dir > 0 ? 0 : Math.PI;
+  if (c.curve) {
+    const { start, from, lateral } = c.curve;
+    const u = Math.min(1, (c.coord - start) * c.dir / 5);
+    const v = 1 - u;
+    p[side] += (from - p[side]) * v * v;
+    p[c.axis] = lateral + (start + 5 * c.dir - lateral) * u * u;
+    yaw += Math.atan2(v, u);
+  } else if (c.moving) {
+    yaw += (alongX ? -1 : 1) * c.dir * Math.atan(c.slope || 0);
+  }
+  return yaw;
+}
+
+// A pair of patrol cars shares an independent queue in the avenue's outer lane.
+// They can pass a jam there and move back inside in long gaps.
+export function makePatrol(cars) {
+  const lane = [];
+  cars.forEach((c, i) => {
+    if (c.axis === 'z' && c.moving && c.dir === 1 && c.street === WORLD.streets[0]) lane.push(i);
+  });
+  if (lane.length < 6) return;
+  const pair = [lane[1], lane[Math.floor(lane.length / 2) + 1]];
+  for (const i of pair) {
+    const car = cars[i];
+    cars.find(a => a.leader === i).leader = car.leader;
+    Object.assign(car, { patrol: true, kind: 'police', isTaxi: false, cruise: 14,
+      color: 0x17223b, size: [1,1,1], shift: -4.6 });
+  }
+  cars[pair[0]].leader = pair[1];
+  cars[pair[1]].leader = pair[0];
+}
+
+// Cross streets have parked cars in the outside lane.
+function steer(cars, c, dt) {
+  const patrolLane = c.axis === 'z' && c.dir === 1 && c.street === WORLD.streets[0];
+  const nearCorner = WORLD.streets.some(x => Math.abs(x - c.coord) < 24);
+  let change = !patrolLane && c.axis === 'z' && !nearCorner && !c.curve &&
+    (c.kind === 'police' || c.mood < 1.2);
+  if (c.patrol) {
+    change = nearCorner || cars.some(a => a.moving && !a.patrol && a.axis === 'z' &&
+      a.dir === c.dir && a.street === c.street && (a.coord - c.coord + 428) % 400 < 64);
+  }
+  const outward = c.axis === 'z' ? -c.dir : c.dir;
+  // Steer by distance travelled so a stopped car cannot pivot in place.
+  // Yield in the current lane and wait for the crossing to stay clear.
+  const shift = c.shift || 0;
+  const yielding = c.yieldTime > 0;
+  const error = outward * (change ? 4.6 : 0) - shift;
+  const desired = yielding || c.curve ? 0 : THREE.MathUtils.clamp(error * .4, -.23, .23);
+  const travel = c.speed * dt;
+  const slope = THREE.MathUtils.damp(c.slope || 0, desired, yielding ? 1.4 : .65, travel);
+  c.slope = Math.abs(slope) < .0001 ? 0 : slope;
+  c.shift = shift + c.slope * travel;
+  c.signal = c.curve || c.turning ? 1 : !yielding && Math.abs(error) > .25 ? Math.sign(error * outward) : 0;
+}
+
 export function drive(cars, dt, time, heroes = null) {
   occupied.clear();
+  for (let i = 0; i < cars.length; i++) {
+    const c = cars[i];
+    if (!c.moving || !c.kind) continue;
+    if (c.curve && (c.coord - c.curve.start) * c.dir >= 5) c.curve = null;
+    c.heroDistance = heroAhead(c, heroes);
+    c.yieldTime = c.heroDistance < LOOK_AHEAD ? .55 : Math.max(0, (c.yieldTime || 0) - dt);
+    c.turning = false;
+    if (c.curve || c.yieldTime > 0 || c.tied > 0 || c.kind === 'bus' || c.kind === 'police') continue;
+    for (const cross of WORLD.streets) {
+      const d = (cross - c.coord) * c.dir;
+      if (d < 7 || d > 19 || (i + Math.floor(time / 36) + Number(cross > 0)) % 5) continue;
+      c.turning = true;
+      if (d <= 10 && c.speed > 2) turnRight(cars, c, i, cross);
+      break;
+    }
+  }
   for (const c of cars) {
     if (!c.moving) continue;
     for (const crossing of WORLD.streets) {
       const d = (crossing - c.coord) * c.dir;
-      if (d > -7 && d < STOP_LINE - 0.01) occupied.add(boxKey(c.axis, c.street, crossing));
+      if (!c.curve && d > -7 && d < STOP_LINE - 0.01) occupied.add(boxKey(c.axis, c.street, crossing));
     }
   }
   for (const c of cars) {
     if (!c.moving) continue;
     const ahead = cars[c.leader];
     const gap = gapTo(c, ahead);
+    const minGap = Math.max(MIN_GAP, 2.22 * ((c.size?.[2] ?? 1) + (ahead.size?.[2] ?? 1)) + .45);
     const cruise = c.cruise * (1 + 0.07 * Math.sin(time * 0.23 + c.mood));
     const follow = Math.max(0, gap - c.space - c.speed * c.headway);
     let target = Math.min(cruise, Math.sqrt(ahead.speed ** 2 + 7 * follow));
-    let limit = gap - MIN_GAP;
+    let limit = gap - minGap;
     const light = phase(c.axis, time);
     const turnedAmber = light === 1 && c.light !== 1;
     c.light = light;
@@ -144,7 +251,21 @@ export function drive(cars, dt, time, heroes = null) {
       limit = Math.min(limit, distance);
       target = Math.min(target, Math.sqrt(7 * Math.max(0, distance)));
     }
-    const hero = heroAhead(c, heroes);
+    const hero = c.kind ? c.heroDistance : heroAhead(c, heroes);
+    if (c.kind) {
+      steer(cars, c, dt);
+      if (c.curve || c.turning) target = Math.min(target, 6);
+      if (c.tied > 0) {
+        c.tied = Math.max(0, c.tied - dt);
+        target = 0;
+      }
+      if (c.panic > 0) {
+        c.panic -= dt;
+        target = Math.min(target, 2);
+      }
+      if (hero < 12 && !c.warned) c.flash = 0.72;
+      c.warned = hero < 12;
+    }
     if (hero < Infinity) {
       limit = Math.min(limit, hero);
       target = Math.min(target, Math.sqrt(7 * Math.max(0, hero - 1)));
@@ -155,14 +276,23 @@ export function drive(cars, dt, time, heroes = null) {
       c.wait += dt;
       if (c.wait < c.react) target = 0;
     } else c.wait = 0;
-    c.next = Math.max(0, Math.min(limit / dt, c.speed + c.accel * dt, Math.max(c.speed - 4.5 * dt, target)));
+    const decel = c.tied > 0 ? 18 : hero < 10 || c.panic > 0 ? 10 : 4.5;
+    c.next = Math.max(0, Math.min(limit / dt, c.speed + c.accel * dt, Math.max(c.speed - decel * dt, target)));
     // Easing off the throttle is not braking.
     c.braking = c.next < c.speed - 0.7 * dt || c.next < 0.3;
   }
   for (const c of cars) {
     if (!c.moving) continue;
     c.speed = c.next;
-    c.coord += c.dir * c.speed * dt;
+    // Advance by road distance, including the longer arc through a corner.
+    let travel = c.speed * dt;
+    if (c.curve) {
+      const u = (c.coord - c.curve.start) * c.dir / 5;
+      const a = (c.curve.from - c.fixed) * (1 - u);
+      const b = (c.curve.start + 5 * c.dir - c.curve.lateral) * u;
+      travel *= 2.5 / Math.hypot(a, b);
+    }
+    c.coord += c.dir * travel;
     if (c.coord > c.maxC) c.coord -= c.maxC - c.minC;
     if (c.coord < c.minC) c.coord += c.maxC - c.minC;
   }

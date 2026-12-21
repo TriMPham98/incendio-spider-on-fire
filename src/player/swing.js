@@ -1,3 +1,4 @@
+import { aimCar, pinCar } from './vehicleWeb.js';
 import * as THREE from 'three';
 import { GRAVITY, DRAG, applyDrag, airSteer } from './physics.js';
 import { WORLD, isInSanctuary } from '../world/config.js';
@@ -191,6 +192,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const downTarget = new THREE.Vector3();    // what a downward zip would hit now
   const downSurface = new THREE.Vector3();
   const downNormal = new THREE.Vector3(0, 1, 0);
+  let pinHeld = false, carFlight = 0;
+  const carStart = new THREE.Vector3();
   let downOK = false, downBox = null, downFloor = false;
   const _lead = new THREE.Vector3();
   let heliPull = GRAVITY; // m/s^2 downward on the way to the helicopter
@@ -1015,6 +1018,19 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     ramp = ramp * ramp * (3 - 2 * ramp);
     let tv = 0;
 
+    if (zipping && anchorBox?.vehicle) {
+      // Keep the line attached during the arc so braking and turns change the landing point.
+      if (latchAge <= h) {
+        carStart.copy(pos);
+        carFlight = Math.max(.42, d / 32);
+      }
+      const u = Math.min(1, latchAge / carFlight);
+      _p.lerpVectors(carStart, anchor, u);
+      _p.y += 4 * u * (1 - u) * Math.min(6, 2.1 + carFlight * 2);
+      vel.subVectors(_p, pos).divideScalar(h).clampLength(0, 55);
+      tension = 1 - u * .5;
+      return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h);
+    }
     if (zipping) {
       if (zipWebReleased) {
         // Webs are detached: pure ballistic free-flight under full GRAVITY (zero invisible pull or homing).
@@ -1257,6 +1273,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     clickL = false;
     tapped = false;
     const zip = !!(keys.KeyQ || mouseR);
+    const pin = keys.KeyT && !pinHeld;
+    pinHeld = !!keys.KeyT;
     const firePressed = fireHeld && !prevFire;
     if (!fireHeld) fireSpent = false;
     if (zip || (ctx.grounded && hopWait <= 0)) hopCommit = false;
@@ -1291,8 +1309,18 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       hopWait = Math.max(0, hopWait - dt);
       attemptCd -= dt;
       previewTimer -= dt;
-      spireOK = pickSpireZip(ctx);
-      downOK = !spireOK && pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
+      const car = aimCar(ctx, camera, grid);
+      if (pin && pinCar(car, grid, resources)) {
+        audio?.fire?.(getCharId(), .5, { side: handSide(), anchor: car.webAnchor });
+      }
+      spireOK = !car && pickSpireZip(ctx);
+      if (car) {
+        downOK = downFloor = true;
+        downBox = car.roof;
+        downTarget.set(car.x, car.roof.max.y, car.z);
+        downSurface.copy(downTarget);
+        downNormal.set(0,1,0);
+      } else downOK = !spireOK && pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
       if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
       if (!fire && !zip) { needRepress = false; missArmed = false; }
       if (firePressed || zipPressed) missArmed = true;
@@ -1392,6 +1420,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     lastTension = tension;
     if (anchorBox?.heli) followHeli();
+    if (anchorBox?.vehicle) {
+      const car = anchorBox.vehicle;
+      if (!zip || car.hidden || Math.hypot(car.dx, car.dz) > 3) {
+        needRepress = true;
+        release(ctx, false);
+        return false;
+      }
+      anchor.set(car.x, anchorBox.max.y, car.z);
+      finalAnchor.copy(anchor);
+      anchorSurface.copy(anchor);
+    }
 
     // rope integrity
     hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
@@ -1412,6 +1451,17 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat, brake)) contact = true;
     if (!ctx.grounded) leftGround = true;
     if (brake && !hanging && age > 0.5 && lat === 0 && ctx.vel.length() < P.HANG_SPEED && ropeDir.y < -P.HANG_ROPE) hanging = true;
+
+    if (anchorBox?.vehicle && latched) {
+      const landed = ctx.grounded && ctx.pos.distanceTo(anchor) < 1;
+      if (landed || latchAge > carFlight + .25) {
+        needRepress = true;
+        release(ctx, false);
+        if (landed) ctx.vel.set(0,0,0);
+        return false;
+      }
+      return true;
+    }
 
     // Release the twin webs once the intentional lat-row heave finishes so the hero flies purely ballistically
     if (zipping && latched && !zipWebReleased && latchAge >= P.ZIP_PULL_TIME) {
@@ -1578,7 +1628,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // Trigger flush surface web splat + silk splash at the exact latch moment
     if (!impactSpawned && latched) {
       impactSpawned = true;
-      if (anchorBox?.heli) webMist.emitImpact(anchorSurface, anchorNormal, 14, charId); // no splat: it would be left hanging in the air
+      if (anchorBox?.heli || anchorBox?.vehicle) webMist.emitImpact(anchorSurface, anchorNormal, 14, charId); // no splat: it would be left hanging in the air
       else if (!isInSanctuary(anchorSurface)) {
         activeSplatId = webSplats.spawn(anchorSurface, anchorNormal, {
           charId,

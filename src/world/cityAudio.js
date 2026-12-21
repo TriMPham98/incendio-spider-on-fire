@@ -626,9 +626,16 @@ export function createCityAudio({ city } = {}) {
     if (cars && cars.length) {
       for (let i = 0; i < cars.length; i++) {
         const c = cars[i];
+        if (c.honk) {
+          c.honk = false;
+          if (startedGame && elapsed - lastReactiveHonkAt > 1.2) {
+            lastReactiveHonkAt = elapsed;
+            playTaxiHorn(computePan(c.x - pos.x, c.z - pos.z, rx, rz), .92, 'double');
+          }
+        }
         if (!c.moving || c.hidden || c.speed < 0.5) continue;
-        const cx = c.axis === 'z' ? c.fixed : c.coord;
-        const cz = c.axis === 'z' ? c.coord : c.fixed;
+        const cx = c.x;
+        const cz = c.z;
         const dx = cx - pos.x;
         const dz = cz - pos.z;
         const hDist = Math.hypot(dx, dz);
@@ -691,8 +698,8 @@ export function createCityAudio({ city } = {}) {
       let atten = rand(0.2, 0.5);
       if (cars && cars.length) {
         const c = pick(cars);
-        const dx = (c.axis === 'z' ? c.fixed : c.coord) - pos.x;
-        const dz = (c.axis === 'z' ? c.coord : c.fixed) - pos.z;
+        const dx = (c.x ?? c.coord) - pos.x;
+        const dz = (c.z ?? c.fixed) - pos.z;
         pan = computePan(dx, dz, rx, rz);
         atten = clamp(1 - Math.hypot(dx, dz, alt) / 130, 0.15, 0.6);
       }

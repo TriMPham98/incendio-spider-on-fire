@@ -426,6 +426,52 @@ for (const bar of [false, true]) {
   check('spring off roof', vel.y > 12, true);
 }
 
+for (const hz of [30, 60, 120]) {
+  const car = { axis: 'x', dir: 1, speed: 6, x: 0, z: -18, dx: 6/hz, dz: 0, yaw: Math.PI/2, moving: true };
+  car.roof = box(-2.2, 0, -19, 2.2, 1.52, -17);
+  car.roof.vehicle = car;
+  const wall = box(10, 0, -32, 21, 25, -11);
+  const { player, camera, pos } = makePlayer([wall], 'peter', { trafficCars: [car] });
+  camera.position.set(0, 4, 5);
+  camera.lookAt(0, 1, -18);
+  key('keydown', 'KeyT');
+  player.update(1/hz);
+  key('keyup', 'KeyT');
+  check(hz + ' Hz vehicle web reaches wall', car.tied === 6 && car.webAnchor.x === 10, true);
+  camera.position.set(0, 4, 5);
+  camera.lookAt(0, 1, -18);
+  key('keydown', 'KeyQ');
+  for (let i=0; i<hz*1.3; i++) {
+    car.x += car.dx;
+    car.roof.translate(new THREE.Vector3(car.dx, 0, 0));
+    player.update(1/hz);
+  }
+  key('keyup', 'KeyQ');
+  check(hz + ' Hz zip tracks moving car', Math.hypot(pos.x-car.x, pos.z-car.z, pos.y-1.52), 0, .45);
+  check(hz + ' Hz crouch on roof', player.getNetworkState().mv === MOVE.PERCH, true);
+}
+
+{
+  const cars = [0, -7].map(z => {
+    const car = { x: 0, z, axis: 'z', dir: -1, speed: 0, dx: 0, dz: 0, yaw: Math.PI };
+    car.roof = box(-1, 0, z-2.2, 1, 1.52, z+2.2);
+    car.roof.vehicle = car;
+    return car;
+  });
+  const { player, pos, vel } = makePlayer([], 'peter', { trafficCars: cars });
+  pos.set(0, 1.6, 0);
+  for (let i=0; i<10; i++) player.update(1/60);
+  vel.z = -12;
+  key('keydown','KeyW');
+  key('keydown','ShiftLeft');
+  let lowest = Infinity;
+  for (let i=0; i<39; i++) {
+    player.update(1/60);
+    lowest = Math.min(lowest, pos.y);
+  }
+  check('sprint from one car roof to the next', lowest > 1.5 && pos.z < -6 && player.grounded, true);
+}
+
 if (failed) {
   console.error(`${failed} check(s) failed`);
   process.exit(1);

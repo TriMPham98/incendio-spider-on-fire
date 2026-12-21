@@ -1,5 +1,6 @@
+import { createFleet } from './city/fleet.js';
 import { addInteriors } from './city/interiors.js';
-import { drive, laneCars, laneDrift, settle } from './city/traffic.js';
+import { drive, laneCars, makePatrol, roadPose, settle } from './city/traffic.js';
 import { streetVents } from './city/vents.js';
 import { dressStreets } from './city/streets.js';
 import { lightPools } from './city/finishes.js';
@@ -42,7 +43,7 @@ function freezeStatic(obj) {
   return obj;
 }
 
-export function createCity(scene) {
+export function createCity(scene, camera = null) {
   const colliders = [];
   WORLD.mapFootprints.length = 0;
   const rng = mulberry32(2026);
@@ -636,50 +637,14 @@ export function createCity(scene) {
     return ensureIndexedClean(g);
   };
 
-  // Sloped windshield and rear glass, with the cab silhouette shared across all lanes.
-  const cabin = new THREE.BoxGeometry(1.71, 0.62, 2.98);
-  const vertices = cabin.attributes.position;
-  for (let i = 0; i < vertices.count; i++) {
-    if (vertices.getY(i) > 0) {
-      vertices.setX(i, vertices.getX(i) * 0.84);
-      vertices.setZ(i, vertices.getZ(i) * 0.61 - 0.11);
-    }
-  }
-  cabin.computeVertexNormals();
-  const body = [
-    boxAt(1.85, 0.52, 4.4, 0, 0.57, 0, 0xffffff),
-
-    boxAt(1.5, 0.085, 1.93, 0, 1.46, -0.25, 0xffffff),
-    boxAt(1.86, 0.14, 4.44, 0, 0.34, 0, 0x242b35),
-    boxAt(1, 0.24, 0.05, 0, 0.58, 2.21, 0x0f141a),
-  ];
-  const trim = [ensureIndexedClean(paint(cabin.translate(0, 1.14, -0.14), 0x243143))];
   const lamps = [], brakes = [];
   for (const s of [-1, 1]) {
-    trim.push(boxAt(0.115, 0.58, 0.13, s * 0.785, 1.11, -0.26, 0x171e28));
-    body.push(boxAt(0.22, 0.12, 0.27, s * 0.93, 1, 0.87, 0xffffff));
-    for (const z of [-1.36, 1.36]) {
-      for (const [r, d, segs, col] of [
-        [0.345, 0.24, 10, 0x141519],
-        [0.176, 0.26, 8, 0xafbbc3],
-      ]) {
-        const wheel = new THREE.CylinderGeometry(r, r, d, segs).rotateZ(Math.PI / 2).translate(s * 0.865, 0.345, z);
-        trim.push(ensureIndexedClean(paint(wheel, col)));
-      }
-    }
-    trim.push(boxAt(0.04, 0.39, 0.025, s * 0.93, 0.56, -0.25, 0x1a1c20));
-    for (const z of [-0.92, 0.03]) trim.push(boxAt(0.04, 0.05, 0.21, s * 0.94, 0.72, z, 0x989ba0));
-    lamps.push(boxAt(0.36, 0.15, 0.06, s * 0.69, 0.67, 2.22, 0xffefc8));
-    brakes.push(boxAt(0.43, 0.18, 0.06, s * 0.65, 0.67, -2.22, 0xff1024));
+    lamps.push(boxAt(.342,.024,.035,s*.62,.686,2.234,0xe7f4ff),
+      boxAt(.117,.063,.038,s*.697,.628,2.235,0xffefc8),
+      boxAt(.081,.062,.038,s*.561,.628,2.235,0xe0efff));
+    brakes.push(boxAt(.347,.039,.039,s*.61,.661,-2.229,0xff1326),
+      boxAt(.235,.03,.039,s*.666,.595,-2.229,0xff1024));
   }
-  const carGeo = mergeGeometries(body);
-  const carMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.25,
-    metalness: 0.35,
-    envMapIntensity: 1.35,
-  });
-
   // High ratio of iconic NYC Yellow Cabs mixed with Manhattan black cars & white delivery SUVs
   const CAB_PALETTE = [0xf7b801, 0xf7b801, 0xf7b801, 0xf2ad00, 0xf7b801, 0x181b20, 0x20252d, 0xdedfe3, 0x26384d];
   const trafficCars = [];
@@ -698,24 +663,22 @@ export function createCity(scene) {
       }
     }
   settle(trafficCars);
+  const styles = ['sedan', 'truck', 'suv', 'sport', 'sedan', 'bus', 'suv', 'police', 'sport', 'sedan', 'suv', 'sedan'];
+  let privateIndex = 0;
   for (const car of trafficCars) {
     car.color = pick(rng, CAB_PALETTE);
     car.isTaxi = car.moving && (car.color === 0xf7b801 || car.color === 0xf2ad00);
-    // About a third of the private cars are taller SUVs on the same body. Parked cars match their colliders.
-    const suv = car.moving && !car.isTaxi && rng() < 0.35;
-    const size = car.moving ? 0.97 + rng() * 0.05 : 1;
-    car.size = suv ? [1.04, 1.18, 1.06] : [size, size, size];
+    car.kind = car.isTaxi ? 'taxi' : car.moving ? styles[privateIndex++ % styles.length] : 'sedan';
+    const sizes = { suv: [1.07,1.19,1.08], sport: [1.03,0.83,1], bus: [1.27,1.92,1.56], truck: [1.18,1.75,1.28] };
+    car.size = sizes[car.kind] || [1,1,1];
+    if (car.kind === 'police') { car.color = 0x17223b; car.cruise = 14; }
+    if (car.kind === 'bus') car.color = 0x27669d;
+    if (car.kind === 'truck') car.color = 0xe8e4da;
+    if (car.kind === 'sport') car.color = car.mood < 3 ? 0xd72c35 : 0x298eb2;
   }
-  const carMesh = new THREE.InstancedMesh(carGeo, carMat, trafficCars.length);
-  carMesh.castShadow = false;
-  carMesh.receiveShadow = true;
-  carMesh.frustumCulled = false;
-  trafficCars.forEach((car, i) => {
-    carMesh.setColorAt(i, _col.set(car.color));
-  });
-  const carTrim = new THREE.InstancedMesh(mergeGeometries(trim), carMat, trafficCars.length);
-  carTrim.frustumCulled = false;
-  carTrim.instanceMatrix = carMesh.instanceMatrix;
+  makePatrol(trafficCars);
+  const fleet = createFleet(scene, trafficCars, boxAt, paint);
+  const carMesh = fleet.body;
   const carLights = new THREE.InstancedMesh(
     mergeGeometries(lamps),
     new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(2.7, 2.5, 2.4) }),
@@ -741,12 +704,8 @@ export function createCity(scene) {
   enableReflection(carLights);
   enableReflection(brakeLights);
   enableReflection(taxiSigns);
-  scene.add(carMesh, carTrim, carLights, taxiSigns, vehicleSpill(trafficCars, carMesh.instanceMatrix, brakeLights.instanceColor));
+  scene.add(carLights, taxiSigns, vehicleSpill(trafficCars, carMesh.instanceMatrix, brakeLights.instanceColor, carLights.instanceColor));
 
-  const _qPosZ = new THREE.Quaternion().setFromAxisAngle(_up, 0);
-  const _qNegZ = new THREE.Quaternion().setFromAxisAngle(_up, Math.PI);
-  const _qPosX = new THREE.Quaternion().setFromAxisAngle(_up, Math.PI / 2);
-  const _qNegX = new THREE.Quaternion().setFromAxisAngle(_up, -Math.PI / 2);
   let trafficInited = false;
   const _heroes = [];
   let time = 0;
@@ -759,22 +718,20 @@ export function createCity(scene) {
       if (c.moving) {
         c.hidden = tier >= 2 && i % (tier === 3 ? 4 : 2) !== 0;
       }
-      if (c.axis === 'z') {
-        _p.set(c.fixed + laneDrift(c), 0.02, c.coord);
-        _q.copy(c.dir > 0 ? _qPosZ : _qNegZ);
-      } else {
-        _p.set(c.coord, 0.02, c.moving ? c.fixed + laneDrift(c) : c.fixed);
-        _q.copy(c.dir > 0 ? _qPosX : _qNegX);
-      }
+      _p.y = 0.02;
+      c.yaw = roadPose(c, _p);
+      _q.setFromAxisAngle(_up, c.yaw);
       if (c.moving) {
         // Keep moving vehicle bounds out of the static web / wall grid.
         const roof = c.roof ??= Object.assign(new THREE.Box3(), { vehicle: c, surface: 'metal' });
-        const alongX = c.axis === 'x';
-        const w = alongX ? 2.22 * c.size[2] : 0.94 * c.size[0];
-        const d = alongX ? 0.94 * c.size[0] : 2.22 * c.size[2];
+        const sin = Math.abs(Math.sin(c.yaw)), cos = Math.abs(Math.cos(c.yaw));
+        const w = sin * 2.22 * c.size[2] + cos * 0.94 * c.size[0];
+        const d = cos * 2.22 * c.size[2] + sin * 0.94 * c.size[0];
         const y = _p.y + 1.50 * c.size[1];
         c.dx = _p.x - (c.x ?? _p.x);
         c.dz = _p.z - (c.z ?? _p.z);
+        c.vx = dt && Math.abs(c.dx) < 3 ? c.dx / dt : 0;
+        c.vz = dt && Math.abs(c.dz) < 3 ? c.dz / dt : 0;
         c.x = _p.x;
         c.z = _p.z;
         roof.min.set(c.x - w, 0, c.z - d);
@@ -783,7 +740,7 @@ export function createCity(scene) {
       if (c.hidden) _s.setScalar(0);
       else _s.fromArray(c.size);
       _m.compose(_p, _q, _s);
-      carMesh.setMatrixAt(i, _m);
+      fleet.update(c, i, _m, dt, time);
       if (c.flash > 0) { // two quick flicks of the high beams
         c.flash = Math.max(0, c.flash - dt);
         carLights.setColorAt(i, _col.setScalar(c.flash > 0 && c.flash % 0.24 > 0.1 ? 3.2 : 1));
@@ -792,6 +749,7 @@ export function createCity(scene) {
       brakeLights.setColorAt(i, _col.setScalar(c.braking ? 5 : c.moving ? 0.95 : 0.08));
       if (c.isTaxi && !c.hidden) taxiSigns.setMatrixAt(taxiCount++, _m);
     }
+    fleet.flush(camera?.position ?? heroes?.[0] ?? WORLD.spawn, tier, camera);
     trafficInited = true;
     brakeLights.instanceColor.needsUpdate = true;
     taxiSigns.count = taxiCount;
