@@ -6,6 +6,7 @@ import { createAudio } from './audio.js';
 import { createSurfaceProbe } from '../audio/surfaces.js';
 import { buildHero, animate, lerpAngle, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { LEDGE_EDGE } from './poses.js';
+import { pointYaw } from './pointPose.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
@@ -234,6 +235,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // easter-egg point pose: a world-space target to aim the arm at, or null
   const pointTarget = new THREE.Vector3();
   let pointTargetId = null;
+  const pointTarget2 = new THREE.Vector3(); // the left hand's, when there are two heroes to point at
+  let pointTargetId2 = null;
+  let pointTwo = false;
   let pointWanted = false;
   let pointing = false;
   let jumpQueued = false;
@@ -539,6 +543,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       s.py = r2(pointTarget.y);
       s.pz = r2(pointTarget.z);
       if (pointTargetId) s.pi = pointTargetId;
+      if (pointTwo) {
+        s.p2x = r2(pointTarget2.x);
+        s.p2y = r2(pointTarget2.y);
+        s.p2z = r2(pointTarget2.z);
+        if (pointTargetId2) s.p2i = pointTargetId2;
+      }
     }
     if (swinging) {
       s.ax = r2(swing.anchor.x);
@@ -2522,7 +2532,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     pointing = pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
     if (pointing && hSpeed < 3) {
       // square up to whoever we are pointing at
-      facing = lerpAngle(facing, Math.atan2(pointTarget.x - pos.x, pointTarget.z - pos.z), 1 - Math.exp(-dt * 10));
+      facing = lerpAngle(facing, pointYaw(pos, pointTarget, pointTwo ? pointTarget2 : null, facing), 1 - Math.exp(-dt * 10));
     }
     rig.group.rotation.y = facing;
 
@@ -2652,6 +2662,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       airSteerZ,
       groundDist,
       point: pointing ? pointTarget : null,
+      point2: pointing && pointTwo ? pointTarget2 : null,
       attack: atkState,
       jump: jumpState,
       move: moveId,
@@ -3388,14 +3399,18 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     /** World point the hero should glance at, or null. */
     setLook(p) { look = p ? _look.copy(p) : null; },
     get facing() { return facing; },
-    /** Point at a world position (easter egg), or stop with null. */
-    setPoint(target, targetId = null) {
+    /** Point at a world position (easter egg), or stop with null. A second target takes the left hand. */
+    setPoint(target, targetId = null, target2 = null, targetId2 = null) {
       pointWanted = Boolean(target);
       pointTargetId = target && targetId ? String(targetId) : null;
       if (target) pointTarget.copy(target);
+      pointTwo = Boolean(target && target2);
+      pointTargetId2 = pointTwo && targetId2 ? String(targetId2) : null;
+      if (pointTwo) pointTarget2.copy(target2);
     },
     get pointing() { return pointing; },
     get pointTargetId() { return pointing ? pointTargetId : null; },
+    get pointTargetId2() { return pointing ? pointTargetId2 : null; },
     get velocity() { return vel; },
     get grounded() { return grounded; },
     get dodging() { return dodgeActive && tumbleT >= 0 && tumbleT < dodgeDur * 0.85; },

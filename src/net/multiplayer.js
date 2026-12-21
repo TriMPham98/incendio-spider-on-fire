@@ -72,6 +72,7 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onPoi
   let sendAcc = 0;
   let pingAcc = 0;
   let lastSentPointing = false;
+  let lastSentPointId2 = null;
   let lastSentPointId = null;
   let reconnectDelay = 1500;
   let reconnectTimer = 0;
@@ -385,12 +386,14 @@ export function createMultiplayer({ scene, camera, player, onStatusChange, onPoi
 
     const curPointing = Boolean(player.pointing);
     const curPointId = player.pointTargetId ?? null;
-    const pointChanged = curPointing !== lastSentPointing || curPointId !== lastSentPointId;
+    const curPointId2 = player.pointTargetId2 ?? null;
+    const pointChanged = curPointing !== lastSentPointing || curPointId !== lastSentPointId || curPointId2 !== lastSentPointId2;
     sendAcc += dt;
     if (pointChanged || sendAcc >= SEND_INTERVAL) {
       sendAcc = pointChanged ? 0 : sendAcc % SEND_INTERVAL;
       lastSentPointing = curPointing;
       lastSentPointId = curPointId;
+      lastSentPointId2 = curPointId2;
       sendJson({ type: 'state', s: player.getNetworkState() });
     }
 

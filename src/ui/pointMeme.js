@@ -1,16 +1,19 @@
 // Multiplayer easter egg: the "two heroes pointing at each other" meme.
 // Near another player a prompt invites you to press P; P plays the point pose
 // (networked through the player state), and when two players point at each
-// other a banner celebrates the moment.
+// other a banner celebrates the moment. With two or more heroes in range each hand
+// takes one of them, as in the three-way original.
 import * as THREE from 'three';
 import { getAudioBus } from '../audio/bus.js';
+import { handsCrossed } from '../player/pointPose.js';
 
 const PROMPT_RANGE = 12;  // m: show the invite
-const POINT_RANGE = 30;   // m: auto-aim at the nearest player
+const POINT_RANGE = 30;   // m: auto-aim at the nearest players
 const POINT_TIME = 4;     // s: one press holds the pose this long
 const MEME_HOLD = 3.0;    // s: hold the pose together when the meme triggers
 const AT_ME_RADIUS = 4.5; // m: a remote's point target this close counts as "at me"
 const CHEST = 1.35;       // m above the feet
+const KEEP_BONUS = 3;     // m: how much nearer someone else must be to take a hand from its target
 const AIM_RATE = 10;      // 1/s: how fast the finger follows a moving target
 const MEME_REARM = 0.6;   // s: both must stop pointing this long before the same pair can meme again
 
@@ -119,9 +122,9 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
   const fallbackWait = new Map(); // remote id -> seconds of local overlap before fallback triggers
   let toastTimer = 0;
 
-  const target = new THREE.Vector3();
-  const aimed = new THREE.Vector3(); // target, eased: a hop between players or a camera flick does not snap the arm
-  let aiming = false;
+  // Right hand, then left. `aimed` is the target, eased: a hop between players or a camera flick does not snap the arm.
+  const newHand = () => ({ id: null, on: false, target: new THREE.Vector3(), aimed: new THREE.Vector3() });
+  let hands = [newHand(), newHand()];
   let lastPointerId = null;
   const myChest = new THREE.Vector3();
   const _dir = new THREE.Vector3();
@@ -162,13 +165,13 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     return multiplayer.remotes.get(id)?.name || fallback || 'Hero';
   }
 
-  function celebratePair(nameA, nameB, lineIdx = null) {
+  function celebrate(names, lineIdx = null) {
     const line = (typeof lineIdx === 'number' && lineIdx >= 0 && lineIdx < MEME_LINES.length)
       ? MEME_LINES[lineIdx]
       : pick(MEME_LINES);
     banner.innerHTML =
       `<div class="pm-big"><span class="pm-hand">👉</span> ${line} <span class="pm-hand flip">👉</span></div>` +
-      `<div class="pm-names">${escapeHtml(nameA)} ⟷ ${escapeHtml(nameB)}</div>`;
+      `<div class="pm-names">${names.map(escapeHtml).join(' ⟷ ')}</div>`;
     banner.classList.remove('show');
     flash.classList.remove('show');
     void banner.offsetWidth; // restart the animations
@@ -180,18 +183,19 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
   function onServerPointMeme(msg) {
     if (!msg || !isActive()) return;
     const selfId = multiplayer.self?.id;
-    const isMeA = selfId && msg.a === selfId;
-    const isMeB = selfId && msg.b === selfId;
-    const nameA = resolveName(msg.a, msg.aName);
-    const nameB = resolveName(msg.b, msg.bName);
-    if (isMeA || isMeB) {
-      const partnerId = isMeA ? msg.b : msg.a;
-      celebrated.set(partnerId, 0);
-      fallbackWait.delete(partnerId);
-      // Keep both heroes holding the pose through the celebration so everyone sees it clearly
+    const heroes = [[msg.a, msg.aName], [msg.b, msg.bName]];
+    if (msg.c) heroes.push([msg.c, msg.cName]);
+    const mine = heroes.findIndex(([id]) => selfId && id === selfId);
+    if (mine >= 0) {
+      heroes.unshift(...heroes.splice(mine, 1)); // my name first
+      for (const [id] of heroes.slice(1)) {
+        celebrated.set(id, 0);
+        fallbackWait.delete(id);
+      }
+      // Keep the heroes holding the pose through the celebration so everyone sees it clearly
       pointLeft = Math.max(pointLeft, MEME_HOLD);
     }
-    celebratePair(isMeB ? nameB : nameA, isMeB ? nameA : nameB, msg.lineIdx);
+    celebrate(heroes.map(([id, name]) => resolveName(id, name)), msg.lineIdx);
   }
   multiplayer.setOnPointMeme?.(onServerPointMeme);
 
@@ -215,6 +219,30 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     });
   }
 
+  /** Give each hand one of `picks` (nearest first), or the right one the camera's aim when there are none. */
+  function aimHands(picks, dt) {
+    // a hand keeps the hero it has; the rest go to whichever hand is free
+    const next = [null, null];
+    const rest = picks.filter((r) => {
+      const i = hands.findIndex((h) => h.on && h.id === r.id);
+      if (i >= 0) next[i] = r;
+      return i < 0;
+    });
+    for (let i = 0; i < 2; i++) next[i] ??= rest.shift() ?? null;
+    if (!next[0] && next[1]) { next.reverse(); hands.reverse(); } // one target: always the right hand
+    hands.forEach((h, i) => {
+      const r = next[i];
+      if (r) h.target.set(r.position.x, r.position.y + CHEST, r.position.z);
+      else if (i === 0) h.target.copy(myChest).addScaledVector(camera.getWorldDirection(_dir), 20);
+      else { h.on = false; h.id = null; return; }
+      if (h.on) h.aimed.lerp(h.target, 1 - Math.exp(-dt * AIM_RATE));
+      else h.aimed.copy(h.target);
+      h.on = true;
+      h.id = r?.id ?? null;
+    });
+    if (hands[1].on && handsCrossed(myChest, hands[0].aimed, hands[1].aimed, player.facing)) hands.reverse();
+  }
+
   function update(dt) {
     const online = multiplayer.online && isActive();
     const selfId = multiplayer.self?.id ?? null;
@@ -225,38 +253,34 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
     let nearest = null;
     let nearestD = Infinity;
     let pointer = null; // a remote pointing at me
+    const inRange = [];
     if (online) {
       for (const r of multiplayer.remotes.values()) {
         if (!r.hasState) continue;
         const d = r.position.distanceTo(me);
         if (d < nearestD) { nearest = r; nearestD = d; }
         const radius = r.id === lastPointerId ? AT_ME_RADIUS * 1.5 : AT_ME_RADIUS; // no flicker at the edge
-        const aimedAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) < radius;
-        if (r.pointing && d < POINT_RANGE && aimedAtMe) pointer = r;
+        if (d >= POINT_RANGE) continue;
+        const atMe = r.pointsAt(selfId, myChest, radius);
+        if (atMe) pointer = r;
+        const kept = hands.some((h) => h.on && h.id === r.id);
+        inRange.push({ r, rank: d - (atMe ? POINT_RANGE * 2 : 0) - (kept ? KEEP_BONUS : 0) });
       }
     }
 
     lastPointerId = pointer?.id ?? null;
+    // whoever points at me first, then the nearest: one for each hand
+    const picks = inRange.sort((p, q) => p.rank - q.rank).slice(0, 2).map((p) => p.r);
 
-    // pose: aim at the nearest player in range, else wherever the camera looks
+    // pose: aim at the players picked, else wherever the camera looks
     if (!online) pointLeft = 0;
-    let aimTargetId = null;
     if (pointLeft > 0) {
       pointLeft -= dt;
-      const aim = pointer || (nearestD < POINT_RANGE ? nearest : null);
-      if (aim) {
-        aimTargetId = aim.id;
-        target.set(aim.position.x, aim.position.y + CHEST, aim.position.z);
-      } else {
-        camera.getWorldDirection(_dir);
-        target.copy(myChest).addScaledVector(_dir, 20);
-      }
-      if (aiming) aimed.lerp(target, 1 - Math.exp(-dt * AIM_RATE));
-      else aimed.copy(target);
-      aiming = true;
-      player.setPoint(aimed, aimTargetId);
+      aimHands(picks, dt);
+      const [right, left] = hands;
+      player.setPoint(right.aimed, right.id, left.on ? left.aimed : null, left.id);
     } else {
-      aiming = false;
+      for (const h of hands) { h.on = false; h.id = null; }
       player.setPoint(null, null);
     }
 
@@ -278,9 +302,9 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
       for (const r of multiplayer.remotes.values()) {
         if (celebrated.has(r.id) || !r.pointing) continue;
         if (r.position.distanceTo(me) > POINT_RANGE) continue;
-        const rAtMe = (selfId && r.pointTargetId === selfId) || r.pointTarget.distanceTo(myChest) <= AT_ME_RADIUS;
-        const meAtR = aimTargetId === r.id || target.distanceTo(_dir.set(r.position.x, r.position.y + CHEST, r.position.z)) <= AT_ME_RADIUS;
-        if (!rAtMe || !meAtR) {
+        _dir.set(r.position.x, r.position.y + CHEST, r.position.z);
+        const meAtR = hands.some((h) => h.on && (h.id === r.id || h.target.distanceTo(_dir) <= AT_ME_RADIUS));
+        if (!meAtR || !r.pointsAt(selfId, myChest, AT_ME_RADIUS)) {
           fallbackWait.delete(r.id);
           continue;
         }
@@ -289,7 +313,7 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
           fallbackWait.delete(r.id);
           celebrated.set(r.id, 0);
           pointLeft = Math.max(pointLeft, MEME_HOLD);
-          celebratePair(multiplayer.self?.name || 'You', r.name);
+          celebrate([multiplayer.self?.name || 'You', r.name]);
         } else {
           fallbackWait.set(r.id, waited);
         }
@@ -306,9 +330,10 @@ export function createPointMeme({ player, multiplayer, camera, isActive = () => 
         `<div class="pm-hint">Press <kbd>P</kbd> to point back</div>`, true);
     } else if (nearest && nearestD < PROMPT_RANGE) {
       if (inviteFor !== nearest.id) { inviteFor = nearest.id; inviteLine = pick(INVITES); }
-      setPrompt(`near:${nearest.id}`,
+      const names = picks.map((r) => escapeHtml(r.name)).join(' and ');
+      setPrompt(`near:${nearest.id}:${names}`,
         `<div class="pm-line">${inviteLine}</div>` +
-        `<div class="pm-hint">Press <kbd>P</kbd> to point at ${escapeHtml(nearest.name)}</div>`, false);
+        `<div class="pm-hint">Press <kbd>P</kbd> to point at ${names}</div>`, false);
     } else {
       if (!nearest || nearestD > PROMPT_RANGE * 1.5) inviteFor = null; // reroll the line next time
       setPrompt('', '', false);

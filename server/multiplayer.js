@@ -55,6 +55,14 @@ function sanitizeState(raw) {
     if (typeof raw.pi === 'string' && raw.pi.length > 0 && raw.pi.length <= 16) {
       state.pi = raw.pi;
     }
+    if (typeof raw.p2x === 'number' && Number.isFinite(raw.p2x)) { // the left hand's own target
+      state.p2x = raw.p2x;
+      state.p2y = finite(raw.p2y, state.y + 1.3);
+      state.p2z = finite(raw.p2z, state.z);
+      if (typeof raw.p2i === 'string' && raw.p2i.length > 0 && raw.p2i.length <= 16) {
+        state.p2i = raw.p2i;
+      }
+    }
   }
   if (swinging) {
     state.sh = raw.sh === 0 ? 0 : 1;
@@ -122,11 +130,12 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
   }
 
   function aimsAt(pointerState, targetId, targetState) {
-    if (pointerState.pi && pointerState.pi === targetId) return true;
-    const dx = pointerState.px - targetState.x;
-    const dy = pointerState.py - (targetState.y + POINT_CHEST);
-    const dz = pointerState.pz - targetState.z;
-    return Math.hypot(dx, dy, dz) <= POINT_AT_RADIUS;
+    if (pointerState.pi === targetId || pointerState.p2i === targetId) return true;
+    const near = (x, y, z) => Math.hypot(
+      x - targetState.x, y - (targetState.y + POINT_CHEST), z - targetState.z,
+    ) <= POINT_AT_RADIUS;
+    return near(pointerState.px, pointerState.py, pointerState.pz)
+      || (pointerState.p2x !== undefined && near(pointerState.p2x, pointerState.p2y, pointerState.p2z));
   }
 
   function checkPointMeme(actor) {
@@ -140,6 +149,8 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       return;
     }
 
+    const partners = []; // everyone in a mutual point with the actor, newest pairs first
+    let fresh = 0;
     for (const other of players.values()) {
       if (other.id === actor.id || !other.state) continue;
       const otherPt = activePointSnapshot(other, now);
@@ -157,20 +168,28 @@ export function createMultiplayerRoom({ maxPlayers = DEFAULT_MAX_PLAYERS, quiet 
       if (!aimsAt(otherPt, actor.id, s)) continue;
 
       const key = pairKey(actor.id, other.id);
-      if (activeMemePairs.has(key)) continue;
-      activeMemePairs.add(key);
-
-      const lineIdx = Math.floor(Math.random() * POINT_MEME_LINES);
-      broadcast({
-        type: 'point-meme',
-        a: actor.id,
-        b: other.id,
-        aName: actor.name,
-        bName: other.name,
-        lineIdx,
-      });
-      log(`Point meme! ${actor.name} <-> ${other.name}`);
+      if (activeMemePairs.has(key)) {
+        partners.push(other);
+      } else {
+        activeMemePairs.add(key);
+        partners.unshift(other);
+        fresh++;
+      }
     }
+    if (!fresh) return;
+
+    // one banner however many pairs just closed; a third hero shares it
+    const [b, c] = partners;
+    broadcast({
+      type: 'point-meme',
+      a: actor.id,
+      b: b.id,
+      aName: actor.name,
+      bName: b.name,
+      ...(c && { c: c.id, cName: c.name }),
+      lineIdx: Math.floor(Math.random() * POINT_MEME_LINES),
+    });
+    log(`Point meme! ${[actor, b, c].filter(Boolean).map((p) => p.name).join(' <-> ')}`);
   }
 
   const log = (...args) => {

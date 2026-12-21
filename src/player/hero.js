@@ -1939,12 +1939,19 @@ export function animate(rig, dt, s) {
     w = Math.max(w, 22);
   }
 
-  // ---- easter egg: the point. One arm locked out at the target, the other hand on the hip.
+  // ---- easter egg: the point. One arm locked out at the target, the other hand on the hip,
+  // or out at a second target.
   if (s.point && !atkSpec) {
     aimTarget = s.point;
     aimL = true; // box armL = model right hand
     lFore = 0; lHand = 0;
-    rArm = 0.25; rArmZ = 0.55; rFore = -1.5; rArmY = 0.4;
+    if (s.point2) {
+      aimTargetL = s.point; aimTargetR = s.point2;
+      aimR = true;
+      rFore = 0; rHand = 0;
+    } else {
+      rArm = 0.25; rArmZ = 0.55; rFore = -1.5; rArmY = 0.4;
+    }
     lean += 0.08;
     headX -= 0.05;
   }
@@ -2134,8 +2141,10 @@ export function animate(rig, dt, s) {
     const tgtL = aimTargetL || aimTarget;
     // The point keeps its hand in front of the chest: a target behind the body (the camera turned
     // away, or the body still turning) would swing the arm back through the angle wrap and twist it.
+    // Two targets may stand on opposite sides, so two hands open wider.
+    const minZ = s.point2 ? 0.2 : 0.4;
     const pointCone = s.point && !atkSpec ? (d) => {
-      d.z = Math.max(d.z, 0.4);
+      d.z = Math.max(d.z, minZ);
       d.y = clamp(d.y, -0.75, 0.8);
       return d.normalize();
     } : (d) => d;

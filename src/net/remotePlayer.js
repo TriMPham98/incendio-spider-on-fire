@@ -6,6 +6,7 @@ import { createCharacterSkin } from '../player/characterRig.js';
 import { createAttackVfx } from '../player/attackVfx.js';
 import { getAttack } from '../player/attackData.js';
 import { getJumpTrick } from '../player/jumpData.js';
+import { pointYaw } from '../player/pointPose.js';
 import {
   WEB_SEGMENTS,
   createWebStrand,
@@ -306,6 +307,11 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const pointTarget = new THREE.Vector3(); // eased toward pointGoal so 30 Hz packets do not step the arm
   const pointGoal = new THREE.Vector3();
   let pointEased = false;
+  let pointTwo = false; // the left hand has a target of its own
+  let pointTargetId2 = null;
+  const pointTarget2 = new THREE.Vector3();
+  const pointGoal2 = new THREE.Vector3();
+  let pointEased2 = false;
   let atkId = null;
   const atkClock = createPoseClock();
   let atkSeq = 0;
@@ -362,6 +368,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     pointing = Boolean(s.pt);
     pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
     if (pointing) pointGoal.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
+    pointTwo = pointing && typeof s.p2x === 'number';
+    pointTargetId2 = pointTwo && typeof s.p2i === 'string' && s.p2i.length > 0 ? s.p2i : null;
+    if (pointTwo) pointGoal2.set(s.p2x, s.p2y ?? s.y + 1.3, s.p2z ?? s.z);
     if (typeof s.at === 'string' && getAttack(s.at)) {
       const seq = s.aq || 0;
       atkClock.sync(s.au || 0, atkId !== s.at || atkSeq !== seq || dist > 20);
@@ -495,13 +504,20 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     if (!pointing) pointEased = false;
     else if (pointEased) pointTarget.lerp(pointGoal, 1 - Math.exp(-dt * 10));
     else { pointTarget.copy(pointGoal); pointEased = true; }
+    if (pointTargetId2 && resolvePointTarget) {
+      const livePos = resolvePointTarget(pointTargetId2);
+      if (livePos) pointGoal2.set(livePos.x, livePos.y + 1.35, livePos.z);
+    }
+    if (!pointTwo) pointEased2 = false;
+    else if (pointEased2) pointTarget2.lerp(pointGoal2, 1 - Math.exp(-dt * 10));
+    else { pointTarget2.copy(pointGoal2); pointEased2 = true; }
 
     const hSpeed = Math.hypot(vel.x, vel.z);
     const isWallRun = moveId === MOVE.RUN_UP || moveId === MOVE.RUN_LEFT || moveId === MOVE.RUN_RIGHT;
     const runSpeed = isWallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
     let desiredFacing = riding ? helicopter.heading : targetFacing;
     if (pointing && !swinging && !climbing && hSpeed < 3) {
-      desiredFacing = Math.atan2(pointTarget.x - curPos.x, pointTarget.z - curPos.z);
+      desiredFacing = pointYaw(curPos, pointTarget, pointTwo ? pointTarget2 : null, targetFacing);
     }
     facing = lerpAngle(facing, desiredFacing, 1 - Math.exp(-dt * 16));
     tilt += (targetTilt - tilt) * (1 - Math.exp(-dt * 14));
@@ -591,6 +607,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         spread,
         time,
         point: activePoint,
+        point2: activePoint && pointTwo ? pointTarget2 : null,
         attack: atkState,
         jump: jumpState,
         move: moveId,
@@ -710,8 +727,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     get name() { return name; },
     get hasState() { return hasState; },
     get pointing() { return pointing; },
-    get pointTargetId() { return pointTargetId; },
-    pointTarget,
+    /** Is either hand pointing at player `id`, or within `radius` of `chest`? */
+    pointsAt(id, chest, radius) {
+      if (!pointing) return false;
+      if (id && (pointTargetId === id || pointTargetId2 === id)) return true;
+      return pointTarget.distanceTo(chest) < radius || (pointTwo && pointTarget2.distanceTo(chest) < radius);
+    },
     position: curPos,
     object: root,
     applyState,
