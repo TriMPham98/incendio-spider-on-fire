@@ -1,4 +1,5 @@
 """Run from repo root with Blender 5 in background mode. Build the editable suit and runtime GLB."""
+import numpy as np
 import bpy, re, math
 from math import pi, sin, cos, sqrt
 from mathutils import Vector, Matrix
@@ -52,7 +53,6 @@ def finish(name,color,metal=0,rough=.48,glow=0):
         inputs['Emission Strength'].default_value=glow
     return m
 
-suit=finish('Ballistic knit',(.035,.003,.062),.04,.58)
 mask=finish('Amethyst',(.139,.016,.18),.03,.52)
 ink=finish('Mask ink',(.0012,.0004,.002),0,.85)
 ink.node_tree.nodes.get('Principled BSDF').inputs['Specular IOR Level'].default_value=.035
@@ -69,11 +69,70 @@ rim=finish('Brushed edges',(.136,.122,.158),.72,.34)
 light=finish('Plasma',(.45,.001,.78),.15,.3,1.55)
 lens=finish('Lenses',(.88,.97,1),0,.23,1.9)
 
+# Pack the woven designs into the GLB so they survive at every detail tier.
+def print_fabric(name,rgb):
+    h,w,_=rgb.shape
+    image=bpy.data.images.new(name,width=w,height=h,alpha=False)
+    rgba=np.ones((h,w,4),dtype=np.float32)
+    rgba[:,:,:3]=np.clip(rgb/255,0,1)
+    image.pixels.foreach_set(rgba.ravel())
+    image.pack()
+    mat=finish(name,(1,1,1),.08,.62)
+    tree=mat.node_tree
+    sample=tree.nodes.new('ShaderNodeTexImage')
+    sample.image=image
+    sample.location=(-530,280)
+    tree.links.new(sample.outputs[0],tree.nodes.get('Principled BSDF').inputs['Base Color'])
+    return mat
+
+def brocade():
+    # Twin tapered arcs echo the brow hooks. The chevron tips line up with the pleats.
+    y,x=np.mgrid[0:1024,0:768]
+    u=abs((x+.5)/384-1)
+    v=1-(y+.5)/1024
+    field=np.zeros((*u.shape,3))+[17,23,46]
+    field+=np.expand_dims(v**2,-1)*[14,0,14]
+    border=np.minimum(1-u,1-v)
+    field[border<.041]=[39,19,61]
+    field[abs(border-.046)<.002]=[91,58,119]
+    field[abs(border-.032)<.0017]=[64,39,91]
+    # Ink-on-navy embroidery catches the light across the upper back.
+    f=(u-.055)/.81
+    sweep=v-(.375-.24*np.sqrt(f.clip(0,1)))
+    width=.075*np.sin(pi*f.clip(0,1))**.75
+    field[(sweep<0)&(sweep>-width)]=[54,29,81]
+    field[(abs(sweep+.012+width)<.002)&(width>.01)]=[79,51,101]
+    field[(abs(sweep-.02)<.002)&(width>.018)]=[45,35,74]
+    field[(u>.018)&(u<.024)&(v<.39)]=[47,29,69]
+    weave=1+.07*np.sin((x+y)*pi/2)+.055*np.cos((x-y)*pi/3)
+    return print_fabric('Mantle embroidery',field*weave[:,:,None])
+
+def tailoring():
+    y,x=np.mgrid[0:512,0:512]
+    u=abs((x+.5)/256-1)
+    v=(y+.5)/512
+    seam=u-(.56+.14*np.cos(v*pi)+.06*np.sin(4*pi*v))
+    field=np.zeros((*u.shape,3))+[55,13,76]
+    field[seam>0]=[19,26,51]
+    field[abs(seam)<.017]=[16,8,29]
+    field[abs(seam+.028)<.0045]=[86,38,106]
+    field[(seam>.01)&(seam<.018)]=[45,46,76]
+    # Offset rows of ink dots on the violet stretch panels.
+    dot=((x+4*(y//8%2))%8-3.5)**2+(y%8-3.5)**2
+    field[(dot<5)&(seam<-.04)]*=.62
+    field[(x+y)%5==0]*=1.12
+    return print_fabric('Stretch panels',field)
+
+mantle=brocade()
+suit=tailoring()
+cells=finish('Prowler capacitors',(.54,.002,.87),.12,.24,1.35)
+edgeSteel=finish('Honed steel',(.49,.48,.59),.82,.23)
+
 # The scalloped hem follows seven independently driven strips.
 def drape(u,v):
     x=(u*2-1)*(.162+.308*v)
-    y=.103+.109*(1-(1-v)**5)+.019*cos(12*pi*u)*(.2+.8*v)+.062*(1-(2*u-1)**2)
-    z=1.512-1.203*v+.15*(1-abs((u*3%1)*2-1))*v**8
+    y=.103+.109*(1-(1-v)**5)+.031*cos(12*pi*u+.47*sin(6*v)*sin(2*pi*u))*(.4+.6*v)+.006*cos(24*pi*u)+.062*(1-(2*u-1)**2)
+    z=1.512-1.203*v+.19*(1-abs((u*3%1)*2-1)**1.7)*v**7
     return (x,y,z)
 
 rig=link('Prowler',bpy.data.armatures.new('Prowler skeleton'))
@@ -113,7 +172,18 @@ def add(group,mat,verts,faces,weights,smooth=True):
     ms.extend([mat]*len(faces))
     sm.extend([smooth]*len(faces))
 
+body_uv=[]
 for name,(verts,faces,weights) in parts.items():
+    if name!='HANDS':
+        for x,y,z in verts:
+            if name=='ARMS':
+                # The inside seam sits under the arm when it drops from bind pose.
+                angle=math.atan2(z-1.45,.042-y)
+                height=(abs(x)-.14)/.39
+            else:
+                angle=math.atan2(abs(x)-.074,-y)
+                height=(z-.32)/.81
+            body_uv.append((.5+angle/(2*pi),max(.001,min(.999,height))))
     fabric={'TORSO':silk,'HANDS':black}.get(name,suit)
     add('Gloves' if name=='HANDS' else 'Body',fabric,verts,faces,weights)
 
@@ -224,8 +294,8 @@ for i in range(4):
         row=[]
         for k in range(52):
             t=k*pi/26
-            r=.154-i*.02+.02*cos(a)+.004*sin(7*t+i)
-            row.append((r*cos(t),.011+.94*r*sin(t),1.508+i*.029+.024*sin(a)+.035*sin(t)+.009*cos(2*t+i)+.009*cos(t+i*2)))
+            r=.163-i*.023+.021*cos(a)+.006*sin(5*t+i)+.003*sin(9*t-i)
+            row.append((r*cos(t),.011+.94*r*sin(t),1.508+i*.029+.024*sin(a)+.035*sin(t)+.009*cos(2*t+i)+.016*cos(t+i*2)-.028*max(0,-sin(t))**4*(1-i/3)))
         rows.append(row)
     surface('Neck wraps',scarf,'Spine2',rows,caps=False)
 
@@ -239,12 +309,12 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     box('Belt',metal,'Spine',(s*.14,.013,1.116),(.032,.078,.066))
     # Soft cape over the deltoid, following the upper arm as it lifts.
     rows=[]
-    for u,f in [(0,.64),(.3,.96),(.6,1),(.96,.89),(1,.86)]:
+    for u,f in [(0,.64),(.27,.95),(.51,1),(.83,.95),(.94,.926),(.98,.94),(1,.91)]:
         row=[]
         for j in range(29):
             t=(j-14)*pi/20
-            radius=.096*f
-            row.append((s*(.135+.162*u-.027*sin(t)**2),.043+radius*sin(t),1.455+radius*cos(t)))
+            radius=.097*f+.006*sin(7*t+2*u)*u+.003*cos(11*t)*u
+            row.append((s*(.13+.19*u-.036*sin(t)**2+.016*sin(t*3)*u),.043+radius*sin(t),1.455+radius*cos(t)))
         rows.append(row)
     surface('Cape',silk,side+'Arm',rows[::-1] if s>0 else rows,False,False)
     arm=side+'ForeArm'
@@ -267,8 +337,11 @@ for s,side in [(1,'Left'),(-1,'Right')]:
             surface('Bracers',m,arm,sections)
         tube(metal,.476,.674,.013)
         tube(black,.49,.557,.015)
-        tube(light,.497,.538,.0155)
-        tube(rim,.54,.548,.0155)
+        tube(cells,.496,.544,.0155)
+        tube(metal,.501,.506,.016)
+        tube(metal,.534,.539,.016)
+        tube(cells,.61,.618,.0135)
+        tube(rim,.543,.55,.0155)
         tube(rim,.567,.575,.0145)
         tube(rim,.589,.594,.0145)
         for x,r in [(.468,.082),(.68,.071)]:
@@ -277,6 +350,14 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     # Armoured back of the hand, a raised plate over each knuckle and brass spikes.
     box('Gloves',metal,hand,(s*.766,.039,1.479),(.098,.095,.025))
     box('Gloves',black,hand,(s*.744,.039,1.492),(.038,.069,.009))
+    # Overlapping swept plates flex with the back of the hand.
+    for j in range(3):
+        x=.737+.018*j
+        row=[(s*(x+dx),.039+dy,1.495+.004*j+dz) for dx,dy,dz in
+             [(-.017,0,.009),(-.002,-.046,-.004),(.018,-.04,-.006),
+              (.004,0,.002),(.018,.04,-.006),(-.002,.046,-.004)]]
+        add('Gloves',rim if j==0 else metal,row,
+            [face[::s] for face in [[0,1,2,3],[0,3,4,5]]],hand,False)
     for dx in (.735,.792):
         for dy in (.004,.074):
             drum('Gloves',stud,hand,(s*dx,dy,1.491),.0045,.006,n=8)
@@ -296,16 +377,21 @@ for s,side in [(1,'Left'),(-1,'Right')]:
             if j<3:
                 # Glove segment under a hinged armour scale.
                 rows=[[start+vec*f+cross*r*cos(t)+up*(.002+r*sin(t)) for t in [i*pi/4 for i in range(8)]] for f,r in [(0,.0095),(.1,.0122),(.9,.0115),(1,.0095)]]
-                surface('Gloves',black,n,rows)
+                surface('Gloves',black,n,rows[::-1])
                 rows=[[start+vec*f+cross*r*cos(t)+up*(.003+r*.95*sin(t)) for t in [i*pi/8 for i in range(9)]] for f,r in [(.06,.0138),(.94,.0128)]]
-                surface('Gloves',metal,n,rows,closed=False,caps=False,smooth=False)
+                surface('Gloves',metal,n,rows[::-1],closed=False,caps=False,smooth=False)
                 continue
             # Long faceted talon hooked toward the palm, flattened into a blade.
             rows=[]
             for f,w,h in [(0,.0098,.011),(.12,.0108,.0124),(.34,.0086,.0112),(.58,.006,.0088),(.8,.0032,.0054),(1,.0003,.0006)]:
-                c=start+d*(.089*f)+up*(.004-.046*f**2.2)
-                rows.append([c+cross*w*1.36*cos(t)+up*h*1.38*sin(t) for t in [i*pi/3 for i in range(6)]])
+                c=start+d*(.097*f)+up*(.004-.054*f**2.5)
+                rows.append([c+cross*w*a+up*h*b for a,b in [(0,-1.5),(-.39,-1.22),(-1.32,.12),(0,1.53),(1.32,.12),(.39,-1.22)]])
             surface('Gloves',claw,n,rows,smooth=False)
+            # Assign both bevels to polished steel, sharing the blade vertices.
+            finishes=groups['Gloves'][3]
+            for step in range(len(rows)-1):
+                for bevel in (0,5):
+                    finishes[-2-6*(step+1)+bevel]=edgeSteel
 
     leg=side+'Leg'
     foot=side+'Foot'
@@ -313,8 +399,16 @@ for s,side in [(1,'Left'),(-1,'Right')]:
     loft('Greaves',leather,leg,[(.104,.047,.058,.023),(.154,.049,.062,.023),(.26,.07,.082,.026),(.34,.078,.083,.023),(.375,.071,.077,.022)],x,24,.78)
     for z,w,d in [(.353,.08,.087),(.138,.057,.068)]:
         loft('Greaves',metal,leg,[(z+a,w*f,d*f,.024) for a,f in [(0,.96),(.004,1),(.029,1),(.033,.97)]],x,24,.78)
+    # Fluted outer shin and inset ankle turbine.
+    for k in range(4):
+        z=.203+.028*k
+        w=.061+.004*k
+        loft('Greaves',metal,leg,[(z+h,w*f,(w+.014)*f,.022) for h,f in
+             [(0,.97),(.005,1.01),(.012,1.015),(.016,.99)]],x,24,.78)
     for m,r,dx in [(black,.032,.048),(rim,.026,.056),(light,.018,.065)]:
         drum('Boots',m,foot,(x+s*dx,.02,.105),r,.019,'x')
+    drum('Boots',black,foot,(x+s*.074,.02,.105),.011,.005,'x')
+    drum('Boots',light,foot,(x+s*.077,.02,.105),.006,.004,'x')
     # Thick sole and instep. Split the toes at the ball for the crouch.
     def shoe(m,sections):
         rows=[];weights=[]
@@ -345,7 +439,8 @@ for j in range(41):
         depth=min(4,max(0,5*v-.44));k=min(3,int(depth));f=depth-k
         weights.append({f'Mantle{col}Seg{seg}':a*b for col,a in [(c,1-h),(c+1,h)] for seg,b in [(k,1-f),(k+1,f)]})
     rows.append(row)
-surface('Cape',silk,weights,rows,False,False)
+surface('Mantle',mantle,weights,rows,False,False)
+mantle.use_backface_culling=True
 
 # Reverse the inner lining so its violet face shows when the cape lifts.
 lining=[[(x,y-.0015,z) for x,y,z in reversed(row)] for row in rows]
@@ -368,7 +463,18 @@ for name,(vs,fs,ws,ms,sm) in groups.items():
     data=bpy.data.meshes.new(name)
     data.from_pydata(vs,[],fs)
     data.update()
+    if name=='Mantle':
+        uv=data.uv_layers.new(name='UVMap')
+        for loop in data.loops:
+            j,i=divmod(loop.vertex_index,49)
+            uv.data[loop.index].uv=(i/48,1-j/40)
     if name=='Body':
+        uv=data.uv_layers.new(name='UVMap')
+        for polygon in data.polygons:
+            coords=[body_uv[i] for i in polygon.vertices]
+            seam=max(u for u,v in coords)-min(u for u,v in coords)>.5
+            for index,(u,v) in zip(polygon.loop_indices,coords):
+                uv.data[index].uv=(u+1 if seam and u<.5 else u,v)
         # Micro-knit for close studio views. The game applies its own fabric shader.
         nt=suit.node_tree
         grain=nt.nodes.new('ShaderNodeTexNoise')

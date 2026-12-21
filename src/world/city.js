@@ -15,6 +15,7 @@ import {
 } from './city/textures.js';
 import { buildCathedral } from './city/cathedral.js';
 import { buildPlaza, makeSign } from './city/plaza.js';
+import { fireEscape } from './city/fireEscape.js';
 
 function mulberry32(a) {
   return () => {
@@ -50,6 +51,8 @@ export function createCity(scene) {
   // ---------- PBR materials ----------
   const V = createFacadeTextures();
 
+  const roomTime = { value: 0 };
+  const roomMotion = { value: 1 };
   const mats = {};
   for (const k of Object.keys(V)) {
     const t = V[k];
@@ -65,7 +68,7 @@ export function createCity(scene) {
       metalness: t.glass ? 0.16 : 0.04,
       envMapIntensity: t.glass ? 1.55 : 0.4,
     });
-    if (t.bays) addInteriors(mats[k], t.bays);
+    if (t.bays) addInteriors(mats[k], t.bays, roomTime, roomMotion);
   }
 
   const trimMat = new THREE.MeshStandardMaterial({
@@ -347,6 +350,15 @@ export function createCity(scene) {
       spire: setbackFloors === 0 ? spire : 0,
     });
 
+    // Each shaft has its own, against its own wall: the setback stands well back from the front below.
+    const escape = (wall, base, count, top, fromRoof) => {
+      const first = colliders.length;
+      const { floorH } = V[variant];
+      fireEscape(kit, { x: x0 + w / 2, wall, base, floors: count, floorH, top: top + 0.35 + 0.9, roof: top + 0.35, fromRoof });
+      tagSurface(first, { surface: 'metal' });
+    };
+    if (variant === 'theaterBrick') escape(z0 + d, y1, floors, top1, false);
+
     let totalTop = top1 + 0.35;
     if (setbackFloors > 0 && w - setbackInset * 2 > 10 && d - setbackInset * 2 > 10) {
       const sx = x0 + setbackInset,
@@ -364,6 +376,7 @@ export function createCity(scene) {
         ac: 2,
         spire,
       });
+      if (variant === 'theaterBrick') escape(sz + sd, top1 + 0.35, setbackFloors, top2, true);
       totalTop = top2 + 0.35;
     }
 
@@ -481,17 +494,7 @@ export function createCity(scene) {
           waterTower: brick,
           spire: !brick && outside ? 12 : 0,
         });
-        if (brick) {
-          const front = cz + bd / 2;
-          for (let y = 6; y < top - 3; y += 7) {
-            solid(cx, y, front + 0.75, 5, 0.14, 1.5, 0x272a31);
-            tagSurface(colliders.length - 1, { surface: 'metal' });
-            box(cx, y + 1, front + 1.45, 5, 0.08, 0.08, 0x252832);
-            for (let k = -2.4; k <= 2.4; k += 0.48) box(cx + k, y, front + 1.45, 0.05, 1, 0.05, 0x252832);
-            if (y > 6)
-              for (const dx of [1.3, 2.1]) beam([cx + dx, y - 7, front + 1], [cx + dx, y, front + 1], 0.06, 0x222634);
-          }
-        } else {
+        if (!brick) {
           for (const sx of [-1, 1])
             for (const sz of [-1, 1]) {
               box(cx + sx * bw * 0.5, 6, cz + sz * bd * 0.5, 0.16, Math.min(top - 6, 45), 0.16, 0x36618d, true);
@@ -843,6 +846,8 @@ export function createCity(scene) {
     /** `others`: feet positions of the other heroes in the room, so drivers stop for them too. */
     update(dt, player, tier = 0, others = []) {
       time += dt;
+      roomTime.value = time;
+      roomMotion.value = tier < 2 ? 1 : 0;
       steam(time, tier, player);
       if (tier < 2 && player.object.position.y > 10) spinFans(time);
       reflection.visible = tier === 0;

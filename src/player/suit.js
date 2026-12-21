@@ -124,11 +124,13 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
   eye.y += eyeY;
   eye.w = 0;
   const materials = [];
+  const capacitors = [];
   for (const mesh of meshes) {
     if (!mesh.material.isMeshStandardMaterial) continue;
     measure(mesh, joints, segments, armBones);
     const base = mesh.material;
     const mat = mesh.material = base.clone();
+    if (base.name === 'Prowler capacitors') capacitors.push({ mat, idle: base.emissiveIntensity });
     materials.push({ mesh, mat, base });
     mat.onBeforeCompile = shader => {
       shader.uniforms.fabricState = { value: state };
@@ -165,6 +167,10 @@ export function dress(meshes, rig, head, limbs, eyeY = 0) {
       const sheltered = Math.abs(p.x) < 15 && p.z > -29 && p.z < 15 && p.y < 23.5;
       const effort = Math.max(rig.recoil ?? 0, rig._load && rig._wasSwing ? rig._load : 0, rig._land ?? 0, rig._dive ?? 0);
       eye.w += (effort - eye.w) * (1 - Math.exp(-dt * 12));
+      // Animate only this player's close-up material. Distant suits share the idle GLB.
+      for (const { mat, idle } of capacitors) {
+        mat.emissiveIntensity = idle * (1 + 1.6 * (rig._exert ?? 0) + 3 * Math.min(1, eye.w));
+      }
       state.x = suitSettings.detail ? [1, 1, 0.7, 0.35][suitSettings.tier] * (1 - THREE.MathUtils.smoothstep(distance, 12, 35)) : 0;
       // Skip the extra shader work entirely when distant or explicitly disabled.
       for (const { mesh, mat, base } of materials) mesh.material = state.x > 0 ? mat : base;
