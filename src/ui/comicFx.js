@@ -141,7 +141,7 @@ export function createComicFx() {
   }
 
   /** Spawn a crisp tilted Spider-Verse onomatopoeia popup (e.g. THWIP!, KRACK!, BZZT!). */
-  function popWord(word, { charId = 'miles', worldPos = null, camera = null, big = false, screenX = null, screenY = null } = {}) {
+  function popWord(word, { charId = 'miles', worldPos = null, camera = null, big = false, plain = false, screenX = null, screenY = null } = {}) {
     if (!word) return;
     const now = performance.now() / 1000;
     if (!big && now - lastPopTime < 0.14) return;
@@ -166,8 +166,8 @@ export function createComicFx() {
     el.style.setProperty('--y', `${sy.toFixed(1)}px`);
     el.style.setProperty('--r0', `${r0.toFixed(1)}deg`);
     el.style.setProperty('--r1', `${r1.toFixed(1)}deg`);
-    el.style.setProperty('--cfx-fg', big ? styleSpec.secondaryCss : styleSpec.accent);
-    el.style.setProperty('--cfx-glow', styleSpec.accentCss);
+    el.style.setProperty('--cfx-fg', plain ? '#f6f4ee' : big ? styleSpec.secondaryCss : styleSpec.accent);
+    el.style.setProperty('--cfx-glow', plain ? '#8f98a8' : styleSpec.accentCss);
     el.classList.toggle('big', Boolean(big));
     el.classList.remove('show');
     void el.offsetWidth;

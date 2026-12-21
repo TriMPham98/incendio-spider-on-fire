@@ -4,12 +4,13 @@ import { isInSanctuary } from '../world/config.js';
 import { uiSound } from '../audio/ui.js';
 import { setDuck } from '../audio/bus.js';
 
-// word (or a word per hero), big word, impact-frame strength, startle radius (m)
+// word (or a word per hero), big word, impact-frame strength, startle radius (m).
+// plain: swinging stays free of the hero's own colour, so its words are lettered in white
 const MOMENTS = {
   point_launch: { word: 'FWOOSH!', impact: 0.45 },
-  trick_catch: { word: 'THWIP!' },
-  heavy_catch: { word: 'THWIP!' },
-  dive_skim_catch: { word: 'WHOOM!', big: true, impact: 0.7, bass: 1, startle: 16 },
+  trick_catch: { word: 'THWIP!', plain: true },
+  heavy_catch: { word: 'THWIP!', plain: true },
+  dive_skim_catch: { word: 'WHOOM!', plain: true, big: true, impact: 0.7, bass: 1, startle: 16 },
   street_skim: { startle: 11 },
   car_vault: { word: 'BOING!', startle: 10 },
   heli_grab: { word: 'GOTCHA!', big: true, impact: 0.45 },
@@ -48,7 +49,7 @@ export function createAuraEvents({ comicFx, pipeline, city, cityAudio, camera, r
       }
       const m = MOMENTS[name];
       if (!m) return;
-      if (m.word) comicFx.popWord(m.word, { charId, worldPos: pos, camera, big: m.big });
+      if (m.word) comicFx.popWord(m.word, { charId, worldPos: pos, camera, big: m.big, plain: m.plain });
       if (m.impact) pipeline.triggerImpact?.(m.impact);
       if (m.bass) uiSound.impactBass(m.bass);
       if (m.startle && pos.y < 12) city.startle(pos, m.startle);

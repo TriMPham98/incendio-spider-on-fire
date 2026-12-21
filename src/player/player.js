@@ -53,6 +53,8 @@ const SPRING_TIME = 0.6; // s into a wall boost before the hero can grab on agai
 const SPRING_RETURN = 0.18; // s before the end of that from which steering back in works
 const SPRING_HEADROOM = 2.5; // m of open air above the head it needs
 const LIP = 1; // m below a roof edge from which the hero mantles instead of climbing
+const HURDLE = 2.4; // m, tallest thing the hero springs over or onto while running out a web line
+const LOW_LINE = 8; // m above the street below which a held line carries a head-on hit up the wall
 const RUN_MIN = 8.5; // m/s along/into the wall needed to start a wall-run
 const RUN_END = 4.5; // m/s below which it ends
 const RUN_TIME = 3.2; // s before gravity overcomes vertical/wall grip
@@ -104,6 +106,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
   const grid = createColliderGrid(colliders, 32);
   const near = []; // reused query buffer
+  const ahead = []; // the same, for hurdle()
   const qBox = new THREE.Box3();
 
   if (!camera.parent) scene.add(camera); // so camera-attached effects render
@@ -214,7 +217,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   const _wallCamTarget = new THREE.Vector3();
   let wallCamDist = 0, wallCamLeadY = 0, wallRunCamRem = 0;
   let seenAttach = 0, seenLatch = 0, seenFlip = 0, seenPerfect = 0, seenZipRelease = false;
-  let seenLaunch = 0, seenHeavyCatch = 0, wasPointLaunchWindow = false;
+  let seenLaunch = 0, seenKick = 0, seenHeavyCatch = 0, wasPointLaunchWindow = false;
   const baseFov = camera.fov;
   let inspecting = false, inspectionDistance = 2.25, cameraMotion = 1, idleFrame = 0;
   // Orbit a cling independently of the yaw and pitch driving its wall gait.
@@ -346,6 +349,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     vaultOnto,
     tryPointLaunch,
     moveBody,
+    hurdle,
   };
 
   const resources = createResources({
@@ -525,7 +529,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       f: r3(facing),
       ti: r3(tilt),
       fl: r3(lastFlipAngle),
-      g: grounded,
+      g: grounded || swing.running,
       cl: climbing,
       cv: climbing ? r2(vel.y) : 0,
       cr: climbing ? r3(climbRoll) : 0,
@@ -610,7 +614,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Facades are covered in shallow billboards. Clipping the edge of one at speed should
   // deflect the body around it, not stop it dead (the sideways version of STEP_UP).
   function sideStep(axis, b) {
-    if (grounded || climbing || Math.abs(vel[axis]) < RUN_MIN) return false;
+    if ((grounded && !swing.running) || climbing || Math.abs(vel[axis]) < RUN_MIN) return false;
     const o = axis === 'x' ? 'z' : 'x';
     const plus = b.max[o] + RADIUS + EPS - pos[o], minus = pos[o] - (b.min[o] - RADIUS - EPS);
     const shift = plus < minus ? plus : -minus;
@@ -624,17 +628,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return true;
   }
 
+  // skimming over the street on a held line, with no wish to stop
+  const lowOnLine = () => swing.active && swing.latched && !swing.zipping && !keys.KeyS && pos.y < LOW_LINE;
+
   function moveAxis(axis, d) {
     if (d === 0) return;
     pos[axis] += d;
     for (let i = 0; i < near.length; i++) {
       const b = near[i];
       if (!overlaps(b)) continue;
-      if (grounded && b.max.y - pos.y <= STEP_UP) { // curb / low ledge: step up
+      if ((grounded || lowOnLine()) && b.max.y - pos.y <= STEP_UP) { // curb / low ledge: step up
         pos.y = b.max.y;
         continue;
       }
       if (b.vehicle || b.post || b.parked) {
+        if (swing.active && !swing.zipping && sideStep(axis, b)) continue; // glance off with the line in hand
         // Street objects block movement without starting a facade climb.
         pos[axis] = d > 0 ? b.min[axis] - RADIUS - EPS : b.max[axis] + RADIUS + EPS;
         vel[axis] = 0;
@@ -745,6 +753,40 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
     return wallContact;
+  }
+
+  // On a held line, low over the ground: upward speed that carries the feet over (or onto) the nearest
+  // car, planter or ledge in the way, once it is time to spring. 0 when the way is clear.
+  function hurdle() {
+    const v = Math.hypot(vel.x, vel.z);
+    if (v < 5 || (!grounded && pos.y > 4)) return 0;
+    const reach = v * 0.4 + 3;
+    const dx = (vel.x / v) * reach, dz = (vel.z / v) * reach;
+    qBox.min.set(pos.x + Math.min(0, dx) - RADIUS, pos.y, pos.z + Math.min(0, dz) - RADIUS);
+    qBox.max.set(pos.x + Math.max(0, dx) + RADIUS, pos.y + HURDLE, pos.z + Math.max(0, dz) + RADIUS);
+    grid.queryAABB(qBox, ahead);
+    street.addSolids(qBox, ahead);
+    let up = 0;
+    for (const b of ahead) {
+      const rise = b.max.y - pos.y;
+      if (b.post || rise > HURDLE || rise < (grounded ? STEP_UP : 0.03) || b.min.y > pos.y + HEIGHT) continue;
+      const car = b.vehicle;
+      let enter = 0, exit = Infinity;
+      for (const axis of ['x', 'z']) {
+        const rel = vel[axis] - (car?.axis === axis ? car.speed * car.dir : 0);
+        const lo = b.min[axis] - RADIUS - pos[axis], hi = b.max[axis] + RADIUS - pos[axis];
+        if (Math.abs(rel) < 0.001) { if (lo > 0 || hi < 0) exit = -1; continue; }
+        enter = Math.max(enter, (rel > 0 ? lo : hi) / rel);
+        exit = Math.min(exit, (rel > 0 ? hi : lo) / rel);
+      }
+      if (exit < enter) continue;
+      const need = Math.sqrt(2 * GRAVITY * (rise + 0.5));
+      const climb = (need - Math.sqrt(2 * GRAVITY * 0.5)) / GRAVITY; // s until the feet reach its top
+      if (enter > climb + 0.08) continue; // not yet
+      if (!grounded && vel.y * enter - 0.5 * GRAVITY * enter * enter > rise) continue; // clears it anyway
+      up = Math.max(up, need);
+    }
+    return up;
   }
 
   // true when the body at pos overlaps any collider
@@ -1458,7 +1500,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Returns true when the hero let go of the rope to deal with the wall.
   function meetWall(sustained, wallTime = 0) {
     if (!wallBox) return false;
-    if (isGlancing(contactSpeed)) return (sustained || wallTime > 0.045) && !grounded && startWallRun(contactSpeed, false);
+    const onFoot = grounded && swing.running;
+    // running out a long line, or skimming just over the street on one: the wall is simply more ground
+    const carryOn = onFoot || lowOnLine();
+    if (isGlancing(contactSpeed)) return (sustained || wallTime > 0.045) && (!grounded || onFoot) && startWallRun(contactSpeed, false);
+    if (carryOn && contactSpeed >= RUN_MIN && startWallRun(contactSpeed, true)) return true;
     if (!sustained && contactSpeed <= HARD_HIT) return false;
     if (wallBox.max.y - pos.y <= LIP && mantleLip(contactSpeed, 0.2)) return true;
     if (sustained && !grounded && keys.KeyW && contactSpeed >= RUN_MIN && contactSpeed <= HARD_HIT * 1.45 && startWallRun(contactSpeed, true)) {
@@ -2375,16 +2421,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     }
     if (swing.latchCount !== seenLatch) {
       seenLatch = swing.latchCount;
-      shake = Math.max(shake, 0.10 + (swing.catchImpact || 0) * 0.12);
-      fovKick = Math.max(fovKick, 5.5 + (swing.catchImpact || 0) * 3.8);
+      shake = Math.max(shake, 0.05 + (swing.catchImpact || 0) * 0.1);
+      fovKick = Math.max(fovKick, 3 + (swing.catchImpact || 0) * 3.5);
       // Consume armed Air Trick Boost for a crisp momentum surge on swing catch!
       if (trickBoostTimer > 0) {
         trickBoostTimer = 0;
         const spd = vel.length();
         if (spd > 4) vel.multiplyScalar((spd + 4.2) / spd);
         fovKick = Math.max(fovKick, 8.5);
-        _dustPos.set(pos.x, pos.y + 1.0, pos.z);
-        attackVfx.burst(_dustPos, skin.wanted || 'incendio', 16, 7.5, 2.0);
         onAuraEvent?.('trick_catch', { pos, charId: skin.wanted || 'incendio' });
       }
     }
@@ -2401,6 +2445,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
     if (swing.flipCount !== seenFlip) { seenFlip = swing.flipCount; jumpCtrl.triggerSwingFlip(); }
+    if (swing.kickCount !== seenKick) { // kicked off the street into the next arc
+      seenKick = swing.kickCount;
+      fovKick = Math.max(fovKick, 4);
+      audio.jump(skin.wanted || 'incendio', 'ground');
+      attackVfx.dustBurst(pos, _upVec, 0.7, 'land');
+    }
     if (swing.launchCount !== seenLaunch) {
       seenLaunch = swing.launchCount;
       fovKick = Math.max(fovKick, 7.5);
@@ -2416,7 +2466,6 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       const lowCatch = pos.y < 14;
       if (lowCatch) {
         _dustPos.set(pos.x, Math.max(0.15, pos.y - 0.1), pos.z);
-        attackVfx.triggerShockwave(_dustPos, skin.wanted || 'incendio', 4.6, 0.48, true);
         attackVfx.dustBurst(_dustPos, _upVec, 1.15, 'land');
       }
       onAuraEvent?.(lowCatch ? 'dive_skim_catch' : 'heavy_catch', { pos, charId: skin.wanted || 'incendio' });
@@ -2549,7 +2598,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     }
     let tiltTarget = 0;
     if (swingLatched) {
-      if (swing.zipReleased) {
+      if (swing.running) {
+        tiltTarget = 0.1; // on his feet, not hanging from the line
+      } else if (swing.zipReleased) {
         // Free ballistic arc after web release: orient pitch to flight velocity instead of the detached anchor
         tiltTarget = THREE.MathUtils.clamp(Math.atan2(hSpeed, vel.y) * 0.72, 0.18, 1.25);
       } else {
@@ -2627,7 +2678,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       street: heliRide.active ? heliRide.state : street.active ? street.state : null,
       rimRun: rimRun.active,
       platform: ride && groundBox?.vehicle === ride ? ride : null,
-      swinging, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded, climbing,
+      swinging: swinging && !swing.running, tetherRun: swing.running, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded: grounded || swing.running, climbing,
       braking: groundBraking,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
       look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
@@ -2670,7 +2721,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       charId: skin.wanted,
     });
     let gaitMode = null;
-    if (!swinging && !combat.active) {
+    if (swing.running && !combat.active) gaitMode = 'run';
+    else if (!swinging && !combat.active) {
       if (climbing) gaitMode = 'climb';
       else if (wallRun) gaitMode = 'wallrun';
       else if (grounded && (moveId === MOVE.NONE || moveId === MOVE.CHARGE) && hSpeed > 0.5 && (rig._mo?.brake ?? 0) < 0.5) gaitMode = 'run';
@@ -3171,7 +3223,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const tens = swing.tension;
     const motion = inspecting ? 0 : cameraMotion;
     const trick = jumpCtrl.active ? Math.sin(Math.PI * jumpCtrl.progress) : 0;
-    const fov = inspecting ? photoFov : baseFov + motion * (sf * 18 + fovKick + tens * 3 + diveCam * 5.5 - spreadCam * 2.5 + spireCinema * 6.5);
+    const fov = inspecting ? photoFov : baseFov + motion * (sf * 15 + fovKick + tens * 2 + diveCam * 5.5 - spreadCam * 2.5 + spireCinema * 6.5);
     if (Math.abs(fov - camera.fov) > 0.01) {
       camera.fov += (fov - camera.fov) * (dt > 0 ? 1 - Math.exp(-dt * 7) : 1);
       camera.updateProjectionMatrix();
@@ -3308,7 +3360,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     camera.position.copy(camPivot).addScaledVector(_dir, camDist);
     // camera swings out slightly with the lead so the hero stays framed
     camera.position.x += lead.x * 0.6; camera.position.y += lead.y * 0.6; camera.position.z += lead.z * 0.6;
-    const sh = motion * (shake + tens * 0.02 * sf + diveCam * 0.011);
+    const sh = motion * (shake + tens * 0.01 * sf + diveCam * 0.011);
     if (sh > 0.0005) {
       camera.position.x += Math.sin(time * 61) * sh;
       camera.position.y += Math.sin(time * 77 + 1.3) * sh;
@@ -3338,7 +3390,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const blurT = motion * THREE.MathUtils.smoothstep(speedSmooth, 20, 50) * along * along;
     speedBlur += (blurT - speedBlur) * (1 - Math.exp(-dt * 6));
 
-    updateSpeedLines(dt, Math.min(1, Math.max(0, (speedSmooth - 18) / 38) + diveCam * 0.22));
+    updateSpeedLines(dt, Math.min(1, Math.max(0, (speedSmooth - 16) / 32) + diveCam * 0.22));
   }
 
   return {

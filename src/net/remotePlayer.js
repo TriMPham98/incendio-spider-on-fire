@@ -567,13 +567,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const wallYawRemote = Math.abs(Math.atan2(Math.sin(facing - cardinalYaw), Math.cos(facing - cardinalYaw))) < 0.14
       ? cardinalYaw
       : facing;
+    const tetherRun = swinging && grounded && !zipping && extend >= 0.99;
     const distance = camera ? camera.position.distanceTo(curPos) : 0;
     poseTime += dt;
     if (distance < 35 || poseTime >= (distance < 85 ? 1 / 30 : 1 / 15)) {
       animate(rig, poseTime, {
         steer, recoil, recoilSide,
         street: riding ? ride : null,
-        swinging,
+        swinging: swinging && !tetherRun,
+        tetherRun,
         zipping,
         swingHand,
         swingAge,

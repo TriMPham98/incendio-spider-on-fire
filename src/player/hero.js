@@ -467,6 +467,7 @@ const PERCHES = {
  *      pumping, steer (-1..1), skim (0..1), swingVariant (0|1|2), charId,
  *      diving (boolean, Shift head-first dive), spread (0..1, Space air-brake),
  *      airSteerX (-1..1 local left/right), airSteerZ (-1..1 local fwd/back), groundDist (m to floor below),
+ *      tetherRun (on foot with a web line still in hand; swinging is then false),
  *      swingHop (0..1, optional ground-hop takeoff anticipation), nextAnchor (Vector3 | null, target for swingHop),
  *      jump: { id, u, seq } | null,
  *      move (MOVE id), moveU (0..1),
@@ -493,7 +494,7 @@ export function animate(rig, dt, s) {
   if (s.grounded && airborneBefore && !s.climbing && !s.swinging) {
     const down = -(rig._prevVy ?? 0);
     const hit = down > 5.2 ? Math.max(0.22, clamp((down - 4.5) / 16, 0, 1)) : clamp((down - 3.5) / 16, 0, 1);
-    if (hit > (rig._land ?? 0)) rig._land = hit;
+    if (hit > (rig._land ?? 0)) rig._land = s.tetherRun ? Math.min(hit, 0.3) : hit; // a stride, not a landing
   }
   rig._barT = move === MOVE.SKID ? (rig._barT ?? 0) + dt : 0; // s hanging from the helicopter
   if (move === MOVE.SKID) rig._bar ??= barRest();
@@ -1714,6 +1715,11 @@ export function animate(rig, dt, s) {
     w = 14; z = 0.9;
   }
 
+  if (s.tetherRun && s.anchor && !atkSpec) { // the web arm stays up on the line, the other keeps pumping
+    aimTarget = s.anchor;
+    if (s.swingHand === 0) { aimL = true; lFore = -0.3; lHand = 0; } else { aimR = true; rFore = -0.3; rHand = 0; }
+  }
+
   // ---- starts, stops and sharp turns
   if (afoot && !atkSpec && !jumpSpec) {
     const push = clamp(mo.fwd / 40, 0, 1) * (1 - 0.5 * amp), k = mo.brake, turn = Math.abs(mo.pivot);
@@ -2351,7 +2357,7 @@ function updateContact(rig, dt, s, p) {
     else hl.shape = castShape;
   }
   // the hand holding the web line reaches along it (bodyContacts.js)
-  c.webHand = s.swinging && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;
+  c.webHand = (s.swinging || s.tetherRun) && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;
   c.webAnchor = c.webHand >= 0 ? s.anchor : null;
   if (c.perch) {
     c.hands.forEach((h, i) => {

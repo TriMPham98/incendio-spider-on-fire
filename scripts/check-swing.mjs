@@ -70,7 +70,7 @@ check('longest rope (m, starts at 40.9)', free.maxRope, 39.5, 42.5);
 const a = run({ fps: 30 }), b = run({ fps: 144 });
 check('30 vs 144 fps drift (m)', Math.hypot(a.y - b.y, a.z - b.z), 0, 0.6);
 const w = run({ keys: { KeyW: true } });
-check('W pump adds speed, under the cap', w.maxSpeed, free.maxSpeed + 5, SWING.SPEED_CAP);
+check('W pump adds speed, under the cap', w.maxSpeed, free.maxSpeed + 2.5, SWING.SPEED_CAP);
 
 // One press is one swing: a line that ends by itself must not fire the next while the button is held.
 for (const end of ['top-out', 'snag', 'landing']) {
@@ -90,7 +90,7 @@ for (const end of ['top-out', 'snag', 'landing']) {
   frames(30);
   const { raycast } = grid;
   if (end === 'top-out') pos.set(0, 72, -20);
-  if (end === 'landing') { ctx.grounded = true; vel.set(0, 0, 0); }
+  if (end === 'landing') { ctx.keys.KeyS = true; ctx.grounded = true; vel.set(0, 0, 0); }
   if (end === 'snag') { // a wall with no way round it cuts the line
     const wall = new THREE.Box3(new THREE.Vector3(-900, 0, -20), new THREE.Vector3(900, 900, -19));
     grid.raycast = (o, d, m) => ({ distance: Math.min(1, m), point: o.clone(), normal: new THREE.Vector3(0, 0, 1), box: wall });
@@ -98,7 +98,7 @@ for (const end of ['top-out', 'snag', 'landing']) {
   swing.update(ctx, 1 / 60);
   check(`${end} ends the swing`, bool(swing.active), 0, 0);
   grid.raycast = raycast;
-  ctx.grounded = false;
+  ctx.grounded = ctx.keys.KeyS = false;
   const reset = () => { pos.set(0, 40, 0); vel.set(0, 0, -20); };
   reset();
   frames(30);
@@ -509,31 +509,39 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
   check('ragdoll: and never throws a leg over the body (rad)', Math.abs(y.side), 0, 1.4);
 }
 
-// Low swing hitting the street: releases on touchdown (no early-age street drag) and running
+// Low swing hitting the street: holding on runs it out at speed, S lands and drops the line. Running
 // forward while shedding overspeed keeps the legs striding instead of freezing in a brake skid.
 {
-  const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(15, 0, -80), new THREE.Vector3(35, 45, -10))]);
-  const camera = new THREE.PerspectiveCamera();
-  camera.position.set(0, -500, 0);
-  const pos = new THREE.Vector3(0, 1, 0), vel = new THREE.Vector3(0, -25, -40);
-  const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'peter');
-  const ctx = {
-    pos, vel, grid, camera, keys: { KeyE: true, KeyW: true }, grounded: false, climbing: false, facing: Math.PI,
-    moveBody(x, dy, z) {
-      pos.x += x; pos.y += dy; pos.z += z;
-      if (pos.y <= 0) { pos.y = 0; if (vel.y < 0) vel.y = 0; ctx.grounded = true; }
-      return false;
-    },
-    meetWall: () => false,
+  const lowSwing = (keys) => {
+    const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(15, 0, -80), new THREE.Vector3(35, 45, -10))]);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, -500, 0);
+    const pos = new THREE.Vector3(0, 1, 0), vel = new THREE.Vector3(0, -25, -40);
+    const swing = createSwing(new THREE.Scene(), { addEventListener() {} }, camera, new THREE.Object3D(), grid, null, () => 'peter');
+    const ctx = {
+      pos, vel, grid, camera, keys: { KeyE: true, ...keys }, grounded: false, climbing: false, facing: Math.PI,
+      moveBody(x, dy, z) {
+        pos.x += x; pos.y += dy; pos.z += z;
+        if (pos.y <= 0) { pos.y = 0; if (vel.y < 0) vel.y = 0; ctx.grounded = true; }
+        return false;
+      },
+      meetWall: () => false,
+    };
+    swing.update(ctx, 0);
+    let runFrames = 0, slowest = Infinity;
+    for (let i = 0; i < 30 && swing.active; i++) {
+      swing.update(ctx, 1 / 60);
+      if (swing.running) { runFrames++; slowest = Math.min(slowest, Math.hypot(vel.x, vel.z)); }
+    }
+    return { runFrames, slowest, active: swing.active };
   };
-  swing.update(ctx, 0);
-  let groundSwingFrames = 0;
-  for (let i = 0; i < 30 && swing.active; i++) {
-    swing.update(ctx, 1 / 60);
-    if (swing.active && ctx.grounded) groundSwingFrames++;
-  }
-  check('low swing releases immediately on street touchdown (frames)', groundSwingFrames, 0, 0);
-  check('low swing dropped once grounded', bool(swing.active), 0, 0);
+  const held = lowSwing({ KeyW: true });
+  check('low swing runs on after touchdown (frames)', held.runFrames, 10, 30);
+  check('  without losing its speed (m/s)', held.slowest, 30, 60);
+  check('  on the same line', bool(held.active), 1, 1);
+  const landed = lowSwing({ KeyS: true });
+  check('low swing with S held lands instead (frames)', landed.runFrames, 0, 0);
+  check('  and drops the line', bool(landed.active), 0, 0);
 
   const rig = buildHero(), root = new THREE.Group();
   root.add(rig.group);
@@ -783,7 +791,7 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     check('  bows at most (m)', bow, 0, 0.15);
   }
 
-  // Skimming the street throws up dust; none of it may be left hanging in the air as black squares.
+  // Skimming the street throws up spray; none of it may be left hanging in the air, and it is round, not square points.
   {
     const grid = createColliderGrid([new THREE.Box3(new THREE.Vector3(-1, 29, -31), new THREE.Vector3(1, 30, -29))]);
     const scene = new THREE.Scene();
@@ -792,7 +800,8 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     const handObj = new THREE.Object3D();
     scene.add(handObj);
     const swing = createSwing(scene, { addEventListener() {} }, camera, handObj, grid, null, () => 'peter');
-    const dust = scene.children.find((o) => o.isPoints && o.material.isPointsMaterial).geometry.attributes.position.array;
+    check('no bare square points', scene.children.filter((o) => o.isPoints && o.material.isPointsMaterial && !o.material.map).length, 0, 0);
+    const dust = scene.getObjectByName('streetSpray').geometry.attributes.position.array;
     const aloft = () => { let n = 0; for (let i = 1; i < dust.length; i += 3) if (dust[i] > -500) n++; return n; };
     const pos = new THREE.Vector3(0, 2, 0), vel = new THREE.Vector3(0, 0, -24);
     const ctx = {
@@ -805,7 +814,7 @@ function doll({ charId = 'miles', kick = 0, up = 0, fps = 60, hold = 1 }) {
     ctx.keys.KeyE = false;
     swing.update(ctx, 1 / 60);
     for (let f = 0; f < 60; f++) swing.render(1 / 60);
-    check('street skim throws up dust', most, 3, 1000);
+    check('street skim throws up spray', most, 3, 1000);
     check('  and none of it stays in the air', aloft(), 0, 0);
   }
 

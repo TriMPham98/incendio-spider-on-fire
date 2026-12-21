@@ -15,7 +15,9 @@ import {
 // ---------------------------------------------------------------------------
 // Ember tether: pull-in swing + zip. Registered into player.abilities.
 //   LMB / E  : fire tether. Hold to swing. One press is one swing: a line
-//             that snags, tops out or lands is over, and holding on never fires the next one.
+//             that snags or tops out is over, and holding on never fires the next one.
+//             A line too long for the street does not end there: the hero runs it out, hurdles what is in
+//             the way and kicks off into the next arc. Holding S lands instead.
 //             On the ground a quick tap is a melee hit (see takeTap); holding past TAP_TIME hops, then fires.
 //   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
@@ -37,28 +39,42 @@ export const SWING = {
   // rope
   ROPE_SHORTEN: 0.99,     // rest length = distance * this at attach (near 1: no yank)
   MIN_ROPE: 8,
-  TENSION_TIME: 0.085,    // s for tension to build after attach
-  K: 110,                 // spring stiffness (1/s^2) when taut
-  C: 16,                  // damping on stretch velocity (1/s) when taut: near critical, so no bungee
+  TENSION_TIME: 0.16,     // s for tension to build after attach
+  K: 75,                  // spring stiffness (1/s^2) when taut
+  C: 14,                  // damping on stretch velocity (1/s) when taut: near critical, so no bungee
   CATCH_KEEP: 0.85,       // share of the energy the damper removes that is turned into speed along the arc
-  TENSION_FULL: 105,      // m/s^2 of rope pull that reads as full tension (pose, camera, audio)
+  TENSION_FULL: 75,       // m/s^2 of rope pull that reads as full tension (pose, camera, audio)
   TAUT: 0.8,              // how tight a caught line looks at the least, 0..1 (drawing only, no pull)
   MAX_STRETCH: 5,         // m, beyond this the rope is clamped
   REEL: 0,                // m/s passive rest-length shortening
-  REEL_W: 8,              // extra m/s while holding W
+  REEL_W: 6,              // extra m/s while holding W
   PULL: 0,                // m/s^2 passive pull along the rope
-  PULL_W: 12,             // extra m/s^2 while holding W
+  PULL_W: 8,              // extra m/s^2 while holding W
   PULL_FADE_D: 16,        // pull fades out inside this distance to the anchor (m)
-  PUMP: 10,               // m/s^2 nadir/tension-gated forward tangent pump (W)
-  STEER: 14,              // m/s^2 sideways (A/D), scaled by rope load
-  LOOK_STEER: 0.9,        // rad/s the horizontal heading turns toward the camera's look direction
+  PUMP: 8,                // m/s^2 nadir/tension-gated forward tangent pump (W)
+  STEER: 12,              // m/s^2 sideways (A/D), scaled by rope load
+  LOOK_STEER: 0.75,       // rad/s the horizontal heading turns toward the camera's look direction
   LOOK_STEER_MAX: 1.9,    // rad: looking further back than this does not steer (no U-turns)
-  SPEED_CAP: 44,          // m/s; a faster dive eases down to this instead of being cut
-  CAP_EASE: 6,            // 1/s
+  SPEED_CAP: 33,          // m/s; a faster dive eases down to this instead of being cut
+  DIVE_CAP: 7,            // m/s more than that for a moment after catching a steep dive
+  CAP_EASE: 2.5,          // 1/s
+  ZIP_CAP: 44,            // m/s, a zip has to reach its anchor and keeps its own limit
+  ZIP_CAP_EASE: 6,        // 1/s
   GROUND_ASSIST: 4,       // m/s^2 subtle cushion right above asphalt (SMART_REEL does the real work)
   GROUND_ASSIST_H: 3.5,
   ARC_CLEAR: 4.5,         // m the bottom of the arc should keep above the street
-  SMART_REEL: 15,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
+  SMART_REEL: 10,         // m/s auto-reel when the arc would bottom out below ARC_CLEAR
+  // running out a line that is too long to clear the street (or a roof)
+  RUN_SPEED: 15,          // m/s a slow touchdown is brought up to
+  RUN_ACCEL: 34,          // m/s^2 toward it
+  RUN_TOP: 27,            // m/s a hard touchdown can be turned into; more is kept if carried in
+  RUN_KEEP: 0.4,          // share of the fall's energy the stride turns into forward speed
+  RUN_MIN_TIME: 0.32,     // s on the feet before kicking off, about two strides
+  RUN_MAX_TIME: 0.95,     // s after which he kicks off even with the anchor still far ahead
+  RUN_KICK: 9.5,          // m/s up off the street
+  RUN_JUMP: 12,           // m/s up when Space lets go of the line during the run
+  RUN_GIVE_UP: 5,         // s on the ground in one swing after which the line is dropped
+  RUN_TAKE_UP: 8,         // m above the floor below which a line that has touched down keeps its slack in
   FACADE_RISE: 1.2,       // aimed facade hits are lifted to this * horizontal distance above the hand
   WALL_STICK_TIME: 0.12,  // s of wall contact mid-swing before the hero lets go to run along it or cling
   WALL_GLANCE_TIME: 0.045, // s of glancing facade contact mid-swing before curving straight into a wall-run
@@ -137,6 +153,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let swingHand = 1;
   let missArmed = false; // a fresh press that hasn't found an anchor yet: one miss sound, not one per retry
   let hanging = false;
+  let runT = 0, runTotal = 0, touched = false, floorY = 0, kickCount = 0; // running out a long line
+  let planted = 0; // s left in which a stride that briefly leaves the ground still counts as running
   let pumping = false, steerInput = 0, skimIntensity = 0, catchImpact = 0, skimSparkAcc = 0;
   let impactSpawned = false, muzzlePending = false, activeSplatId = -1, shotSeed = 0;
   let lastPathLen = 10, lastPath2Len = 10;
@@ -230,20 +248,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   downMark.frustumCulled = false;
   scene.add(downMark);
 
-  // street-skim asphalt dust/grit particles when carving close to the road
-  const N = 36;
-  const bp = new Float32Array(N * 3), bc = new Float32Array(N * 3), bv = new Float32Array(N * 3), bl = new Float32Array(N);
-  for (let i = 0; i < N; i++) bp[i * 3 + 1] = -1000;
-  const bg = new THREE.BufferGeometry();
-  bg.setAttribute('position', new THREE.BufferAttribute(bp, 3));
-  bg.setAttribute('color', new THREE.BufferAttribute(bc, 3));
-  const burst = new THREE.Points(bg, new THREE.PointsMaterial({
-    size: 0.24, vertexColors: true, transparent: true, opacity: 0.65, depthWrite: false,
-    blending: THREE.AdditiveBlending, // fading to black fades them out
-  }));
-  burst.frustumCulled = false;
-  scene.add(burst);
-  let burstCursor = 0;
+  const sprayMist = createWebMistPool(scene, 72, 'streetSpray'); // street water while skimming low; its own pool, so it never eats the web's
 
   // ---------------------------------------------------------------- queries
   function pointInsideAnyBox(p, margin = 0.005) {
@@ -678,6 +683,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     zipWebReleased = false; zipDetachPending = false; zipFlightTime = 0;
     zipDown = down; zipFloor = down && (box?.spire ? true : downFloor);
     age = 0; extend = 0; tension = 0; wallT = 0; stuckT = 0;
+    runT = runTotal = planted = floorY = 0; touched = false;
     attachCount++;
     shotSeed = attachCount * 1.73 + 0.31;
     impactSpawned = false;
@@ -750,7 +756,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (vel.y > -6) vel.y += P.RELEASE_UP * (swingLaunch ? 2.15 : 0.85) * (0.5 + 0.5 * sf) * qb;
       vel.multiplyScalar(1 + P.SLING * sf * lastTension * q);
       const s = vel.length();
-      const cap = Math.max(P.SPEED_CAP, speed); // the boost stops at the cap, carried speed is kept
+      const cap = Math.max(wasZip ? P.ZIP_CAP : P.SPEED_CAP, speed); // the boost stops at the cap, carried speed is kept
       if (s > cap) vel.multiplyScalar(cap / s);
       lastReleaseSpeed = vel.length();
       if (swingLaunch) {
@@ -925,6 +931,36 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return T;
   }
 
+  // Feet down with the line still held: the fall goes into the stride instead of the pavement.
+  function touchdown(vel, fall) {
+    const v = Math.hypot(vel.x, vel.z);
+    if (v < 1) return;
+    const want = Math.max(v, Math.min(P.RUN_TOP, Math.sqrt(v * v + P.RUN_KEEP * fall * fall)));
+    vel.x *= want / v; vel.z *= want / v;
+  }
+
+  // One step of running out the line, `d` from the anchor. Slack is gathered in on the way, so once he is
+  // past the anchor the line lifts him by itself; the kick only gets him off the ground sooner.
+  function runOut(ctx, h, d) {
+    const vel = ctx.vel;
+    touched = true;
+    floorY = ctx.pos.y;
+    runT += h; runTotal += h;
+    planted = 0.1;
+    L = Math.min(L, Math.max(P.MIN_ROPE, d));
+    const v = Math.hypot(vel.x, vel.z), out = Math.hypot(rr.x, rr.z);
+    if (v < P.RUN_SPEED) { // keep going the way he was; from a standstill, toward the anchor
+      const add = Math.min(P.RUN_SPEED - v, P.RUN_ACCEL * h);
+      if (v > 2) { vel.x += (vel.x / v) * add; vel.z += (vel.z / v) * add; }
+      else if (out > 1) { vel.x -= (rr.x / out) * add; vel.z -= (rr.z / out) * add; }
+    }
+    if ((runT > P.RUN_MIN_TIME && -rr.y > out) || runT > P.RUN_MAX_TIME) {
+      vel.y = P.RUN_KICK;
+      runT = planted = 0;
+      kickCount++;
+    }
+  }
+
   function step(ctx, h, wDown, lat, brake) {
     const pos = ctx.pos, vel = ctx.vel;
     // zipping down onto a floor steers the feet to the target, so they clear the near edge of a roof
@@ -996,6 +1032,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       }
     } else {
       vel.y -= GRAVITY * h;
+      planted = Math.max(0, planted - h);
+      if (ctx.grounded && !brake && vel.y < 4) runOut(ctx, h, d); // faster up than that: already springing off
+      else if (planted === 0) runT = 0;
+      if (touched && pos.y < floorY + P.RUN_TAKE_UP) L = Math.min(L, Math.max(P.MIN_ROPE, d));
+      if (pos.y < floorY - 1) floorY = 0; // ran off the edge of a roof
       const activeW = wDown && (!resources || resources.consumeReel(h));
       // reel: rest length shortens (phase-smart: full when falling/low, tapers on climb)
       let reel = P.REEL;
@@ -1005,7 +1046,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         reel += P.REEL_W * reelFade;
       }
       // keep the bottom of the arc off the street
-      const lowest = anchor.y - L - P.BODY_HEIGHT;
+      const lowest = anchor.y - L - P.BODY_HEIGHT - floorY;
       if (lowest < P.ARC_CLEAR) reel = Math.max(reel, P.SMART_REEL * Math.min(1, (P.ARC_CLEAR - lowest) / P.ARC_CLEAR));
       L = Math.max(P.MIN_ROPE, L - reel * h);
       // spring-damper with slack
@@ -1093,14 +1134,20 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     let effCap = P.SPEED_CAP;
     if (!zipping && catchImpact > 0.3) {
       const bonusFade = vel.y > 0 ? Math.exp(-Math.max(0, latchAge - 0.5) * 0.9) * Math.max(0, 1 - vel.y / 38) : 1;
-      effCap = P.SPEED_CAP + 10 * catchImpact * bonusFade;
+      effCap = P.SPEED_CAP + P.DIVE_CAP * catchImpact * bonusFade;
     }
     const sp = vel.length();
-    const effZipCap = spireZipCommitted ? 66 : effCap;
-    if (sp > effZipCap) vel.multiplyScalar((effZipCap + (sp - effZipCap) * Math.exp(-P.CAP_EASE * h)) / sp);
+    const effZipCap = spireZipCommitted ? 66 : zipping ? P.ZIP_CAP : effCap;
+    const capEase = zipping || spireZipCommitted ? P.ZIP_CAP_EASE : P.CAP_EASE;
+    if (sp > effZipCap) vel.multiplyScalar((effZipCap + (sp - effZipCap) * Math.exp(-capEase * h)) / sp);
     tension += (tv - tension) * Math.min(1, h * 20);
 
-    return ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
+    // the line may not pluck him off his feet mid-stride: he leans on it until he kicks off
+    if (!zipping && ctx.grounded && runT > 0 && runT < P.RUN_MIN_TIME) vel.y = Math.min(vel.y, 0);
+    const wasDown = ctx.grounded, fall = vel.y;
+    const contact = ctx.moveBody(vel.x * h, vel.y * h, vel.z * h); // collides in 0.5 m substeps, kills inward velocity
+    if (!zipping && !brake && !wasDown && ctx.grounded) touchdown(vel, fall);
+    return contact;
   }
 
   // End of a downward zip. Momentum is kept: the landing (roll, skid or hard stop) and the wall
@@ -1248,7 +1295,9 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         }
         isLaunch = !zipping;
       }
-      release(ctx, true, isLaunch);
+      const running = !zipping && planted > 0;
+      if (running && spacePressed) ctx.vel.y = Math.max(ctx.vel.y, P.RUN_JUMP); // jump out of the run
+      release(ctx, !running || spacePressed, isLaunch); // let go on foot: just run on
       return false;
     }
     if (zip && !zipping) {
@@ -1274,6 +1323,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (hanging && (wDown || lat !== 0 || zipping)) hanging = false; // moving off again
     const brake = !zipping && !wDown && (hanging || !!keys.KeyS);
     const easy = brake && ctx.vel.length() < P.HANG_WALL_SPEED;
+    if (!zipping && latched && !brake && dt > 0) { // spring over whatever is in the way
+      const up = ctx.hurdle?.() ?? 0;
+      if (up > 0 && up > ctx.vel.y) { ctx.vel.y = up; planted = runT = 0; }
+    }
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat, brake)) contact = true;
     if (!ctx.grounded) leftGround = true;
     if (brake && !hanging && age > 0.5 && lat === 0 && ctx.vel.length() < P.HANG_SPEED && ropeDir.y < -P.HANG_ROPE) hanging = true;
@@ -1326,7 +1379,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       return false;
     }
 
-    // kinetic swing state + street-skim sparks
+    // kinetic swing state + street-skim spray
     pumping = !zipping && wDown && (!resources || (!resources.reloading && resources.web > 0.01));
     steerInput += (lat - steerInput) * Math.min(1, dt * 10);
     const hSpd = Math.hypot(ctx.vel.x, ctx.vel.z);
@@ -1339,14 +1392,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       skimSparkAcc += dt * (14 + skimIntensity * 26);
       while (skimSparkAcc >= 1) {
         skimSparkAcc -= 1;
-        const i = burstCursor++ % N;
-        bp[i * 3] = ctx.pos.x + (Math.random() - 0.5) * 0.45;
-        bp[i * 3 + 1] = Math.max(0.15, ctx.pos.y - 0.1);
-        bp[i * 3 + 2] = ctx.pos.z + (Math.random() - 0.5) * 0.45;
-        bv[i * 3] = -ctx.vel.x * 0.25 + (Math.random() - 0.5) * 3.5;
-        bv[i * 3 + 1] = 1.8 + Math.random() * 3.2;
-        bv[i * 3 + 2] = -ctx.vel.z * 0.25 + (Math.random() - 0.5) * 3.5;
-        bl[i] = 0.22 + Math.random() * 0.2;
+        sprayMist.emitSpray(ctx.pos, ctx.vel);
       }
     } else {
       skimSparkAcc = 0;
@@ -1360,7 +1406,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       && hand.distanceTo(finalAnchor) < P.ZIP_POINT_LAUNCH_DIST;
 
     // end conditions
-    if (!zipping && (leftGround || age > Math.max(0.25, fireTime + 0.12)) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
+    const landing = brake || (latched && runTotal > P.RUN_GIVE_UP);
+    if (!zipping && landing && (leftGround || age > Math.max(0.25, fireTime + 0.12)) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
     if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { fireSpent = true; release(ctx, true); return false; }
     return true;
   }
@@ -1378,23 +1425,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     webMist.update(dt);
     detachedWebs.update(dt);
 
-    // Street-skim asphalt dust particles (only upload GPU buffers while alive)
-    let anyBurst = false;
-    for (let i = 0; i < N; i++) {
-      if (bl[i] <= 0) continue;
-      anyBurst = true;
-      bl[i] -= dt;
-      if (bl[i] <= 0) { bp[i * 3 + 1] = -1000; continue; } // or it is left hanging as a black square
-      bv[i * 3 + 1] -= 9 * dt;
-      bp[i * 3] += bv[i * 3] * dt; bp[i * 3 + 1] += bv[i * 3 + 1] * dt; bp[i * 3 + 2] += bv[i * 3 + 2] * dt;
-      const f = Math.max(0, bl[i] / 0.45);
-      const tone = f * 0.65;
-      bc[i * 3] = tone * 0.92; bc[i * 3 + 1] = tone * 0.88; bc[i * 3 + 2] = tone * 0.84;
-    }
-    if (anyBurst) {
-      bg.attributes.position.needsUpdate = true;
-      bg.attributes.color.needsUpdate = true;
-    }
+    sprayMist.update(dt);
 
     // reticle (also highlights Point Launch window with a fast gold-white pulse at the roof edge)
     if (attached && pointLaunchWindow) {
@@ -1719,6 +1750,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get releaseHint() { return releaseHint; },
     get hand() { return swingHand; },
     get hanging() { return attached && hanging; }, // still on the line, upside down
+    get running() { return attached && latched && !zipping && planted > 0; }, // on foot, line in hand
+    get kickCount() { return kickCount; },
     get pumping() { return attached && pumping; },
     get steerInput() { return attached ? steerInput : 0; },
     get skimIntensity() { return attached ? skimIntensity : 0; },

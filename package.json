@@ -19,6 +19,7 @@
     "check:ledge": "node scripts/check-ledge.mjs",
     "check:wallrun": "node scripts/check-wallrun.mjs",
     "check:street": "node scripts/check-street.mjs",
+    "check:streetrun": "node scripts/check-streetrun.mjs",
     "check:aura": "node scripts/check-aura.mjs",
     "check:city": "node scripts/check-city.mjs",
     "check:sky": "node scripts/check-sky.mjs",

@@ -1041,7 +1041,7 @@ const MIST_FRAG = /* glsl */ `
   }
 `;
 
-export function createWebMistPool(scene, maxParticles = 72) {
+export function createWebMistPool(scene, maxParticles = 72, name = 'webMist') {
   const pos = new Float32Array(maxParticles * 3);
   const vel = new Float32Array(maxParticles * 3);
   const size = new Float32Array(maxParticles);
@@ -1067,6 +1067,7 @@ export function createWebMistPool(scene, maxParticles = 72) {
   });
 
   const points = new THREE.Points(geo, mat);
+  points.name = name;
   points.frustumCulled = false;
   scene.add(points);
 
@@ -1155,6 +1156,30 @@ export function createWebMistPool(scene, maxParticles = 72) {
     }
   }
 
+  /**
+   * Rain water thrown up off the street by a hero skimming past: two round droplets, and a faint puff
+   * of spray with every other call. `origin` is at the feet, `vel` the hero's velocity.
+   */
+  let puff = false;
+  function emitSpray(origin, vel0) {
+    puff = !puff;
+    for (let k = 0; k < (puff ? 3 : 2); k++) {
+      const i = cursor++ % maxParticles;
+      const mist = k === 2;
+      pos[i * 3] = origin.x + (Math.random() - 0.5) * 0.45;
+      pos[i * 3 + 1] = Math.max(0.08, origin.y - 0.1);
+      pos[i * 3 + 2] = origin.z + (Math.random() - 0.5) * 0.45;
+      const drift = mist ? 0.12 : -0.12 - Math.random() * 0.12, side = mist ? 1.2 : 3.2;
+      vel[i * 3] = vel0.x * drift + (Math.random() - 0.5) * side;
+      vel[i * 3 + 1] = mist ? 1 + Math.random() : 1.6 + Math.random() * 2.6;
+      vel[i * 3 + 2] = vel0.z * drift + (Math.random() - 0.5) * side;
+      size[i] = mist ? 0.45 + Math.random() * 0.3 : 0.06 + Math.random() * 0.06;
+      life[i] = maxLife[i] = mist ? 0.3 + Math.random() * 0.2 : 0.24 + Math.random() * 0.22;
+      alpha[i] = baseAlpha[i] = mist ? 0.22 : 0.85;
+      drag[i] = mist ? 4.5 : 1.2;
+    }
+  }
+
   function update(dt) {
     let dirty = false;
     for (let i = 0; i < maxParticles; i++) {
@@ -1198,7 +1223,7 @@ export function createWebMistPool(scene, maxParticles = 72) {
     mat.dispose();
   }
 
-  return { emitMuzzle, emitImpact, update, dispose };
+  return { emitMuzzle, emitImpact, emitSpray, update, dispose };
 }
 
 // ---------------------------------------------------------------------------
