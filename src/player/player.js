@@ -4,7 +4,7 @@ import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
 import { createSurfaceProbe } from '../audio/surfaces.js';
-import { buildHero, animate, lerpAngle, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
+import { buildHero, animate, lerpAngle, climbTurn, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { LEDGE_EDGE } from './poses.js';
 import { pointYaw } from './pointPose.js';
 import { createCharacterSkin } from './characterRig.js';
@@ -35,6 +35,8 @@ const SPRINT = 12;
 const JUMP_V = 9;
 const STEP_UP = 0.55;
 const CLIMB_SPEED = 3.2, CLIMB_FAST = 4.5; // m/s on a wall, and with Shift held
+const HEAD_REACH = 0.7; // m the head and hands lead the body box by when crawling sideways
+const FEET_FIRST = 1.5; // m above a floor at which a head-down climber turns upright to step off
 const CLIMB_GRIP = 11; // 1/s: how quickly the hands get the body moving or stop it
 const EPS = 0.001;
 const MAX_SUBSTEP = 0.5; // m per collision substep (no tunnelling)
@@ -132,7 +134,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let grounded = false;
   let groundBox = null;
   let climbing = false;
-  let climbRoll = 0; // wall-plane heading driven by camera orbit (0 = upright, +-PI/2 = sideways, +-PI = head-down)
+  let climbRoll = 0; // wall-plane heading of the head: climbView + climbHead (0 = upright, +-PI/2 = sideways, +-PI = head-down)
+  let climbView = 0; // which way is "forward" (W) on the wall, driven by camera orbit
+  let climbHead = 0; // where the head is turning to, relative to climbView: set by the keys held, kept at rest
+  const climbFace = { a: 0, v: 0, pull: 0, dir: 0 }; // where it points by now, turning after climbHead as hero.js turns the body
   const wallN = new THREE.Vector3();
   let wallBox = null;
   let wallContact = false;
@@ -144,6 +149,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let wrapT = -1, wrapDur = 0.25, wrapKind = 0; // active 90° corner wrap: 1 = outer convex, -1 = inner concave
   let wrapU = 0, wrapUArc = 0.72, wrapTheta0 = 0, wrapR0 = RADIUS + EPS;
   let wrapSpeed = CLIMB_SPEED, wrapVy = 0, wrapTurn = 0, wrapAngleDone = 0;
+  let wrapApproach = 0; // m still to close on the new face of an inner corner entered head first
   let wrapGlide = INNER_GLIDE, wrapCam = false, wrapCooldown = 0;
   let wrapBox = null;
   const wrapOldN = new THREE.Vector3(), wrapNewN = new THREE.Vector3();
@@ -930,7 +936,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return 0;
   }
 
-  // Compute desired wall-plane body roll from camera orbit so Spider-Man rotates with the camera
+  // Compute the wall-plane heading of the controls from camera orbit so Spider-Man rotates with the camera
   // instead of staying locked upright: looking left/right rotates sideways, looking steeply down
   // turns head-down, while default over-shoulder pitch (+0.22) facing the wall stays upright.
   function updateClimbRoll() {
@@ -944,8 +950,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const hx = lookRight;
     const hy = lookInto * 0.72 + fy;
     if (hx * hx + hy * hy > 0.0064) {
-      climbRoll = Math.atan2(hx, hy);
+      climbView = Math.atan2(hx, hy);
     }
+    climbRoll = wrapPi(climbView + climbHead);
+  }
+
+  const wrapPi = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+  // Turn the head toward the direction held, so every crawl is a forward crawl.
+  // Returns how far the body still has to come round (rad).
+  function steerClimb(dt, fz, rx) {
+    if (fz || rx) {
+      climbHead = Math.atan2(rx, fz);
+      // Close above a floor, back down the last stretch to land on the feet.
+      if (Math.cos(climbView + climbHead) < -0.5 && groundClearance(FEET_FIRST) < FEET_FIRST) climbHead = wrapPi(-climbView);
+      climbRoll = wrapPi(climbView + climbHead);
+    }
+    return climbTurn(climbFace, climbHead, dt);
   }
 
   // ------------------------------------------------------------- wall contact
@@ -957,6 +978,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     cancelMoves();
     climbing = true;
     clearLeft = 0;
+    climbHead = climbFace.a = climbFace.v = climbFace.pull = climbFace.dir = 0;
     updateClimbRoll();
     if (hit > 8) {
       absorbDur = absorbT = 0.12 + Math.min(0.25, hit / 160);
@@ -1632,6 +1654,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     climbing = true;
     clearLeft = 0;
     noWallRunTimer = 0.28;
+    climbHead = climbFace.a = climbFace.v = climbFace.pull = climbFace.dir = 0;
     updateClimbRoll();
     vel.set(keepVx, keepVy, keepVz);
     vel.addScaledVector(wallN, -vel.dot(wallN));
@@ -2853,12 +2876,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return true;
   }
 
-  function tryInnerCornerWrap(box, normal, horizSpd, sprint) {
+  function tryInnerCornerWrap(box, normal, horizSpd, sprint, approach = 0) {
     if (wrapCooldown > 0 || !box || box.max.y - pos.y <= STEP_UP) return false;
     if (Math.abs(normal.dot(climbN)) > 0.1) return false;
-    let glide = 0;
-    for (const d of [INNER_GLIDE, 0.18, 0]) {
-      const ex = pos.x + climbN.x * d, ez = pos.z + climbN.z * d;
+    let glide = approach > 0 ? -1 : 0;
+    // head first, the feet need the same room behind them on the way out
+    for (const d of [approach > 0 ? HEAD_REACH : INNER_GLIDE, 0.18, 0]) {
+      const ex = pos.x + climbN.x * d - normal.x * approach, ez = pos.z + climbN.z * d - normal.z * approach;
       if (!blockedAt(ex, pos.y, ez)) {
         _probe.set(ex, pos.y + 0.35, ez);
         _dir.copy(normal).negate();
@@ -2866,6 +2890,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         if (h && h.normal.dot(normal) > 0.9) { glide = d; break; }
       }
     }
+    if (glide < 0) return false;
+    wrapApproach = approach;
     wrapOldN.copy(climbN);
     wrapNewN.copy(normal);
     wrapPivot.copy(pos);
@@ -2873,7 +2899,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     wrapGlide = glide;
     const baseSpd = sprint ? CLIMB_FAST : CLIMB_SPEED;
     wrapSpeed = THREE.MathUtils.clamp(Math.max(horizSpd, baseSpd * 0.78), 2.5, CLIMB_FAST);
-    wrapDur = THREE.MathUtils.clamp(glide > 0 ? (2 * glide) / wrapSpeed : 0.20, 0.17, 0.28);
+    wrapDur = THREE.MathUtils.clamp(glide > 0 ? (2 * Math.max(glide, approach)) / wrapSpeed : 0.20, 0.17, approach > 0 ? 0.40 : 0.28);
     wrapVy = vel.y;
     const oldCamYaw = Math.atan2(wrapOldN.x, wrapOldN.z);
     const newCamYaw = Math.atan2(wrapNewN.x, wrapNewN.z);
@@ -2928,11 +2954,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       const c = Math.cos(theta), s = Math.sin(theta);
       wallN.set(wrapOldN.x * c + wrapNewN.x * s, 0, wrapOldN.z * c + wrapNewN.z * s).normalize();
       const gFrac = u * u;
-      pos.x = wrapPivot.x + wrapOldN.x * (wrapGlide * gFrac);
-      pos.z = wrapPivot.z + wrapOldN.z * (wrapGlide * gFrac);
+      const aFrac = u * (2 - u); // keeps its pace into the corner and hands it over to the glide out
+      pos.x = wrapPivot.x + wrapOldN.x * (wrapGlide * gFrac) - wrapNewN.x * (wrapApproach * aFrac);
+      pos.z = wrapPivot.z + wrapOldN.z * (wrapGlide * gFrac) - wrapNewN.z * (wrapApproach * aFrac);
       const gVel = wrapDur > 1e-4 ? (2 * wrapGlide * u) / wrapDur : 0;
-      vel.x = wrapOldN.x * gVel;
-      vel.z = wrapOldN.z * gVel;
+      const aVel = wrapDur > 1e-4 ? (2 * wrapApproach * (1 - u)) / wrapDur : 0;
+      vel.x = wrapOldN.x * gVel - wrapNewN.x * aVel;
+      vel.z = wrapOldN.z * gVel - wrapNewN.z * aVel;
     }
 
     if (wrapCam) {
@@ -2942,9 +2970,10 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       wrapAngleDone = wantAngle;
     }
     updateClimbRoll();
+    steerClimb(dt, fz, rx);
 
     // Preserve vertical climb motion (diagonal W+D / S+D spirals smoothly around corners)
-    const cr = Math.cos(climbRoll), sr = Math.sin(climbRoll);
+    const cr = Math.cos(climbView), sr = Math.sin(climbView);
     const wantY = cr * fz - sr * rx;
     const wantVy = THREE.MathUtils.clamp(wantY, -1, 1) * (sprint ? CLIMB_FAST : CLIMB_SPEED)
       * (Math.abs(rx) + Math.abs(fz) > 1 ? 0.7071 : 1);
@@ -3015,6 +3044,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (absorbT <= 0) { absorbT = 0; vel.set(0, 0, 0); }
       return;
     }
+    const toTurn = steerClimb(dt, fz, rx);
 
     if (clearLeft > 0) { // shimmy out around a sign / ledge lip before climbing on
       const step = Math.min(clearLeft, CLEAR_SPEED * dt);
@@ -3026,9 +3056,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       return;
     }
 
-    // Orthonormal basis on the wall aligned with Spider-Man's camera-driven orientation:
-    // W/S crawls along head-axis (wallUpR), A/D strafes perpendicular (heroRight).
-    const cr = Math.cos(climbRoll), sr = Math.sin(climbRoll);
+    // Orthonormal basis on the wall aligned with the camera: W/S along up, A/D along rt.
+    // The body turns to face whichever way that sends it (steerClimb).
+    const cr = Math.cos(climbView), sr = Math.sin(climbView);
     const upX = sr * wallN.z, upY = cr, upZ = -sr * wallN.x;
     const rtX = cr * wallN.z, rtY = -sr, rtZ = -cr * wallN.x;
 
@@ -3040,14 +3070,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (!blocked && startWallRun(Math.max(vel.y, 10), true, true)) return;
     }
 
-    // ease toward the wanted speed along the wall, the same in every direction
+    // ease toward the wanted speed along the wall, the same in every direction once facing it
     _dir.set(upX * fz + rtX * rx, upY * fz + rtY * rx, upZ * fz + rtZ * rx);
     if (_dir.lengthSq() > 1) _dir.normalize();
     _dir.multiplyScalar(sprint ? CLIMB_FAST : CLIMB_SPEED);
+    const wantX = _dir.x, wantY = _dir.y, wantZ = _dir.z;
+    // While the body comes round it crawls where it is facing, so it takes the turn as a curve
+    // instead of spinning on the spot or sliding off sideways
+    const pace = 0.55 + 0.45 * Math.max(0, Math.cos(toTurn)), bend = -0.8 * toTurn;
+    const cb = Math.cos(bend) * pace, sb = Math.sin(bend) * pace;
+    _dir.set(wantX * cb + wantY * wallN.z * sb, wantY * cb - (wantX * wallN.z - wantZ * wallN.x) * sb, wantZ * cb - wantY * wallN.x * sb);
     vel.addScaledVector(wallN, -vel.dot(wallN));
     vel.lerp(_dir, 1 - Math.exp(-CLIMB_GRIP * dt));
     if (_dir.lengthSq() === 0 && vel.lengthSq() < 0.01) vel.set(0, 0, 0);
-    const wantX = _dir.x, wantY = _dir.y, wantZ = _dir.z;
+    // a curve must not carry the hero up past the edge when the keys only ask to go along it
+    if (wantY <= 0.1 && wallBox && wallBox.max.y - pos.y <= LIP + 0.1) vel.y = Math.min(vel.y, 0);
     if (wallBox?.spire && Math.abs(rx) < 0.1 && fz > 0.1) {
       const sp = wallBox.spire;
       const boxW = Math.abs(climbN.z) > 0.5 ? wallBox.max.x - wallBox.min.x : wallBox.max.z - wallBox.min.z;
@@ -3083,6 +3120,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
       if (need > SIDE_CLEAR_MAX && tryInnerCornerWrap(sideBox, sideN, Math.max(preHoriz, Math.hypot(wantX, wantZ)), sprint)) {
         return;
+      }
+    }
+    // Crawling sideways the head arrives first: start turning onto a deep inside-corner wall before it gets there
+    const facing = Math.sin(climbView + climbFace.a), headX = facing * wallN.z, headZ = -facing * wallN.x;
+    const headLat = Math.abs(headX + headZ);
+    if (headLat > 0.3 && vel.x * headX + vel.z * headZ > 0.5) {
+      _move.set(headX, 0, headZ).normalize();
+      _probe.set(pos.x, pos.y + 1, pos.z);
+      const ahead = grid.raycast(_probe, _move, RADIUS + HEAD_REACH * headLat);
+      if (ahead && ahead.normal.dot(_move) < -0.9 && clearance(ahead.box, climbN) > SIDE_CLEAR_MAX) {
+        _wrapT.copy(ahead.normal);
+        const gap = Math.max(0, ahead.distance - RADIUS - EPS);
+        if (tryInnerCornerWrap(ahead.box, _wrapT, preHoriz, sprint, gap)) return;
       }
     }
     // Overhead sign, marquee or roof lip: step out around it

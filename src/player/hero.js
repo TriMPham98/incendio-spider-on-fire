@@ -449,6 +449,42 @@ const CLIMB_STYLES = {
 
 // Resting on a wall, held by one hand: free arm [swing, out, elbow], how far the trunk hangs away
 // from the holding hand, lean and gaze.
+export const CLIMB_TURN = 8; // 1/s: how fast a climber swings round to a new heading, easing in and out
+export const CLIMB_TURN_LEAD = 1; // rad: most of a turn that pulls at once, so an about-turn sweeps at an even pace instead of whipping
+const CLIMB_TURN_PULL = 18; // 1/s
+const _ahead = { a: 0, v: 0, pull: 0, dir: 0 };
+/** How far (rad) a turn will have come `t` seconds from now. */
+export function climbTurnIn(turn, goal, t) {
+  Object.assign(_ahead, turn);
+  let sum = 0;
+  for (let left = t; left > 1e-6; left -= 1 / 60) {
+    climbTurn(_ahead, goal, Math.min(left, 1 / 60));
+    sum += _ahead.v * Math.min(left, 1 / 60);
+  }
+  return sum;
+}
+const TURN_ON = 2.4; // rad: past this a turn carries on the way round the last one went
+/** How far (rad, signed) a climber at angle `a` still turns to face `goal`. About-turns keep circling the same
+ * way (`dir`, the sign of the last turn), so back and forth is a run of U-turns, not a wiper blade. */
+export function climbTurnLeft(a, goal, dir) {
+  const d = wrapAngle(goal - a);
+  return dir && Math.abs(d) > TURN_ON && Math.sign(d) !== dir ? d + dir * TAU : d;
+}
+/** Advance a turn { a, v, pull, dir } toward `goal`. Returns what is left of it. player.js runs the same turn to steer by. */
+export function climbTurn(t, goal, dt) {
+  const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n;
+  let d = climbTurnLeft(t.a, goal, t.dir);
+  if (Math.abs(d) > 0.3) t.dir = Math.sign(d);
+  for (let i = 0; i < n; i++) {
+    // the pull itself builds up and lets go, so the body leans into a turn instead of being kicked into it
+    t.pull += (clamp(d, -CLIMB_TURN_LEAD, CLIMB_TURN_LEAD) - t.pull) * Math.min(1, CLIMB_TURN_PULL * h);
+    t.v += (CLIMB_TURN * CLIMB_TURN * t.pull - 2.2 * CLIMB_TURN * t.v) * h;
+    d -= t.v * h;
+    t.a += t.v * h;
+  }
+  t.a = wrapAngle(t.a);
+  return d;
+}
 const PERCH_AFTER = 2.5; // s
 const PERCHES = {
   incendio: { arm: [0.1, 0.35, -0.4], hang: -0.1, lean: 0.05, headX: 0.05 },
@@ -1048,16 +1084,21 @@ export function animate(rig, dt, s) {
     rig._crawl = damp(rig._crawl ?? 0, climbSpeed > 0.15 ? 1 : 0, dt, 8);
     const m = rig._crawl;
     const sprintCrawl = clamp((climbSpeed - 3.2) / 1.3, 0, 1) * m;
+    const turnLeft = climbTurnLeft(g.rotation.z, s.climbRoll ?? 0, rig._climbTurn?.dir ?? 0);
     if (g.parent) {
       rig.gait.update(
         dt, g.parent.position, s.wallYaw ?? g.rotation.y, g.rotation.z, side, climbVel,
         move === MOVE.ABSORB, s.grid,
-        { handX: style.handX, handY: style.handY, footX: style.footX, footY: style.footY, scale: style.scale, skidVel: s.wallSkidVel },
+        { handX: style.handX, handY: style.handY, footX: style.footX, footY: style.footY, scale: style.scale, skidVel: s.wallSkidVel, toGo: turnLeft, turnIn: rig._climbTurn && ((t) => climbTurnIn(rig._climbTurn, s.climbRoll ?? 0, t)) },
       );
     }
     const [hA, hB, fB, fA] = rig.gait.limbs; // armL, armR, legL, legR
-    const rY = clamp((hA.reach - hB.reach) * 0.5, -1, 1);
-    const rX = clamp((hA.reachX - hB.reachX) * 0.5, -1, 1);
+    // Mid-turn the holds lie all round the body, so they say nothing about the stride: the waist
+    // stays quiet until the crawl is straight again.
+    const toGo = clamp(turnLeft, -1, 1);
+    rig._straight = damp(rig._straight ?? 1, Math.abs(toGo) > 0.2 ? 0 : 1, dt, Math.abs(toGo) > 0.2 ? 16 : 5);
+    const rY = clamp((hA.reach - hB.reach) * 0.5, -1, 1) * rig._straight;
+    const rX = clamp((hA.reachX - hB.reachX) * 0.5, -1, 1) * rig._straight;
     const drive = clamp(rY + rX * 0.75, -1, 1);
     const lA = hA.lift, lB = hB.lift;
     // Transform wall velocity into the climber's rotated body frame so head/trunk/lean
@@ -1150,7 +1191,12 @@ export function animate(rig, dt, s) {
     const idleHeadX = -0.14 + style.headOff + cid.pitch;
     headX = idleHeadX + (moveHeadX + style.headOff - idleHeadX) * m;
     headY = cid.yaw * (1 - m) + moveHeadY * m;
-    climbLean = -0.34 * toSide; // shoulders lead a sideways strafe cleanly without extreme tilt
+    // coming round to a new heading: the eyes go first, then the shoulders, and the hips follow
+    const curve = clamp((rig._climbTurn?.v ?? 0) / 4, -1, 1);
+    headY += 0.35 * toGo;
+    torsoZ += 0.22 * curve;
+    bob -= 0.035 * Math.abs(curve); // sinks into it over the planted hand
+    climbLean = -0.34 * toSide * (1 - Math.min(1, Math.abs(toGo) * 2)); // shoulders lead a sideways strafe cleanly without extreme tilt
     bodyRoll = (s.climbRoll ?? 0) + climbLean;
 
     if (rig._perch > 0.005) {
@@ -2027,7 +2073,15 @@ export function animate(rig, dt, s) {
   // Limit recovery only. Authored spins still follow their keyframes exactly.
   g.rotation.x = basePitch + clamp(nextPitch - basePitch, -18 * dt, 18 * dt) + totalFlip + sway;
   rig._flipPrev = totalFlip + sway;
-  g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : (s.climbing ? 11 : 9), s.climbing ? 0.88 : 0.8, !posed);
+  if (s.climbing && !posed) {
+    const sp = rig._sp.roll ??= [rollT, 0], turn = rig._climbTurn ??= { a: 0, v: 0, pull: 0, dir: 0 };
+    turn.a = sp[0]; turn.v = sp[1];
+    climbTurn(turn, rollT, dt);
+    sp[0] = g.rotation.z = turn.a; sp[1] = turn.v;
+  } else {
+    rig._climbTurn = null;
+    g.rotation.z = spring(rig, 'roll', rollT, dt, posed ? 18 : 9, 0.8, !posed);
+  }
   _v.set(0, 1, 0).applyEuler(g.rotation);
   g.position.set(-_v.x, 1 - _v.y, -_v.z);
   // Vertical wall-run pitches back so the body stands perpendicular to the facade: pull the

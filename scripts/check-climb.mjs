@@ -9,6 +9,7 @@ globalThis.document = { addEventListener, pointerLockElement: dom };
 const THREE = await import('three');
 const { createPlayer } = await import('../src/player/player.js');
 const { createWallGait } = await import('../src/player/wallGait.js');
+const { climbTurnLeft } = await import('../src/player/hero.js');
 
 const key = (type, code) => { for (const fn of listeners[type] ?? []) fn({ code, preventDefault() {} }); };
 const mouseMove = (movementX, movementY) => {
@@ -30,7 +31,9 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
   if (!player.getNetworkState().cl) throw new Error('did not cling');
 
   const gait = createWallGait(), prev = gait.limbs.map(() => new THREE.Vector3()), start = pos.clone();
-  const out = { slip: 0, reach: 0, maxReachX: 0, minDown: 4, minArmGap: Infinity, minLegGap: Infinity, steps: 0, maxStepV: 0 };
+  // held to the straight-line limits once the turn into the new heading is half a second old
+  let straightT = 0, turnDir = 0;
+  const out = { turnSlip: 0, turnReach: 0, slip: 0, reach: 0, maxReachX: 0, minDown: 4, minArmGap: Infinity, minLegGap: Infinity, steps: 0, maxStepV: 0 };
   const tick = () => {
     const v0 = vel.clone();
     player.update(dt);
@@ -38,22 +41,32 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
     out.maxStepV = Math.max(out.maxStepV, vel.distanceTo(v0) * 60 / fps);
     const was = gait.limbs.map((l) => l.swing);
     gait.limbs.forEach((l, i) => prev[i].copy(l.point));
-    gait.update(dt, pos, Math.PI, 0, -vel.x, vel.y);
+    const roll = player.object.children[0].rotation.z, toGo = climbTurnLeft(roll, player.getNetworkState().cr, turnDir);
+    if (Math.abs(toGo) > 0.3) turnDir = Math.sign(toGo);
+    straightT = Math.abs(toGo) > 0.1 ? 0 : straightT + dt;
+    const straight = straightT > 0.5 || !Math.abs(turnDir);
+    gait.update(dt, pos, Math.PI, roll, -vel.x, vel.y, false, null, { toGo });
     let down = 0;
     gait.limbs.forEach((l, i) => {
       if (was[i] < 0 && l.swing >= 0) out.steps++;
-      if (was[i] < 0 && l.swing < 0) { down++; if (prev[i].lengthSq()) out.slip = Math.max(out.slip, Math.hypot(l.point.x - prev[i].x, l.point.y - prev[i].y)); }
-      out.reach = Math.max(out.reach, Math.hypot(l.point.x - l.home.x, l.point.y - l.home.y));
+      if (was[i] < 0 && l.swing < 0) { down++; if (prev[i].lengthSq()) { const k = straight ? 'slip' : 'turnSlip'; out[k] = Math.max(out[k], Math.hypot(l.point.x - prev[i].x, l.point.y - prev[i].y)); } }
+      const k = straight ? 'reach' : 'turnReach';
+      out[k] = Math.max(out[k], Math.hypot(l.point.x - l.home.x, l.point.y - l.home.y));
       out.maxReachX = Math.max(out.maxReachX, Math.abs(l.reachX));
     });
-    const ax = gait.limbs.map((l) => -(l.point.x - pos.x));
+    // across the body, whichever way it is turned (right = -X, up = +Y at roll 0)
+    const c = Math.cos(gait.roll), n = Math.sin(gait.roll);
+    const ax = gait.limbs.map((l) => -(l.point.x - pos.x) * c + (l.point.y - pos.y - 1) * n);
     out.minArmGap = Math.min(out.minArmGap, ax[1] - ax[0]);
     out.minLegGap = Math.min(out.minLegGap, ax[3] - ax[2]);
     out.minDown = Math.min(out.minDown, down);
     return true;
   };
   for (const k of keys) key('keydown', k);
-  for (let i = 0; i < time * fps; i++) if (!tick()) break;
+  const g = player.object.children[0], rolls = [];
+  for (let i = 0; i < time * fps; i++) { if (!tick()) break; rolls.push(g.rotation.z); }
+  out.roll = g.rotation.z;
+  out.turnT = (rolls.findLastIndex((a) => Math.abs(Math.atan2(Math.sin(a - out.roll), Math.cos(a - out.roll))) > 0.15) + 1) / fps;
   out.cadence = out.steps / 4 / time;
   out.dist = pos.distanceTo(start);
   out.speed = vel.length();
@@ -78,6 +91,7 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
   if (out.climbing) for (let i = 0; i < fps; i++) tick();
   out.idleDrift = Math.max(...gait.limbs.map((l, i) => l.point.distanceTo(settled[i])));
   out.restSpeed = vel.length();
+  out.restRoll = g.rotation.z;
   for (let i = 0; i < fps; i++) player.update(dt);
   out.y = pos.y;
   return out;
@@ -95,11 +109,20 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   const r = climb({ keys });
   check(`${name}: speed (m/s)`, r.speed, keys.includes('ShiftLeft') ? 4.3 : 3.1, keys.includes('ShiftLeft') ? 4.6 : 3.3);
   check(`${name}: slip of a planted limb (m)`, r.slip, 0, 1e-6);
+  const turns = !keys.includes('KeyW') || keys.length > 1; // the head comes round first
   check(`${name}: farthest limb from its home (m)`, r.reach, 0.15, 0.6);
+  if (turns) {
+    check(`${name}: farthest limb from its home while turning (m)`, r.turnReach, 0.15, 0.95);
+    check(`${name}: hold carried along by the turn in a frame (m)`, r.turnSlip, 0, 0.1);
+  }
   check(`${name}: min planted limbs at once`, r.minDown, 2, 4);
   check(`${name}: arms never cross laterally (m gap)`, r.minArmGap, 0.01, 2);
   check(`${name}: legs never cross laterally (m gap)`, r.minLegGap, 0.01, 2);
-  if (keys.includes('KeyD')) check(`${name}: sideways reach drives trunk`, r.maxReachX, 0.5, 1.3);
+  const want = { KeyW: 0, KeyS: Math.PI, KeyD: Math.PI / 2, KeyA: -Math.PI / 4 }[keys[0]];
+  const err = (a) => Math.abs(Math.atan2(Math.sin(a - want), Math.cos(a - want)));
+  check(`${name}: head faces the way it crawls (rad off)`, err(r.roll), 0, 0.05);
+  check(`${name}: time to come round (s)`, r.turnT, 0, keys[0] === 'KeyS' ? 1 : 0.75);
+  check(`${name}: keeps facing that way at rest (rad off)`, err(r.restRoll), 0, 0.05);
   check(`${name}: steps per limb per second`, r.cadence, 1.5, 3.3);
   check(`${name}: hardest speed change in a frame (m/s)`, r.maxStepV, 0, 1);
   check(`${name}: limbs remember pose in reach after stopping (m)`, r.restOff, 0.12, 0.6);
@@ -143,6 +166,54 @@ const a = climb({ keys: ['KeyW'], fps: 30 }), b = climb({ keys: ['KeyW'], fps: 1
 check('30 vs 144 fps drift (m)', Math.abs(a.dist - b.dist), 0, 0.15);
 check('W over the roof edge (final height, m)', climb({ keys: ['KeyW'], y: 76 }).y, 79.9, 80.1);
 check('W+D over the roof edge (final height, m)', climb({ keys: ['KeyW', 'KeyD'], y: 76, time: 3 }).y, 79.9, 80.1);
+{
+  for (const t in listeners) listeners[t].length = 0;
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0))] });
+  player.object.position.set(0, 7, 0.5);
+  player.velocity.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 20 && !player.getNetworkState().cl; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  key('keydown', 'KeyS');
+  let most = 0, last = 0;
+  for (let i = 0; i < 300 && player.getNetworkState().cl; i++) {
+    player.update(1 / 60);
+    if (player.getNetworkState().cl) last = Math.abs(Math.atan2(Math.sin(player.object.children[0].rotation.z), Math.cos(player.object.children[0].rotation.z)));
+    most = Math.max(most, last);
+  }
+  key('keyup', 'KeyS');
+  check('S crawls down head first (rad)', most, 3, 3.3);
+  check('S steps off onto the street feet first (rad off upright)', Math.min(last, Math.abs(last - 2 * Math.PI)), 0, 0.4);
+}
+// Tapping back and forth is a run of U-turns that keep circling one way, not a wiper blade, and goes nowhere but along.
+{
+  for (const t in listeners) listeners[t].length = 0;
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0))] });
+  const pos = player.object.position;
+  pos.set(0, 40, 0.5);
+  player.velocity.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < 20 && !player.getNetworkState().cl; i++) player.update(1 / 60);
+  key('keyup', 'KeyW');
+  const g = player.object.children[0], y0 = pos.y;
+  let last = g.rotation.z, back = 0, round = 0, off = 0;
+  for (let s = 0; s < 8; s++) {
+    const k = s % 2 ? 'KeyA' : 'KeyD';
+    key('keydown', k);
+    for (let i = 0; i < 60; i++) {
+      player.update(1 / 60);
+      const d = Math.atan2(Math.sin(g.rotation.z - last), Math.cos(g.rotation.z - last));
+      last = g.rotation.z;
+      round += d;
+      if (d < 0) back -= d;
+      off = Math.max(off, Math.abs(pos.y - y0));
+    }
+    key('keyup', k);
+  }
+  check('A/D back and forth keeps circling one way (rad round)', round, 20, 25);
+  check('A/D back and forth never sweeps back (rad)', back, 0, 0.1);
+  check('A/D back and forth stays on its line (m up or down)', off, 0, 1);
+}
 check('S down to the street (final height, m)', climb({ keys: ['KeyS'], y: 3, time: 3 }).y, 0, 0.05);
 
 // Sprinting straight into a building redirects forward momentum into an upward vertical wall-run.
@@ -369,13 +440,19 @@ function clingAt(colliders, x = 0, y = 20) {
   const leftWing = new THREE.Box3(new THREE.Vector3(-14, 0, 0), new THREE.Vector3(-4, 60, 14));
   const pInR = clingAt([mainWall, rightWing, leftWing], 1.5, 20);
   key('keydown', 'KeyD');
-  let clungInR = true;
+  let clungInR = true, headX = -Infinity;
+  const headR = new THREE.Vector3();
   for (let i = 0; i < 180; i++) {
     pInR.update(1 / 60);
+    const g = pInR.object.children[0];
+    pInR.object.updateMatrixWorld(true);
+    headR.set(0, 1.6, 0).applyMatrix4(g.matrixWorld); // middle of the head
+    headX = Math.max(headX, headR.x);
     if (!pInR.getNetworkState().cl) { clungInR = false; break; }
   }
   key('keyup', 'KeyD');
   check('inner corner wrap (D): stays clinging onto perpendicular wing', clungInR ? 1 : 0, 1, 1);
+  check('inner corner wrap (D): head stays out of the wing it meets (x < 4)', headX, 0, 3.95);
   check('inner corner wrap (D): crawls out along -X wing face (z > 4)', pInR.object.position.z, 4, 15);
 
   const pInL = clingAt([mainWall, rightWing, leftWing], -1.5, 20);

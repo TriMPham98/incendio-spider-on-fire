@@ -93,9 +93,10 @@ const POSES = {
     },
   },
   'crawl up': crawl(0, 3), 'crawl sprint': crawl(0, 4.8), 'crawl down': crawl(0, -3),
-  'crawl right': crawl(3, 0), 'crawl left': crawl(-3, 0), 'crawl up-right': crawl(2.1, 2.1), 'crawl up-left': crawl(-2.1, 2.1),
-  'crawl down-right': crawl(2.1, -2.1), 'crawl down-left': crawl(-2.1, -2.1),
-  'crawl turned right': crawl(3, 0, -Math.PI / 2), 'crawl turned left': crawl(-3, 0, Math.PI / 2), 'crawl head down': crawl(0, -3, Math.PI),
+  // the head faces the way it crawls, so every direction is a forward crawl
+  'crawl right': crawl(3, 0, -Math.PI / 2), 'crawl left': crawl(-3, 0, Math.PI / 2), 'crawl head down': crawl(0, -3, Math.PI),
+  'crawl up-right': crawl(2.1, 2.1, -Math.PI / 4), 'crawl up-left': crawl(-2.1, 2.1, Math.PI / 4),
+  'crawl down-right': crawl(2.1, -2.1, -Math.PI * 0.75), 'crawl down-left': crawl(-2.1, -2.1, Math.PI * 0.75),
   // stopping part-way through a stride keeps whatever holds the hands had
   ...Object.fromEntries([0, 5, 10, 15, 20, 25, 30, 35].map((k) => [`crawl stop ${k}`, {
     frames: 420, from: 60, vel: [0, 3], until: 100 + k,

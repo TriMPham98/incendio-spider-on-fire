@@ -16,6 +16,7 @@
     "check:jump": "node scripts/check-jump.mjs",
     "check:air": "node scripts/check-air.mjs",
     "check:climb": "node scripts/check-climb.mjs",
+    "check:crawlturn": "node scripts/check-crawlturn.mjs",
     "check:ledge": "node scripts/check-ledge.mjs",
     "check:wallrun": "node scripts/check-wallrun.mjs",
     "check:street": "node scripts/check-street.mjs",
