@@ -59,6 +59,9 @@ function build() {
   const out = ctx.createGain();
   out.gain.value = muted ? 0 : volumes.master;
   out.connect(ctx.destination);
+  // A separate gate preserves master volume, mute and pause automation.
+  const glitchGate = ctx.createGain();
+  glitchGate.connect(out);
 
   const clip = ctx.createWaveShaper();
   clip.curve = makeClipCurve();
@@ -66,7 +69,7 @@ function build() {
   // Pause duck: sits in front of the mute gain so the two never fight over the same value.
   const pauseGain = ctx.createGain();
   pauseGain.gain.value = paused ? 0 : 1;
-  pauseGain.connect(out);
+  pauseGain.connect(glitchGate);
   clip.connect(pauseGain);
 
   const comp = ctx.createDynamicsCompressor();
@@ -90,7 +93,7 @@ function build() {
 
   const effects = mk(volumes.effects);
   const ambience = mk(volumes.ambience);
-  const uiVolume = mk(volumes.effects, out);
+  const uiVolume = mk(volumes.effects, glitchGate);
   const cityDuck = mk(1, ambience);
   const buses = {
     hero: mk(1, effects),
@@ -165,7 +168,7 @@ function build() {
     else ctx.resume?.().catch?.(() => {});
   });
 
-  return { ctx, buses, effects, ambience, uiVolume, canyonSend, citySend, streetEcho, hallSend, canyonTone, cityDuck, out, pauseGain, compressor: comp, getWhiteNoise };
+  return { ctx, buses, glitchGate, effects, ambience, uiVolume, canyonSend, citySend, streetEcho, hallSend, canyonTone, cityDuck, out, pauseGain, compressor: comp, getWhiteNoise };
 }
 
 let draining = false;

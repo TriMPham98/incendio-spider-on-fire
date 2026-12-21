@@ -622,6 +622,14 @@ function attach(rig, model, cfg) {
   for (const a of arms) a.upper.parent.traverse((b) => armBones.add(b));
   const hipBone = B(cfg.hips), headBone = B(cfg.head);
   const chest = B(cfg.spine.filter(([, key]) => key === 'torso').pop()[0]);
+  // Mark the anatomical groups once on the cloned rig for displaced pose echoes.
+  chest.userData.glitchPart = 1;
+  headBone.userData.glitchPart = 2;
+  arms.forEach(({ upper }, i) => {
+    const collar = findBone(bones, cfg.clavicles[box2side[i]]);
+    if (collar) collar.userData.glitchPart = 3 + i;
+    upper.userData.glitchPart = 5 + i;
+  });
   const legBones = new Set();
   for (const l of legs) l.upper.traverse((b) => legBones.add(b));
   const trunk = (b) => !armBones.has(b) && !legBones.has(b);

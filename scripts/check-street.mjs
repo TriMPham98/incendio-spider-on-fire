@@ -100,6 +100,29 @@ for (const hz of [30, 60, 120]) {
   assert(inverted && completed && launched, 'signal bar full spin and launch at ' + hz);
   console.log('ok signal spin from rest', hz);
 }
+// Facing the arm across the crossing, the release flies onto it and spins
+// again without another press.
+for (const hz of [30, 60, 120]) {
+  const pole = city.poles.find(p => p.bar && p.x > 50 && p.z > 55);
+  const across = city.poles.find(p => p.bar && p.x === pole.x && p.z < pole.z && p.z > 0);
+  assert(across);
+  for (const k in listeners) listeners[k].length = 0;
+  const player = createPlayer(scene, new THREE.PerspectiveCamera(), dom, city);
+  const pos = player.object.position;
+  pos.set(pole.end, 0.2, pole.z + 0.5);
+  for (let i = 0; i < hz * 0.25; i++) player.update(1 / hz);
+  key('Space');
+  let left = false, chained = false;
+  for (let i = 0; i < hz * 4; i++) {
+    if (i === 2) listeners.keyup.forEach(fn => fn({ code: 'Space', preventDefault() {} }));
+    player.update(1 / hz);
+    const mv = player.getNetworkState().mv;
+    if (mv !== MOVE.BAR && pos.z < pole.z - 2) left = true;
+    if (left && mv === MOVE.BAR && Math.abs(pos.z - across.z) < 2.5) chained = true;
+  }
+  assert(chained, 'chain to the facing signal bar at ' + hz + ' ' + pos.toArray());
+  console.log('ok signal bar chain', hz, pos.toArray().map(v => v.toFixed(2)));
+}
 // Run a complete circuit on an actual generated rooftop, with the view a
 // little off-axis. The raised strips meet end to side at 90 degree corners.
 const edge = city.colliders.find(b => b.rim && b.rim.x1 - b.rim.x0 >= 30 && b.rim.z1 - b.rim.z0 >= 30);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { glitchEnvelope } from '../glitchTiming.js';
 import { envRuntime } from '../world/environment.js';
 
 // Fullscreen triangle geometry (3 verts, zero diagonal seam overdraw vs a 2-triangle quad).
@@ -147,6 +148,8 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     noir: { value: 0 }, // 0..1, pure black-and-white grade for Spider-Man Noir
     uTime: { value: 0 },
     chroma: { value: 0 }, // 0..1, edge chromatic aberration on dives/impacts
+    glitchFocus: { value: new THREE.Vector3() },
+    glitchFrame: { value: 0 },
     glitch: { value: 0 }, // 0..1, Spider-Verse dimensional glitch on suit switch
     impact: { value: 0 }, // 0..1, brief comic halftone impact frame flash
     rainLens: { value: 0 }, // 0..1, subtle rain droplets glinting on the lens
@@ -165,6 +168,8 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
     uniform float noir;
     uniform float uTime;
     uniform float chroma;
+    uniform vec3 glitchFocus;
+    uniform float glitchFrame;
     uniform float glitch;
     uniform float impact;
     uniform float rainLens;
@@ -198,13 +203,18 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
       vec2 d = uv - 0.5;
       float radial = length(d * vec2(aspect, 1.0));
 
-      // Spider-Verse dimensional glitch: horizontal slice tear + cyan/magenta RGB split
-      float gBand = 0.0;
+      // Pull fine splinters out from the silhouette, keeping the face legible.
+      float gBand = 0.0, tear = 0.0;
       if (glitch > 0.005) {
-        float row = floor(uv.y * 26.0 + floor(uTime * 38.0));
-        float rnd = hash12(vec2(row, floor(uTime * 28.0)));
-        gBand = step(0.68, rnd) * (rnd - 0.68) * 3.1;
-        uv.x += (hash12(vec2(row, 1.7)) - 0.5) * 0.065 * glitch * (0.4 + gBand);
+        vec2 local = (uv - glitchFocus.xy) * vec2(aspect, 1.0) / glitchFocus.z;
+        float radius = length(local);
+        float focus = 1.0 - smoothstep(0.72, 1.43, radius);
+        float ray = floor(atan(local.y, local.x + 1e-6) * 165.0);
+        float streakNoise = hash12(vec2(ray, glitchFrame));
+        float grit = hash12(floor(gl_FragCoord.xy) + glitchFrame);
+        gBand = smoothstep(0.72, 1.05, streakNoise + 0.14 * grit) * smoothstep(0.52, 0.98, radius);
+        tear = glitch * focus;
+        uv -= (uv - glitchFocus.xy) * gBand * tear * (0.08 + 0.17 * grit);
       }
 
       // Rain-on-lens droplets: subtle refractive beads near the outer ring when outdoors in rain
@@ -244,10 +254,10 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
       }
 
       // Edge chromatic aberration (speed, dives, impacts, and Spider-Verse suit-switch glitch)
-      float caAmt = (chroma * smoothstep(0.22, 0.95, radial) * 0.0085) + (glitch * (0.016 + 0.018 * gBand));
+      float caAmt = (chroma * smoothstep(0.22, 0.95, radial) * 0.0085) + (tear * (0.0018 + 0.009 * gBand) / aspect);
       if (caAmt > 0.0004) {
-        vec2 caDir = glitch > 0.01
-          ? vec2(caAmt, (gBand - 0.3) * 0.004 * glitch)
+        vec2 caDir = tear > 0.01
+          ? vec2(caAmt, (gBand - 0.3) * 0.004 * tear)
           : normalize(d + vec2(1e-5)) * caAmt;
         float rS = min(texture2D(tDiffuse, uv + caDir).r, 4.5);
         float bS = min(texture2D(tDiffuse, uv - caDir).b, 4.5);
@@ -293,10 +303,12 @@ const FinalGradeMat = () => new THREE.ShaderMaterial({
         }
       }
 
-      // Glitch magenta/cyan scanline tint accent
-      if (glitch > 0.01) {
-        float scan = 0.5 + 0.5 * sin(gl_FragCoord.y * 1.8 + uTime * 90.0);
-        col += vec3(0.18, 0.03, 0.16) * glitch * gBand * scan;
+      // Saturated ink returns briefly even in a monochrome world.
+      if (tear > 0.005) {
+        vec3 printColor = max(vec3(0.0), mix(vec3(luma), graded, 1.62));
+        col = mix(col, printColor, tear * 0.91);
+        vec3 fringe = mix(vec3(0.02, 0.94, 0.34), vec3(1.32, 0.008, 0.29), step(0.64, gBand));
+        col += fringe * gBand * tear * smoothstep(0.015, 0.22, luma);
       }
 
       // Gentle vignette (tightens subtly on comic impact)
@@ -483,6 +495,7 @@ export function createPipeline(renderer, scene, camera) {
   let last = performance.now();
   let noirBlend = 0;
   let shaderTime = 0;
+  let glitchTarget;
   let glitchTimer = 0;
   let glitchDur = 0.24;
   let impactTimer = 0;
@@ -504,7 +517,8 @@ export function createPipeline(renderer, scene, camera) {
       cooldown = 90;
       last = performance.now();
     },
-    triggerGlitch(duration = 0.24) {
+    triggerGlitch(duration = 0.24, target) {
+      glitchTarget = target;
       if (calm?.matches) return;
       glitchDur = Math.max(0.08, duration);
       glitchTimer = glitchDur;
@@ -526,7 +540,6 @@ export function createPipeline(renderer, scene, camera) {
 
       const realDt = Math.min(real, 0.05);
       shaderTime += realDt;
-      if (glitchTimer > 0) glitchTimer = Math.max(0, glitchTimer - realDt);
       if (impactTimer > 0) {
         impactTimer = Math.max(0, impactTimer - realDt);
         if (impactTimer <= 0) impactPeak = 0;
@@ -551,7 +564,18 @@ export function createPipeline(renderer, scene, camera) {
 
       // 3. Single-pass final composite directly to screen (no extra MSAA blend/resolve!)
       const reduce = Boolean(calm?.matches);
-      const glitchAmt = reduce || glitchTimer <= 0 ? 0 : Math.pow(glitchTimer / glitchDur, 1.3);
+      const glitchAmt = reduce || glitchTimer <= 0 ? 0 : glitchEnvelope(1 - glitchTimer / glitchDur);
+      if (glitchTimer > 0) {
+        const focus = finalGradeMat.uniforms.glitchFocus.value;
+        if (glitchTarget) {
+          focus.setFromMatrixPosition(glitchTarget.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+          const radius = THREE.MathUtils.clamp(0.65 * camera.projectionMatrix.elements[5] / Math.max(0.1, -focus.z), 0.09, 0.47);
+          focus.applyMatrix4(camera.projectionMatrix);
+          focus.set(0.5 + 0.5 * focus.x, 0.5 + 0.5 * focus.y, radius);
+        } else focus.set(0.5, 0.5, 0.35);
+        finalGradeMat.uniforms.glitchFrame.value = Math.floor(12 * (1 - glitchTimer / glitchDur));
+        glitchTimer = Math.max(0, glitchTimer - realDt);
+      }
       const impactAmt = reduce || impactTimer <= 0 ? 0 : Math.pow(impactTimer / impactDur, 0.8) * impactPeak;
       const effSpeedBlur = reduce || !t.speedBlur ? 0 : speedBlur;
       finalGradeMat.uniforms.bloomStrength.value = t.bloom ? t.bloomStrength : 0;

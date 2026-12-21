@@ -6,6 +6,7 @@ import { createCity } from './world/city.js';
 import { isInSanctuary, naveDepth } from './world/config.js';
 import { createCityAudio } from './world/cityAudio.js';
 import { createPlayer } from './player/player.js';
+import { createDimensionalGlitch } from './render/dimensionalGlitch.js';
 import { createPipeline } from './render/pipeline.js';
 import { initTitleScreen } from './ui/titleScreen.js';
 import { createMenuScreen } from './ui/menuScreen.js';
@@ -163,17 +164,7 @@ function syncPhotoMode() {
   });
 }
 
-let shownSkin = null;
-/** A new suit tears in through the glitch. */
-function syncSuitSwitch() {
-  const skin = playerRef.skinId;
-  if (!skin || skin === shownSkin) return;
-  const first = shownSkin === null;
-  shownSkin = skin;
-  if (first || !started) return;
-  pipelineRef.triggerGlitch?.();
-  uiSound.glitch();
-}
+let dimensionalGlitch;
 
 function syncPause() {
   const next = shouldPause();
@@ -212,7 +203,7 @@ function frame() {
       pausedSkin = playerRef.skinId;
       playerRef.update(0.001);
     }
-    syncSuitSwitch();
+    dimensionalGlitch.update(dt);
     if (photoMode.active) playerRef.updateInspectCamera(dt, photoMode);
     reticle.update(0, { visible: false, charId: playerRef.character, lock: false });
     comicFx.update(0, { visible: false });
@@ -230,7 +221,7 @@ function frame() {
     updateLooks();
     if (photoMode.active) playerRef.setPhotoLens(photoMode);
     playerRef.update(gameDt);
-    syncSuitSwitch();
+    dimensionalGlitch.update(dt);
   }
   _audioRight.set(Math.cos(playerRef.yaw), 0, -Math.sin(playerRef.yaw));
   _audioState.pos = playerRef.object.position;
@@ -594,6 +585,7 @@ async function bootWorld() {
     };
   }
   pipelineRef = pipeline;
+  dimensionalGlitch = createDimensionalGlitch(player, pipeline, uiSound);
   if (titleScreen) pipeline.setMonitoring?.(false);
 
   bindPreference('quality', pipeline.quality ?? 'auto', (v) => pipeline.setQuality?.(v));
@@ -672,7 +664,7 @@ async function bootWorld() {
   onboardingRef = createOnboarding({ player, toggle: document.getElementById('tutorial-toggle') });
 
   // Debug handle for profiling/headless checks (read-only use).
-  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio, pipeline, city, environment, photoMode, comicFx, auraEvents };
+  window.__game = { renderer, scene, camera, player, colliders, multiplayer, playerTracker, menuScreen, boss, cityAudio, pipeline, city, environment, photoMode, comicFx, auraEvents, dimensionalGlitch };
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;

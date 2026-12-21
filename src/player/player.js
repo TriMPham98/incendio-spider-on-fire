@@ -439,7 +439,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
 
   function cancelMoves() {
     rimRun.stop();
-    if (street.active) street.cancel();
+    if (street.busy) street.cancel();
     heliRide.stop();
     exitCornerWrap();
     wallRun = false;
@@ -2168,7 +2168,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
     if (helicopter) helicopter.ridden = heliRide.active;
-    if (!canTraverse && street.active) street.cancel();
+    if (!canTraverse && street.busy) street.cancel();
     const traversing = !riding && canTraverse && dt > 0 && street.step(dt, _move, sprint, !!keys.Space, jump, grounded, !jumpCtrl.charging && !isInSanctuary(pos), _fwd);
     if (traversing) {
       grounded = false;
@@ -3298,6 +3298,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
 
   return {
     object: root,
+    torso: rig.torso,
     update,
     abilities,
     respawn,

@@ -1,5 +1,7 @@
 // Menu sounds: soft, short and low, so they sit under the city instead of beeping over it.
-import { getAudioBus } from './bus.js';
+import { getAudioBus, onAudioReady } from './bus.js';
+import { playGlitch, prepareGlitch } from './dimensionalGlitch.js';
+import { CHARACTER_IDS } from '../player/characterList.js';
 import { createAudio } from '../player/audio.js';
 
 const CONTROL = 'button, select, input[type="checkbox"], input[type="range"]';
@@ -7,6 +9,9 @@ const HOVER_GAP = 0.05; // s between hover ticks when sweeping across a list
 
 const voice = createAudio({ role: 'ui' });
 let lastHover = 0;
+
+// The mixer staggers ready callbacks so each suit gets a separate turn.
+for (const id of CHARACTER_IDS) onAudioReady(({ ctx }) => prepareGlitch(ctx, id));
 
 function blip(f0, f1, vol, dur, at = 0) {
   const bus = getAudioBus();
@@ -39,30 +44,7 @@ export const uiSound = {
   back() { blip(440, 400, 0.07, 0.08); blip(294, 270, 0.07, 0.13, 0.05); },
   tick() { blip(400, 380, 0.06, 0.05); },
   character: (id) => voice.signature(id),
-  // Spider-Verse dimensional suit-switch glitch zip
-  glitch() {
-    const bus = getAudioBus();
-    if (!bus || bus.ctx.state !== 'running') return;
-    const { ctx } = bus;
-    const t = ctx.currentTime;
-    const src = ctx.createBufferSource();
-    src.buffer = bus.getWhiteNoise();
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.Q.value = 3.2;
-    bp.frequency.setValueAtTime(2400, t);
-    bp.frequency.exponentialRampToValueAtTime(520, t + 0.07);
-    bp.frequency.exponentialRampToValueAtTime(3400, t + 0.14);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.16, t + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
-    src.connect(bp).connect(g).connect(bus.buses.ui);
-    src.start(t);
-    src.stop(t + 0.19);
-    blip(1180, 320, 0.07, 0.08, 0);
-    blip(420, 1480, 0.06, 0.09, 0.06);
-  },
+  glitch: (seconds, character) => playGlitch(getAudioBus(), seconds, character),
   // Crisp Spider-Sense shimmer on near-miss traffic or obstacle warning
   spiderSense() {
     const bus = getAudioBus();
