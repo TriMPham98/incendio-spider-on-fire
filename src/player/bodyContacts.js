@@ -522,9 +522,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
         // on a spire the whole underside of the foot meets the ball, so the pad for the sole proxies is not needed
         if (c.perch && lip?.spire && lip.orbR) target.y += lift + orbDrop(leg, target) * c.stand;
         else target.y += lift + (c.perch?.solePad ?? 0) * S;
-      } else hold(leg, target, w > 0.05, w, 0.3 * S, up);
+      } else hold(leg, target, !c.seated && w > 0.05, w, 0.3 * S, up);
       leg.w = w;
-      if (w > 0.3) {
+      if (!c.seated && w > 0.3) {
         const flat = Math.hypot(target.x - hip.x, target.z - hip.z);
         const top = Math.sqrt(Math.max(0, L * L - flat * flat));
         need = Math.max(need, (hip.y - target.y - top) * w);
@@ -1176,7 +1176,9 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     bounds.max.y += S;
     c.grid.queryAABB(bounds, nearby);
     correction.multiplyScalar(Math.exp(-dt * 16));
-    for (const { min, max } of nearby) {
+    for (const { min, max, pewSeat } of nearby) {
+      // The seated pelvis rests over the slab. Keep the back and ends solid.
+      if (pewSeat && c.seated) continue;
       if (max.y <= rootPos.y + 0.05 * S) continue;
       // Pick the face nearest the player, even if a head has passed through it.
       const dx = rootPos.x - clamp(rootPos.x, min.x, max.x);

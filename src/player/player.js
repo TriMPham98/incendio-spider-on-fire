@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WORLD, isInSanctuary } from '../world/config.js';
+import { WORLD, isInSanctuary, nearbyPew } from '../world/config.js';
 import { createColliderGrid } from '../world/colliderGrid.js';
 import { createSwing } from './swing.js';
 import { createAudio } from './audio.js';
@@ -207,6 +207,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let yaw = 0.0;
   let pitch = 0.32;
   let camDist = CAM_DIST;
+  let pewCam = 0;
   const camTarget = new THREE.Vector3(pos.x, pos.y + CAM_HEIGHT, pos.z);
   const camPivot = new THREE.Vector3();
   const _camRight = new THREE.Vector3();
@@ -250,6 +251,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let pointTwo = false;
   let pointWanted = false;
   let pointing = false;
+  let reflection = null;
+  function availablePew() {
+    return grounded && moveId === MOVE.NONE && !combat.active && !swing.active && !climbing &&
+      !jumpCtrl.charging && !perching && !street.active ? nearbyPew(pos) : null;
+  }
+
   let jumpQueued = false;
   let dodgeQueued = false;
   let inputEnabled = true;
@@ -287,6 +294,25 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (e.code === 'Space') e.preventDefault();
       return;
     }
+    if (e.code === 'KeyB' && !e.repeat && document.pointerLockElement === domElement) {
+      if (reflection) reflection = null;
+      else {
+        const row = availablePew();
+        if (row !== null) {
+          clearInputs();
+          vel.set(0, 0, 0);
+          reflection = {
+            x: (pos.x < 0 ? -1 : 1) * THREE.MathUtils.clamp(Math.abs(pos.x), 3.1, 6.9),
+            z: row - .96, seated: false, frame: true,
+          };
+        }
+      }
+      return;
+    }
+    if (reflection && ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyV', 'ControlLeft'].includes(e.code)) {
+      if (e.repeat) return;
+      reflection = null;
+    }
     if (e.code === 'KeyX' && !e.repeat) manualTrick = true;
     if (e.code === 'Space') {
       e.preventDefault();
@@ -312,6 +338,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     }
     rimRun.steer(-e.movementX * step);
     yaw -= e.movementX * step;
+    if (reflection) reflection.frame = false;
     pitch = THREE.MathUtils.clamp(pitch + e.movementY * step, CAM_PITCH_MIN, CAM_PITCH_MAX);
   };
   domElement.addEventListener('click', () => {
@@ -490,6 +517,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   }
 
   function respawn() {
+    reflection = null;
     inspecting = false;
     counterTime = recoil = 0;
     cancelMoves();
@@ -2131,7 +2159,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     }
     const chg = jumpCtrl.charge;
     const chargeScale = chg > 0 ? 1 - chg * (sprint ? 0.28 : 0.42) : 1;
-    const speed = (sprint ? SPRINT : WALK) * (recoverT > 0 ? 0.25 : 1) * chargeScale;
+    const wading = groundBox?.shallowWater ? 0.58 : 1;
+    const speed = (sprint ? SPRINT : WALK) * (recoverT > 0 ? 0.25 : 1) * chargeScale * wading;
     const ex = _move.x * speed - vel.x, ez = _move.z * speed - vel.z;
     const e = Math.hypot(ex, ez);
     if (e < 1e-6) return;
@@ -2330,6 +2359,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (spireHang && (swing.active || combat.active || abilityActive)) spireHang = null;
     if (heliRide.active && combat.active) heliRide.stop();
     const riding = heliRide.active;
+    if (reflection && (!grounded || !isInSanctuary(pos) || abilityActive)) reflection = null;
     if (riding) {
       const leapt = heliRide.step(dt, hasInput ? _move : _fwd, jump);
       grounded = false;
@@ -2353,7 +2383,23 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         cancelMoves();
         climbing = false;
       }
-      if (mantleT >= 0) {
+      if (reflection) {
+        // Pass the pew end before stepping sideways into the row.
+        const dz = reflection.z - pos.z, dx = reflection.x - pos.x;
+        const step = dt * 4.2;
+        const advance = Math.abs(dz) > .01;
+        vel.set(0, 0, 0);
+        if (!reflection.seated && dt > 0) {
+          const sx = advance ? 0 : THREE.MathUtils.clamp(dx, -step, step);
+          const sz = THREE.MathUtils.clamp(dz, -step, step);
+          if (moveBody(sx, 0, sz)) reflection = null;
+          else {
+            vel.set(sx / dt, 0, sz / dt);
+            reflection.seated = Math.abs(dx) + Math.abs(dz) < .01;
+          }
+        }
+        stillT = 0;
+      } else if (mantleT >= 0) {
         jumpCtrl.tickPassive(dt, { grounded: false, swinging: false, climbing: false, mantling: true, combatActive: false });
         updateMantle(dt);
       } else if (wallRun) {
@@ -2691,7 +2737,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       const rate = grounded ? 12 : 12 * Math.min(1, hSpeed / 8) * turn;
       facing = lerpAngle(facing, Math.atan2(vel.x, vel.z), 1 - Math.exp(-dt * rate));
     }
-    pointing = pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
+    if (reflection?.seated) {
+      moveId = MOVE.REFLECT;
+      facing = lerpAngle(facing, Math.PI, 1 - Math.exp(-dt * 12));
+    }
+    pointing = !reflection && pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
     if (pointing && hSpeed < 3) {
       // square up to whoever we are pointing at
       facing = lerpAngle(facing, pointYaw(pos, pointTarget, pointTwo ? pointTarget2 : null, facing), 1 - Math.exp(-dt * 10));
@@ -3421,6 +3471,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       lineCamRem -= stepYaw;
     }
 
+    if (reflection?.frame && !inspecting) {
+      const ease = 1 - Math.exp(-dt * 4);
+      yaw = lerpAngle(yaw, Math.atan2(reflection.x, reflection.z + 27), ease);
+      // In the front rows look higher to keep the cross in frame.
+      const elevation = Math.atan2(6, Math.hypot(reflection.x, reflection.z + 27));
+      pitch += (Math.min(.065, .32 - elevation) - pitch) * ease;
+    }
     let viewYaw = yaw, viewPitch = pitch;
     if (inspecting && climbing) {
       // Keep the orbit outside the facade so its collision ray can't
@@ -3482,9 +3539,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       } else camPivot.y += (moveId === MOVE.PERCH ? 0.44 : 1.05) + zoomLift;
       lead.set(0, 0, 0);
     }
+    pewCam += ((reflection && !inspecting ? 1 : 0) - pewCam) * (1 - Math.exp(-dt * 4));
+    if (!inspecting) camPivot.y += .38 * pewCam;
     const camMax = inspecting ? inspectionDistance : CAM_DIST + wallCamDist
       + motion * (spireCinema * 2.35 + sf * 4 + swingCamPull + diveCam * 0.65 - 0.9 * idleFrame - 0.55 * perchCam - 0.55 * chargeCam + releaseLag * 1.35 + 0.65 * trick);
-    let want = camMax;
+    // Keep the lens in this row so the pew behind never fills the foreground.
+    let want = camMax + (2.48 - camMax) * (inspecting ? 0 : pewCam);
     // Under the helicopter: look from below its belly, closing in on the hero instead of rising into the cabin
     rideCam += ((heliRide.active ? 1 : 0) - rideCam) * (1 - Math.exp(-dt * 5));
     if (rideCam > 0.01 && !inspecting) {
@@ -3616,6 +3676,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       pointTargetId2 = pointTwo && targetId2 ? String(targetId2) : null;
       if (pointTwo) pointTarget2.copy(target2);
     },
+    get reflecting() { return Boolean(reflection); },
+    get canReflect() { return availablePew() !== null; },
     get pointing() { return pointing; },
     get pointTargetId() { return pointing ? pointTargetId : null; },
     get pointTargetId2() { return pointing ? pointTargetId2 : null; },

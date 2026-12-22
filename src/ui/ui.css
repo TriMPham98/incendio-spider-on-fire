@@ -354,3 +354,38 @@ body.menu-open :is(#menu-btn, #mp-hud, #minimap-wrap, #player-markers, #combat-h
 @media (prefers-reduced-motion: reduce) {
   .menu-rail, .menu-rail-btn, .menu-rail-btn::before { transition: none; }
 }
+
+#pew-prompt {
+  position: fixed;
+  z-index: 22;
+  bottom: max(12vh, 68px);
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 10px 19px 10px 12px;
+  border: 1px solid #deb16e99;
+  border-radius: 6px;
+  background: linear-gradient(110deg, #251921f2, #131323ed);
+  box-shadow: 0 5px 24px #08071466;
+  color: #fff2d7;
+  font: 500 18px Georgia, serif;
+  letter-spacing: .02em;
+}
+#pew-prompt kbd {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 4px 8px;
+  border: 1px solid #f4ca8e;
+  border-radius: 4px;
+  color: #ffdb9f;
+  font: bold 14px system-ui, sans-serif;
+}
+body.reflecting :is(#combat-hud, #minimap-wrap, #mp-hud, #player-markers, #pm-prompt, #comic-fx-layer) {
+  visibility: hidden;
+}
+body.reflecting #pew-prompt {
+  bottom: max(5vh, 24px);
+  font-size: 15px;
+  opacity: .72;
+}

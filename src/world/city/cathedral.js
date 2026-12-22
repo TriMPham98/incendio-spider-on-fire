@@ -1,41 +1,121 @@
 import { limestone, stainedGlass } from './finishes.js';
 import { enableReflection } from './reflections.js';
 import * as THREE from 'three';
-import { WORLD, NAVE } from '../config.js';
+import { WORLD, NAVE, PEW_ROWS } from '../config.js';
 
 const ORB_SEG = [6, 4]; // the gold balls atop the spikes; perches stand on their faces as built
 
-// Leaded glass. A radial fan of ruby and sapphire panes, surrounded by gold tracery.
+// Twelve radial bays with leaded petals and a double border of coloured glass.
 function roseWindow() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1024;
+  const c = canvas.getContext('2d');
+  c.translate(512, 512);
+  const turn = Math.PI * 2;
+  const lead = '#100e25', brass = '#ffc675', cream = '#fff1b2';
+  function disc(x, r, color, edge = lead, width = 5) {
+    c.beginPath();
+    c.arc(x, 0, r, 0, turn);
+    c.fillStyle = color;
+    c.fill();
+    c.strokeStyle = edge;
+    c.lineWidth = width;
+    c.stroke();
+  }
+  function petal(start, end, width, color) {
+    c.beginPath();
+    c.moveTo(start, 0);
+    const shoulder = start + (end - start) * 0.7;
+    for (const side of [-1, 1]) {
+      c.quadraticCurveTo(shoulder, side * width, side < 0 ? end : start, 0);
+    }
+    c.fillStyle = color;
+    c.fill();
+    c.lineWidth = 5;
+    c.strokeStyle = lead;
+    c.stroke();
+  }
+  disc(0, 512, lead);
+  disc(0, 496, '#13369d', brass, 9);
+  disc(0, 430, '#941639', brass);
+  disc(0, 395, '#141731', brass, 10);
+  for (let i = 0; i < 48; i++) {
+    c.rotate(turn / 48);
+    disc(463, 25, i % 2 ? '#dc2241' : '#35a1ec');
+    disc(463, 10, cream);
+    disc(412, 8, brass, lead, 2);
+  }
+  for (let i = 0; i < 12; i++) {
+    c.rotate(turn / 12);
+    petal(76, 394, 220, brass);
+    petal(94, 379, 193, i % 2 ? '#2346d7' : '#b80f3c');
+    petal(109, 355, 145, i % 2 ? '#34c8fa' : '#ff532f');
+    petal(120, 324, 85, i % 2 ? '#18228c' : '#970732');
+    disc(243, 31, brass);
+    disc(243, 17, cream);
+    c.rotate(turn / 24);
+    disc(337, 43, '#1637a2', brass);
+    for (let j = 0; j < 4; j++) {
+      c.save();
+      c.translate(337, 0);
+      c.rotate(j * turn / 4);
+      disc(19, 13, '#79ddff', lead, 3);
+      c.restore();
+    }
+    c.rotate(-turn / 24);
+  }
+  disc(0, 96, '#851038', brass, 9);
+  for (let i = 0; i < 8; i++) {
+    c.rotate(turn / 8);
+    petal(0, 89, 66, '#ffb02a');
+  }
+  disc(0, 32, cream);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  return new THREE.MeshBasicMaterial({ map, toneMapped: false });
+}
+
+// A repeating painted vault, aligned to the six-metre bays between the ribs.
+function vaultCeiling(scene) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 512;
   const c = canvas.getContext('2d');
+  c.fillStyle = '#354777';
+  c.fillRect(0, 0, 512, 512);
   c.translate(256, 256);
-  c.fillStyle = '#221c38';
-  c.fillRect(-256, -256, 512, 512);
-  for (const [r, count] of [
-    [210, 24],
-    [133, 12],
-    [55, 8],
-  ]) {
-    for (let i = 0; i < count; i++) {
-      c.rotate((Math.PI * 2) / count);
+  for (const width of [484, 464]) {
+    c.strokeStyle = '#c6985c';
+    c.lineWidth = 4;
+    c.strokeRect(-width / 2, -width / 2, width, width);
+  }
+  for (let i = -2; i <= 2; i++) {
+    for (let j = -2; j <= 2; j++) {
+      c.save();
+      c.translate(i * 87, j * 87);
+      const size = i || j ? ((i + j) % 2 ? 10 : 22) : 56;
+      c.fillStyle = '#ffe499';
       c.beginPath();
-      c.ellipse(r, 0, r === 210 ? 34 : 48, ((r * Math.PI) / count) * 0.83, 0, 0, Math.PI * 2);
-      c.fillStyle = ['#e23051', '#2264df', '#ffa329', '#35baff'][i % 4];
+      for (let k = 0; k < 16; k++) {
+        const a = k * Math.PI / 8;
+        const r = size * (k % 2 ? 0.24 : k % 4 ? 0.57 : 1);
+        c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
       c.fill();
-      c.strokeStyle = '#ffcf77';
-      c.lineWidth = 4;
-      c.stroke();
-      c.beginPath();
-      c.arc(r, 0, 9, 0, 2 * Math.PI);
-      c.fillStyle = '#fff3bc';
-      c.fill();
+      c.restore();
     }
   }
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshBasicMaterial({ map, color: new THREE.Color(1.6, 1.24, 1.15) });
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3, 7);
+  map.anisotropy = 4;
+  const panel = enableReflection(new THREE.Mesh(
+    new THREE.PlaneGeometry(18, 42).rotateX(Math.PI / 2).translate(0, 22.975, -7),
+    new THREE.MeshStandardMaterial({ map, emissiveMap: map, emissive: 0xffffff, emissiveIntensity: 0.28 }),
+  ));
+  panel.receiveShadow = true;
+  scene.add(panel);
 }
 
 export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, pool }, random) {
@@ -75,8 +155,8 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     }
     spike(x, y, z, radius, h);
   }
-  function spike(x, y, z, radius, h) {
-    geo(new THREE.ConeGeometry(radius, h, 8).translate(x, y + h / 2, z), ivory);
+  function spike(x, y, z, radius, h, color = ivory) {
+    geo(new THREE.ConeGeometry(radius, h, 8).translate(x, y + h / 2, z), color);
     geo(new THREE.SphereGeometry(Math.min(0.19, radius * 0.4), ...ORB_SEG).translate(x, y + h, z), gold, true);
   }
 
@@ -155,10 +235,30 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       }
     }
     lancet(x, 3, 16.08, 3.8, 6, 0, gold);
-    spike(x, 38, 12, 4.25, 25);
+    spike(x, 38, 12, 4.25, 25, 0x386476);
     for (let i = 0; i < 8; i++) {
       const a = (i * Math.PI) / 4;
-      beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, trim);
+      beam([x + 4.25 * Math.cos(a), 38, 12 + 4.25 * Math.sin(a)], [x, 63, 12], 0.13, 0xe4b676);
+      // Fit the pointed lights to the sloping plane of each octagonal facet.
+      const mid = a + Math.PI / 8;
+      const slope = 0.17 * Math.cos(Math.PI / 8);
+      function inset(y, width, height, offset, color, lit) {
+        const shape = new THREE.Shape();
+        shape.moveTo(-width, 0);
+        shape.lineTo(width, 0);
+        shape.lineTo(width * 0.64, height * 0.72);
+        shape.lineTo(0, height);
+        shape.lineTo(-width * 0.64, height * 0.72);
+        shape.closePath();
+        const r = (63 - y) * slope + offset;
+        geo(new THREE.ShapeGeometry(shape).rotateX(-Math.atan(slope)).rotateY(Math.PI / 2 - mid)
+          .translate(x + r * Math.cos(mid), y, 12 + r * Math.sin(mid)), color, lit);
+      }
+      inset(40.25, 0.93, 6.9, 0.025, ivory, false);
+      inset(40.43, 0.77, 6.39, 0.047, 0x101525, false);
+      inset(40.74, 0.32, 5.23, 0.069, 0xffba55, true);
+      inset(48.45, 0.48, 5.13, 0.025, 0x12182c, false);
+      inset(48.69, 0.18, 4.36, 0.045, 0xffcf7a, true);
     }
     // Follow the spire in short steps, no wider than the tower so a climber can pass the eaves.
     const towerSpire = { x, y: 63.165, z: 12, radius: 0.19, tipBox: null, orbY: 63, orbR: 0.19, orbSeg: ORB_SEG };
@@ -202,6 +302,13 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       pinnacle(15 * s, 24, bz, 0.8, 4, true);
       masonry(9 * s, 1.38, bz, 1, 14, 1, ivory);
       for (const y of [1.4, 14.5]) box(9 * s, y, bz, 1.5, 0.65, 1.5, trim);
+      for (const dx of sides) {
+        for (const dz of sides)
+          beam([9 * s + dx * 0.46, 2, bz + dz * 0.46], [9 * s + dx * 0.46, 14.55, bz + dz * 0.46], 0.16, ivory);
+      }
+      for (const y of [2.06, 14.32, 14.98]) box(9 * s, y, bz, 1.55, 0.12, 1.55, 0xbd8b43);
+      // Leave the sanctuary end wall clear for the rose and its surround.
+      if (i === 0) continue;
       const rib = new THREE.QuadraticBezierCurve3(
         new THREE.Vector3(9 * s, 15, bz),
         new THREE.Vector3(9 * s, 21, bz),
@@ -223,10 +330,27 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     for (let i = 0; i < ROOF_STEPS; i++)
       collider(s * tread * (i + 0.5), 23, -7, tread, 9.64 - 0.6 * tread * (i + 1), 44);
     for (const z of [-29.1, 15]) beam([0, 32, z], [15 * s, 23, z], 0.42, ivory);
-    for (let i = 0; i < 7; i++) {
-      const x = (i + 1) * 0.89;
-      box(s * x, 24, 15.02, 0.17, 7.5 - x * 0.6, 0.29, ivory);
+    // Diamond bands set into the copper between the standing seams.
+    for (let i = 0; i < 8; i++) {
+      const z = -26.16 + i * 5.08;
+      const roof = (x, dz) => [s * x, 32.65 - x * 0.6, z + dz];
+      for (const direction of sides) {
+        for (const x of [2, 8]) beam(roof(x, 0), roof(5, direction * 2.54), 0.065, 0xba965f);
+        for (const x of [3.45, 6.55]) beam(roof(x, 0), roof(5, direction * 1.27), 0.06, 0x96bdb9);
+      }
     }
+    // Tall sanctuary windows flank the rose on the previously blind north wall.
+    for (const x of [7.3, 10.1, 12.9]) {
+      for (const [z, angle] of [[-29.05, Math.PI], [-27.95, 0]])
+        lancet(s * x, 4, z, 2.13, 17.8, angle, x === 10.1 ? 0xffbd60 : 0x487bff);
+      box(s * x, 3.68, -29.08, 2.52, 0.32, 0.25, ivory);
+    }
+    for (const x of [5.88, 8.7, 11.5, 14.3]) {
+      box(s * x, 1.38, -29.07, 0.35, 21.48, 0.22, ivory);
+      for (const y of [2, 3.58, 20.1, 22.3])
+        box(s * x, y, -29.11, 0.74, 0.35, 0.28, trim);
+    }
+    for (const x of [1.4, 4.1]) lancet(s * x, 3, -29.05, 2.1, 9.6, Math.PI, 0xdc3059);
     for (const dx of [5.6, 7.2]) {
       solid(s * dx, 1.38, 14.93, 0.55, 21.6, 0.92, ivory);
       pinnacle(s * dx, 23, 14.93, 0.55, 4);
@@ -236,9 +360,9 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       raker([s * (3.68 + i * 0.34), 10, 14.64 + i * 0.1], [0, 13 + i * 0.28, 14.64 + i * 0.1], 0.17, ivory, 6);
     }
     // Pew banks keep a wide central aisle clear.
-    for (let i = 0; i < 10; i++) {
-      const z = 9 - i * 2.9;
-      solid(s * 5, 1.38, z, 5.4, 0.55, 0.75, wood);
+    for (const z of PEW_ROWS) {
+      box(s * 5, 1.38, z, 5.4, 0.55, 0.75, wood);
+      collider(s * 5, 1.38, z, 5.4, 0.55, 0.75).pewSeat = true;
       solid(s * 5, 1.9, z + 0.32, 5.4, 0.66, 0.18, wood);
     }
   }
@@ -254,8 +378,42 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     gable.closePath();
     geo(new THREE.ExtrudeGeometry(gable, { depth: 0.45, bevelEnabled: false }).translate(0, 0, z), ivory);
   }
+  // Graduated arcade under both gable peaks.
+  for (const [z, angle] of [[15.01, 0], [-29.13, Math.PI]]) {
+    box(0, 23.55, z, 15, 0.32, 0.32, trim);
+    for (let i = -4; i <= 4; i++) {
+      const x = i * 1.52;
+      lancet(x, 24.1, z, 1.19, 6.55 - Math.abs(x) * 0.65, angle, i % 2 ? 0x538dff : 0xffba5e);
+    }
+  }
+  vaultCeiling(scene);
+  // Diagonal ribs spring from each capital to a gilded boss at the bay centre.
+  for (let i = 0; i < 6; i++) {
+    const z = -25 + i * 6;
+    for (const s of sides) {
+      for (const dz of sides) {
+        const rib = new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(s * 9, 15, z + dz * 3),
+          new THREE.Vector3(s * 9, 21, z + dz * 3),
+          new THREE.Vector3(0, 22.65, z),
+        );
+        geo(new THREE.TubeGeometry(rib, 12, 0.17, 6), pearl);
+      }
+      // Continue the arcade along the nave.
+      const arch = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(s * 9, 15, z - 3),
+        new THREE.Vector3(s * 9, 24, z),
+        new THREE.Vector3(s * 9, 15, z + 3),
+      );
+      geo(new THREE.TubeGeometry(arch, 14, 0.23, 6), ivory);
+    }
+    geo(new THREE.SphereGeometry(0.51, 10, 6).translate(0, 22.62, z), gold);
+  }
+  beam([0, 22.9, -28], [0, 22.9, 13.5], 0.14, ivory);
   const glass = roseWindow();
-  const roseGeo = new THREE.CircleGeometry(4.5, 48);
+  // Fit the whole moulding between the portal peak (14.01) and vault (23).
+  const roseY = 18.5, scale = 0.81;
+  const roseGeo = new THREE.CircleGeometry(4.5 * scale, 96);
   for (const [z, angle] of [
     [14.65, 0],
     [13.4, Math.PI],
@@ -264,11 +422,20 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
   ]) {
     const mesh = enableReflection(new THREE.Mesh(roseGeo, glass));
     mesh.rotation.y = angle;
-    mesh.position.set(0, 18.6, z);
+    mesh.position.set(0, roseY, z);
     mesh.updateMatrix();
     mesh.matrixAutoUpdate = false;
     scene.add(mesh);
-    for (const r of [4.54, 4.97]) geo(new THREE.TorusGeometry(r, 0.2, 6, 36).translate(0, 18.6, z), trim);
+    const front = z + Math.cos(angle) * 0.065;
+    for (const r of [0.87, 3.5, 4.13])
+      geo(new THREE.TorusGeometry(r * scale, 0.058, 5, 60).translate(0, roseY, front), gold);
+    for (let i = 0; i < 12; i++) {
+      const a = (i + 0.5) * Math.PI / 6;
+      const point = r => [r * scale * Math.cos(a), roseY + r * scale * Math.sin(a), front];
+      beam(point(0.87), point(2.63), 0.078, trim);
+      geo(new THREE.TorusGeometry(0.37 * scale, 0.067, 5, 16).translate(...point(2.96)), ivory);
+    }
+    for (const r of [4.54, 4.97]) geo(new THREE.TorusGeometry(r * scale, 0.18, 8, 72).translate(0, roseY, z), trim);
   }
   box(0, 29, 15.1, 0.36, 5, 0.36, ivory);
   box(0, 32.4, 15.1, 2.5, 0.36, 0.36, ivory);
@@ -286,9 +453,13 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
   // Inlaid runner, carved pew ends and paired banks of pendant lanterns.
   for (const s of sides) {
     for (const edge of [1.62, 1.82]) inlay(s * edge, 1.383, -4, 0.05, 0.008, 36, 0xe5aa45, 1);
-    for (let i = 0; i < 10; i++) {
-      const z = 9 - i * 2.9;
+    for (const z of PEW_ROWS) {
       box(s * 5, 2.54, z + 0.32, 5.52, 0.09, 0.23, 0xb67936);
+      // Raised walnut panels with brass shoulders on the back of each pew.
+      for (const x of [3.34, 5, 6.66]) {
+        box(s * x, 2.01, z + .423, 1.49, .44, .032, 0x623322);
+        box(s * x, 2.39, z + .444, 1.38, .022, .016, 0xc79448);
+      }
       for (const x of [2.36, 7.64]) {
         solid(s * x, 1.38, z, 0.19, 1.31, 1, 0x4a241c);
         geo(new THREE.SphereGeometry(0.15, 8, 6).translate(s * x, 2.74, z + 0.32), 0xb67936);
@@ -300,9 +471,19 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       box(x, 10, z, 0.065, 13, 0.065, 0x282339);
       geo(new THREE.CylinderGeometry(0.48, 0.34, 1.4, 8).translate(x, 9.4, z), 0xffce8a, true);
       for (const y of [8.7, 10.1]) geo(new THREE.CylinderGeometry(0.55, 0.55, 0.12, 8).translate(x, y, z), 0x865428);
-      for (const dx of [-0.32, 0.32]) box(x + dx, 8.7, z + 0.24, 0.045, 1.4, 0.05, 0x412d25);
+      // Tapered bronze cage follows the glass on all eight faces.
+      for (let j = 0; j < 8; j++) {
+        const a = j * Math.PI / 4;
+        const edge = (r, y) => [x + r * Math.cos(a), y, z + r * Math.sin(a)];
+        beam(edge(0.35, 8.77), edge(0.49, 10.16), 0.026, 0x412d25);
+        beam(edge(0.5, 10.17), [x, 10.66, z], 0.035, 0xb17d3e);
+      }
+      geo(new THREE.CylinderGeometry(0.39, 0.08, 0.36, 8).translate(x, 8.55, z), 0x865428);
+      geo(new THREE.OctahedronGeometry(0.145).translate(x, 8.32, z), gold);
       pool(s * 10, 1.394, z, 7, 8, [0xff6425, 0x367bff, 0xd32b42][i % 3], 0.27);
     }
+    // The final bay meets the back of the bell tower.
+    box(9 * s, 14.5, 8, 1.5, 0.65, 1.5, trim);
     // Deep reveals around the main door and fluted shafts on each tower.
     for (const dx of [-2.78, 0, 2.78]) {
       const x = s * 11.6 + dx;
@@ -317,7 +498,7 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     for (let i = 0; i < 6; i++) {
       const y = 40 + i * 3.5;
       const r = (63 - y) * 0.17;
-      geo(new THREE.CylinderGeometry(r + 0.12, r + 0.2, 0.23, 8).translate(s * 11.6, y, 12), trim);
+      geo(new THREE.CylinderGeometry(r + 0.12, r + 0.2, 0.23, 8).translate(s * 11.6, y, 12), i % 2 ? 0xc29357 : ivory);
     }
     for (const y of [3.2, 8.6]) {
       box(s * 5.6, y, 15.5, 0.53, 0.93, 0.42, 0xffcc83, true);
@@ -332,12 +513,33 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       const x = s * (5 + i * 1.28);
       const h = 11 - Math.abs(i - 1) * 1.6;
       solid(x, 1.4, -27.32, 0.95, h, 0.5, 0x50352c);
-      box(x, 1.4, -27, 0.11, h, 0.1, 0xd9a25e);
+      // Three flue pipes per wooden bay with dark mouths and brass collars.
+      for (const dx of [-0.3, 0, 0.3]) {
+        const px = x + dx, length = h - (dx ? 1.85 : 1.3);
+        geo(new THREE.CylinderGeometry(0.138, 0.138, length, 10).translate(px, 2.48 + length / 2, -26.98), 0xd5c7b0);
+        for (const y of [2.61, 3.42, 2.4 + length])
+          geo(new THREE.CylinderGeometry(0.149, 0.149, 0.085, 10).translate(px, y, -26.98), 0xcd8a37);
+        box(px, 3.5, -26.845, 0.18, 0.21, 0.036, 0x36232a);
+      }
+      box(x, 2.32, -26.97, 1.05, 0.18, 0.4, 0xa56e35);
       pinnacle(x, 1.4 + h, -27.32, 0.65, 2);
     }
     box(s * 2.75, 1.4, -21.96, 0.23, 1.26, 0.13, 0xbd8b43);
   }
   for (const y of [1.45, 2.51]) box(0, y, -21.94, 5.6, 0.11, 0.12, 0xbd8b43);
+  // Burgundy frontal with a gilded cross and paired votive lights.
+  box(0, 1.59, -21.966, 1.68, 1.076, .08, 0x771934);
+  for (const x of [-.76, .76]) box(x, 1.59, -21.918, .035, 1.076, .022, gold);
+  box(0, 1.73, -21.91, .09, .78, .045, gold);
+  box(0, 2.21, -21.896, .48, .09, .044, gold);
+  for (const side of sides) {
+    for (let j = 0; j < 5; j++) {
+      const x = side * (1.18 + .32 * j), height = .16 + .04 * (j % 3);
+      box(x, 2.68, -22.31, .19, height, .19, 0x972437);
+      geo(new THREE.SphereGeometry(.055, 6, 4).scale(1, 1.8, 1).translate(x, 2.75 + height, -22.31), 0xffde88, true);
+    }
+    pool(side * 1.85, 2.99, -22.16, 2.6, 1.2, 0xff8b29, .35, true);
+  }
   // Recessed fanlight above the open portal.
   geo(new THREE.CircleGeometry(2.38, 32, 0, Math.PI).translate(0, 10.04, 14.54), 0x432920);
   for (let i = 0; i < 13; i++) {
@@ -359,7 +561,7 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
     );
   }
   pool(0, 9, -27.24, 11, 12, 0xff991d, 0.46, true);
-  pool(0, 18.6, 15.22, 14, 14, 0xffb75d, 0.18, true);
+  pool(0, roseY, 15.22, 14, 14, 0xffb75d, 0.18, true);
   pool(0, 0.2, 21.6, 19, 9, 0xff982a, 0.29);
   for (const x of [-11.6, 11.6]) {
     pool(x, 5, 16.58, 8, 15, 0xff9734, 0.23, true);

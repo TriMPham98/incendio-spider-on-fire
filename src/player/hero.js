@@ -171,7 +171,9 @@ const TAU = Math.PI * 2;
 // Contact moves (wall, roof edge, ground). Ids go over the network: append, never renumber.
 export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
 export const BAR_RADIUS = 1.2; // m from the bar to the middle of the body
-export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17, POST: 18 };
+// Vertical driver offsets measured from the skinned thighs to the .55 m seat.
+const SEAT_BOB = { miles: -.323, gwen: -.32, peter: -.397, noir: -.345, prowler: -.40 };
+export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17, POST: 18, REFLECT: 19 };
 export const ROLL_TIME = 0.55;
 
 // Second-order spring per joint (state lives on the rig). Low stiffness + under-damping
@@ -1668,6 +1670,20 @@ export function animate(rig, dt, s) {
     headTrack = clamp(1 - diveW * 0.92 - spreadW * 0.78, 0.08, 1);
     w = ap.w + (ap.diveW - ap.w) * diveW + 2.5 * spreadW;
     z = ap.z + (ap.diveZ - ap.z) * diveW + 0.10 * spreadW - 0.1 * falling * (1 - spreadW); // loose limbs overshoot
+  } else if (move === MOVE.REFLECT) {
+    // Rest on the forward half of the seat, elbows near the knees.
+    hipsPZ = charId === 'noir' || charId === 'prowler' ? -.74 : -.79;
+    bob = SEAT_BOB[charId] ?? -.30;
+    lean = .22 - .015 * rig.breath;
+    headX = .19 + .025 * rig.breath;
+    lLeg = rLeg = -1.37;
+    lLegY = -.13; rLegY = .13;
+    lKnee = rKnee = 1.25;
+    lFoot = rFoot = .12;
+    lArm = rArm = -.12;
+    lArmZ = -.09; rArmZ = .09;
+    lFore = rFore = -1.04;
+    w = 12; z = .92;
   } else if (move === MOVE.PERCH) {
     // low on a ledge over the city. Feet and hands are placed by bodyContacts.js
     const p = LEDGE_POSES[charId] ?? LEDGE_POSES.incendio;
@@ -1844,7 +1860,7 @@ export function animate(rig, dt, s) {
     }
   }
   gaze.w = damp(gaze.w, gazeOn, dt, 6);
-  if (gaze.w > 0.01 && move !== MOVE.PERCH) {
+  if (gaze.w > 0.01 && move !== MOVE.PERCH && move !== MOVE.REFLECT) {
     // the chest gives a little, the neck does the rest
     const gw = gaze.w * (1 - 0.85 * gazeHeld);
     if (!atkSpec) twist += gaze.yaw * 0.2 * gw;
@@ -2325,6 +2341,7 @@ function updateContact(rig, dt, s, p) {
   const wallRun = p.move === MOVE.RUN_UP || p.move === MOVE.RUN_LEFT || p.move === MOVE.RUN_RIGHT;
   const onGround = s.grounded && !s.swinging && !s.climbing && !wallRun && !tumbling;
   c.grid = s.grid;
+  c.seated = p.move === MOVE.REFLECT;
   c.platform = s.platform;
   c.mode = s.climbing ? 'wall' : wallRun ? 'wallrun' : onGround ? 'ground' : null;
   c.wallRunSide = p.move === MOVE.RUN_LEFT ? 1 : p.move === MOVE.RUN_RIGHT ? -1 : 0;
@@ -2339,7 +2356,7 @@ function updateContact(rig, dt, s, p) {
   if (!s.climbing && !pressing) rig.gait.stop();
 
   // feet: both down at rest, alternating through the gait (on ground OR wall-run), free during attacks, tricks and slides
-  const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE;
+  const free = p.atkSpec || p.jumpSpec || p.move === MOVE.SLIDE || p.move === MOVE.REFLECT;
   const runningFeet = (onGround || wallRun) && p.moving && !free;
   // onto a perch both feet close on the stone at once
   rig._stand = onGround ? damp(rig._stand ?? 0, !p.moving && !free ? 1 : 0, dt, p.move === MOVE.PERCH ? 45 : 18) : 0;
@@ -2371,9 +2388,9 @@ function updateContact(rig, dt, s, p) {
     const gait = runningFeet ? smooth(0.05 + 0.3 * p.amp - push, 0.3 + 0.3 * p.amp - push, k) : 0;
     // braking: the front heel stays down, the other leg has no part in it
     const brake = onGround && p.moving && !free ? rig._mo.brake : 0, dug = i === rig._mo.lead ? 1 : 0;
-    c.feet[i] = Math.max(rig._stand, gait + (dug - gait) * brake);
+    c.feet[i] = c.seated ? 1 : Math.max(rig._stand, gait + (dug - gait) * brake);
     c.clear[i] = runningFeet ? 0.09 * smooth(0, 0.6, -k) * (1 - brake) : 0;
-    c.flat[i] = Math.max(rig._stand, smooth(0.45, 0.95, k));
+    c.flat[i] = c.seated ? 1 : Math.max(rig._stand, smooth(0.45, 0.95, k));
   }
 
   // hands

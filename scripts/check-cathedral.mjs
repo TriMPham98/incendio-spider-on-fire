@@ -278,4 +278,38 @@ for (const [label, from, aim] of [
   key('keyup', 'KeyW');
   report('climbing and vaulting disabled inside nave', caught === 0, `${caught} runs climbed or vaulted`);
 }
+const { PEW_ROWS } = await import('../src/world/config.js');
+for (const side of [-1, 1]) {
+  let seated = 0, stood = 0;
+  for (const z of PEW_ROWS) {
+    const p = spawn([side * 1.7, 1.38, z], [0, 0, 0]);
+    p.update(1 / 60);
+    if (!p.canReflect) continue;
+    key('keydown', 'KeyB');
+    key('keyup', 'KeyB');
+    for (let i = 0; i < 90; i++) p.update(1 / 60);
+    const state = p.getNetworkState();
+    if (state.mv === MOVE.REFLECT && state.g && Math.cos(state.f) < -.99 &&
+        Math.abs(state.z - z + .96) < .01 && Math.abs(state.x - side * 3.1) < .01) seated++;
+    key('keydown', side < 0 ? 'KeyB' : 'KeyW');
+    p.update(1 / 60);
+    if (!p.reflecting && p.getNetworkState().mv !== MOVE.REFLECT) stood++;
+  }
+  report('pew bank ' + side, seated === PEW_ROWS.length && stood === seated, seated + ' sat, ' + stood + ' stood');
+}
+{
+  const p = spawn([0, 1.38, 0], [0, 0, 0]);
+  p.update(1 / 60);
+  key('keydown', 'KeyB');
+  for (let i = 0; i < 50; i++) p.update(1 / 30);
+  report('centre aisle', p.getNetworkState().mv === MOVE.REFLECT, 'seated from the runner');
+  p.respawn();
+  report('respawn', !p.reflecting && !p.canReflect, 'left pew');
+}
+for (const at of [[0, 1.38, -21], [5, 4, 8], [5, 1.38, 12]]) {
+  const p = spawn(at, [0, 0, 0]);
+  p.update(1 / 60);
+  key('keydown', 'KeyB');
+  report('no seat at ' + at, !p.canReflect && !p.reflecting, 'prompt hidden');
+}
 process.exit(failed ? 1 : 0);

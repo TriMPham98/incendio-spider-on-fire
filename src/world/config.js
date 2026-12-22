@@ -57,3 +57,20 @@ export function naveDepth(p) {
 
 // Metres: the bars heroes hang from, the helicopter's thin enough for a hand to close round.
 export const GRIP_RADIUS = 0.03, MAST_ARM_RADIUS = 0.085;
+
+// The player stands in the footwell. The seated pose moves the hips back
+// onto the bench while the collision body stays clear of the carved ends.
+export const PEW_ROWS = Array.from({ length: 10 }, (_, i) => 9 - i * 2.9);
+export function nearbyPew(p) {
+  if (!isInSanctuary(p) || Math.abs(p.y - 1.38) > .06) return null;
+  const x = Math.abs(p.x);
+  if (x > 8.65) return null;
+  for (const z of PEW_ROWS) {
+    const front = z - p.z;
+    // From the aisle, keep the hint steady between successive rows.
+    if (x < 2 || x > 8) {
+      if (front >= -1.05 && front <= 1.85) return z;
+    } else if (front >= .75 && front <= 1.85) return z;
+  }
+  return null;
+}

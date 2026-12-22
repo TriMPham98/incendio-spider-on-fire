@@ -64,7 +64,9 @@ assert(pinned.speed > 0, 'released driver should move again');
 
 function checkTraffic(fps) {
   const cars = city.trafficCars.map(car => ({ ...car }));
-  let turned = false, changedLane = false;
+  const approaches = new Set();
+  const point = {};
+  let changedLane = false;
   let stops = 0, departures = 0, longestWait = 0, travel = 0, boxStops = 0;
   for (let frame = 1; frame <= fps * 360; frame++) {
     const t = frame / fps + 1/60;
@@ -72,8 +74,28 @@ function checkTraffic(fps) {
     drive(cars, 1/fps, t);
     for (const c of cars) {
       if (!c.moving) continue;
-      turned ||= !!c.curve;
-      changedLane ||= !c.patrol && Math.abs(c.shift) > 4;
+      if (c.curve) {
+        const oldStreet = c.curve.start - c.dir * 6.5;
+        const offset = (c.curve.lateral - oldStreet) * c.dir;
+        assert(offset >= 7.1, 'right turn started inside the lane divider');
+        approaches.add(c.axis + c.dir);
+      }
+      if (c.pendingTurn != null) {
+        assert(c.turnAt === c.pendingTurn || c.curve, 'driver abandoned a planned turn');
+        if (!c.curve) assert(Math.abs(c.shift) >= c.previousShift, 'driver weaved back across the lane');
+      }
+      c.pendingTurn = c.turnAt;
+      c.previousShift = Math.abs(c.shift || 0);
+      if (c.turnAt != null) {
+        assert.equal(c.signal, 1);
+        changedLane ||= Math.abs(c.shift) > 4;
+      } else if (!c.curve) {
+        roadPose(c, point);
+        const side = c.axis === 'x' ? point.z : point.x;
+        const expected = c.fixed + ((c.patrol ? -4.6 : 0) + c.offset);
+        assert.equal(side, expected, 'through traffic drifted out of its lane');
+        assert.equal(c.signal, 0);
+      }
       const gap = (cars[c.leader].coord - c.coord) * c.dir;
       assert((gap + 400) % 400 >= 6.49);
       travel += c.speed / fps;
@@ -104,7 +126,8 @@ function checkTraffic(fps) {
   // Uneven traffic: nobody shares a pace, and bunches leave open road behind them.
   const gaps = cars.filter(c => c.moving).map(c => ((cars[c.leader].coord - c.coord) * c.dir + 400) % 400);
   assert(Math.min(...gaps) < 10 && Math.max(...gaps) > 50, 'evenly spaced traffic');
-  assert(turned && changedLane);
+  assert.equal(approaches.size, 4, 'right turns from all four directions');
+  assert(changedLane);
   assert(longestWait < 120, 'gridlock');
   console.log({ moving: gaps.length, longestWait: Math.round(longestWait), meanSpeed: +(travel / (gaps.length * 360)).toFixed(2), boxStops });
   assert(stops > 100 && departures > 100);
@@ -134,7 +157,7 @@ for (const hz of [15, 30, 60, 120]) {
     drive([car, leader], 1/hz, 0);
     assert(Math.abs(roadPose(car, point) - prev) < .7 / hz);
   }
-  assert(car.speed > 0 && car.shift > 0);
+  assert(car.speed > 0 && car.shift === 0, 'resumed in another lane');
 }
 
 // Count only the interior batches. A parked car has seats and no driver.

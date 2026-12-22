@@ -29,6 +29,18 @@ import { bindUiSounds, uiSound } from './audio/ui.js';
 import { createCloseAudio } from './world/closeAudio.js';
 
 const titleScreen = document.getElementById('title-screen');
+const pewPrompt = document.getElementById('pew-prompt');
+const pewLabel = pewPrompt.querySelector('span');
+function updatePewPrompt() {
+  const playing = started && !menuScreen?.isOpen && !playerRef.inspecting && Boolean(document.pointerLockElement);
+  const seated = playing && playerRef.reflecting;
+  const visible = playing && (seated || playerRef.canReflect);
+  if (pewPrompt.hidden === visible) pewPrompt.hidden = !visible;
+  document.body.classList.toggle('reflecting', seated);
+  const label = seated ? 'Stand up' : 'Sit and reflect';
+  if (visible && pewLabel.textContent !== label) pewLabel.textContent = label;
+}
+
 const menuBtn = document.getElementById('menu-btn');
 const mpHud = document.getElementById('mp-hud');
 const minimapWrap = document.getElementById('minimap-wrap');
@@ -186,6 +198,7 @@ function frame() {
   suitSettings.tier = tier;
   syncPhotoMode();
   photoMode.update(dt);
+  updatePewPrompt();
   if (paused) {
     // dt 0: graphics-tier changes still apply, nothing advances
     environmentRef.update(0, tier, _envState);
@@ -229,7 +242,7 @@ function frame() {
   multiplayer.update(dt);
   playerTrackerRef.update(dt);
   reticle.update(dt, {
-    visible: started && !playerRef.inspecting && !menuScreen?.isOpen,
+    visible: started && !playerRef.inspecting && !playerRef.reflecting && !menuScreen?.isOpen,
     charId: playerRef.character,
     lock: playerRef.combat.hasLock,
     sweetSpot: playerRef.swing.active && !playerRef.swing.zipping && playerRef.swing.latched ? playerRef.swing.releaseHint : 0,
@@ -240,7 +253,7 @@ function frame() {
   });
   if (started) {
     // "Click to continue" owns the screen until the pointer is captured
-    onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting);
+    onboardingRef.update(dt, Boolean(document.pointerLockElement) && !menuScreen?.isOpen && !playerRef.inspecting && !playerRef.reflecting);
   }
   document.body.classList.toggle('spire-cinema', _envState.spireCinema > 0.5);
   auraEvents.update(dt);

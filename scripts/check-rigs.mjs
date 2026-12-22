@@ -86,6 +86,33 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
     pose({ grounded: true }, 2);
     toes.forEach((toe, i) => assert.ok(toe.quaternion.angleTo(rest[i]) < 0.1, `gwen toes ${i} still curled on the ground`));
   }
+  // Actual skinned contact, including the facade clearance pass. The driver
+  // root alone can be in the correct place while the model floats in front.
+  {
+    const seat = new THREE.Box3(new THREE.Vector3(-2.7, 0, -1.335), new THREE.Vector3(2.7, .55, -.585));
+    seat.pewSeat = true;
+    const back = new THREE.Box3(new THREE.Vector3(-2.7, .52, -1.37), new THREE.Vector3(2.7, 1.18, -1.19));
+    const grid = createColliderGrid([seat, back]);
+    for (let i = 0; i < 120; i++) {
+      animate(rig, 1/60, { time: i/60, charId, grounded: true, hSpeed: 0, tilt: 0, move: MOVE.REFLECT, grid });
+      skin.update(1/60);
+      root.updateMatrixWorld(true);
+    }
+    let thigh = Infinity, sole = Infinity;
+    const v = new THREE.Vector3();
+    for (const mesh of meshes) {
+      const { position, skinIndex } = mesh.geometry.attributes;
+      for (let i = 0; i < position.count; i++) {
+        mesh.localToWorld(mesh.getVertexPosition(i, v));
+        const bone = mesh.skeleton.bones[skinIndex.getX(i)].name;
+        if (/thigh|upleg/i.test(bone) && v.z < seat.max.z && v.z > seat.min.z && Math.abs(v.x) < .19)
+          thigh = Math.min(thigh, v.y);
+        if (/foot|toe/i.test(bone)) sole = Math.min(sole, v.y);
+      }
+    }
+    assert(Math.abs(thigh - seat.max.y) < .025, charId + ' seat contact ' + thigh);
+    assert(Math.abs(sole) < .025, charId + ' seated sole height ' + sole);
+  }
   const anchors = feet.map(() => new THREE.Vector3());
   const knees = feet.map(() => new THREE.Vector3());
   const hips = new THREE.Vector3();

@@ -814,7 +814,7 @@ export function createCity(scene, camera = null) {
       _heroes.push(player.object.position, ...others);
       updateTraffic(dt, tier, _heroes);
       for (const sign of signs) sign.update(time);
-      plaza.update(time, player, tier);
+      plaza.update(time, player, tier, _heroes);
     },
   };
 }

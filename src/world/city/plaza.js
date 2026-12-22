@@ -1,3 +1,4 @@
+import { angel } from './angel.js';
 import { fountain } from './fountain.js';
 import { garden } from './garden.js';
 import { signals } from './traffic.js';
@@ -121,31 +122,7 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles
       for (let i = 0; i < 5; i++) box(x, 0.62, z + 6.18 + i * 0.16, 4, 0.09, 0.14, 0xa56239);
       for (let i = 0; i < 3; i++) box(x, 0.78 + i * 0.18, z + 6.23, 4, 0.145, 0.08, 0x965234);
     }
-    // Carved figures flanking the stairs.
-    const x = s * 15;
-    solid(x, 0.18, 21, 2.2, 2, 2.2, 0xc2b49e);
-    geo(new THREE.CylinderGeometry(0.45, 0.84, 2.5, 9).translate(x, 3.43, 21), 0xede2ce);
-    geo(new THREE.SphereGeometry(0.43, 10, 7).translate(x, 5, 21), 0xfff4df);
-    for (const d of sides) {
-      beam([x, 4.25, 21], [x + d * 0.78, 4, 21.42], 0.2, 0xeee1c8);
-      beam([x + d * 0.78, 4, 21.42], [x + d * 0.91, 4.26, 21.84], 0.13, 0xeee1c8);
-      for (let i = 0; i < 7; i++) {
-        const feather = new THREE.SphereGeometry(1, 8, 6).scale(0.24, 1.26 - i * 0.065, 0.16);
-        feather.rotateZ(-d * (0.62 - i * 0.055));
-        geo(feather.translate(x + d * (1.1 - i * 0.08), 5.04 - i * 0.24, 20.72 - i * 0.035), 0xede0c7);
-      }
-    }
-    for (const [y, h] of [[0.18, 0.22], [1.97, 0.25]]) box(x, y, 21, 2.6, h, 2.6, 0xe3d7bf);
-    geo(new THREE.TorusGeometry(0.59, 0.046, 6, 32).translate(x, 5.06, 20.74), 0xfec568, true);
-    pool(x, 0.2, 22.3, 5, 5, 0xffae54, 0.26);
-  }
-  // Two-tier fountain with arcing jets.
-  for (const [r, y, h, col] of [
-    [4, 0.18, 0.65, 0xd3c6b4],
-
-    [1.6, 2.9, 0.25, 0xfbf3d8],
-  ]) {
-    geo(new THREE.CylinderGeometry(r, r, h, 36).translate(0, y + h / 2, 31), col);
+    angel({ geo, solid, collider, pool }, s * 15, 0.18, 21, 1.18);
   }
   // Bronze paving inlays and underwater lights surround the basin.
   for (const radius of [4.6, 6.9, 7.24]) {
@@ -162,17 +139,8 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles
     if (i % 2 === 0)
       geo(new THREE.SphereGeometry(0.105, 8, 4).translate(x * 3.33, 0.91, 31 + z * 3.33), 0x80dcff, true);
   }
-  for (const [r, y] of [
-    [3.9, 0.84],
-    [1.55, 3.15],
-  ]) {
-    geo(new THREE.TorusGeometry(r, 0.12, 6, 40).rotateX(Math.PI / 2).translate(0, y, 31), 0xfbdeaf);
-  }
-
   pool(0, 0.195, 31, 14, 14, 0x257fff, 0.18);
-  collider(0, 0.18, 31, 7, 0.72, 7);
-  collider(0, 0.9, 31, 1.5, 2.25, 1.5);
-  const updateWater = fountain(scene, geo);
+  const updateWater = fountain(scene, geo, collider);
 
   const props = [];
   const pavementY = (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 40 ? 0.18 : 0.16;
@@ -294,11 +262,11 @@ export function buildPlaza(scene, { box, solid, geo, beam, collider, pool, poles
   const updateSignals = signals(scene, lenses);
   const updateGarden = plantings.finish();
   const updateWalkers = walkers(scene);
-  function update(t, player, tier) {
+  function update(t, player, tier, heroes) {
     updateSignals(t);
     updateWalkers(t, tier, player.object.position);
     updateGarden(tier);
-    updateWater(t, tier);
+    updateWater(t, tier, heroes);
     const pos = player.object.position;
     let dirty = broken.size > 0;
     if (player.combat.active && pos.y < 3) {
