@@ -58,6 +58,17 @@ export function naveDepth(p) {
 // Metres: the bars heroes hang from, the helicopter's thin enough for a hand to close round.
 export const GRIP_RADIUS = 0.03, MAST_ARM_RADIUS = 0.085;
 
+// Where heroes can hang from the helicopter, one each, so this is also how many it carries. `at`: the middle of
+// the bar, metres from the hull's origin (nose +Z, left +X). `yaw`: the way he faces, from the nose toward the left.
+// `style`: how he hangs there (barHang.js).
+export const HELI_SPOTS = [
+  { name: 'nose bar', at: [0, -1.53, 1.0], yaw: 0, style: 'hang' },
+  { name: 'left rail', at: [1.42, -1.5, -0.2], yaw: Math.PI / 2, style: 'lean' },
+  { name: 'right rail', at: [-1.42, -1.5, -0.2], yaw: -Math.PI / 2, style: 'lean' },
+  { name: 'rear bar', at: [0, -1.53, -1.45], yaw: Math.PI, style: 'tuck' },
+  { name: 'tail bar', at: [0, -0.55, -4.75], yaw: 0, style: 'stream' },
+];
+
 // The player stands in the footwell. The seated pose moves the hips back
 // onto the bench while the collision body stays clear of the carved ends.
 export const PEW_ROWS = Array.from({ length: 10 }, (_, i) => 9 - i * 2.9);

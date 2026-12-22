@@ -1408,14 +1408,19 @@ export function animate(rig, dt, s) {
     // hanging under the helicopter: the legs stream back in the wind, never quite together
     const blow = (s.time ?? 0) * 2.1, beat = Math.sin(blow), late = Math.sin(blow - 0.9);
     lArm = rArm = -3.04; lFore = rFore = -0.14;
-    const on = barHang(rig._barT, charId, rig._bar);
+    const spot = s.street?.spot, style = spot?.style;
+    const on = barHang(rig._barT, charId, rig._bar, spot);
+    // the wind comes from the nose, whichever way he faces
+    const back = Math.cos(spot?.yaw ?? 0), aside = Math.sin(spot?.yaw ?? 0) * (1 - on.legs);
+    const far = style === 'stream' ? 0.42 * (1 - on.knees) : 0;
     const mix = (a, b, k) => a + (b - a) * k;
-    lLeg = mix(mix(0.2 + 0.07 * beat, 0.16, on.knees), -1.42, on.legs);
-    rLeg = mix(mix(0.02 + 0.09 * late, 0.1, on.knees), -1.46, on.legs);
+    lLeg = mix(mix(0.2 * back + far + 0.07 * beat, 0.16, on.knees), -1.42, on.legs);
+    rLeg = mix(mix(0.02 * back + far + 0.09 * late, 0.1, on.knees), -1.46, on.legs);
     lKnee = mix(mix(0.5 + 0.1 * late, 1.0, on.knees), 0.06, on.legs);
     rKnee = mix(mix(0.95 + 0.1 * beat, 1.2, on.knees), 0.04, on.legs);
     lFoot = rFoot = 0.35 * on.legs;
-    lLegZ = -0.06 + 0.42 * on.sweep; rLegZ = 0.08 + 0.42 * on.sweep;
+    lLegZ = -0.06 + 0.42 * on.sweep + 0.16 * aside; rLegZ = 0.08 + 0.42 * on.sweep + 0.16 * aside;
+    if (style === 'tuck') { lLegZ += 0.1; rLegZ -= 0.1; } // ankles crossed
     hipsZ = 0.09 * on.sweep; // any further and the wrists cannot follow, and the hands tilt into the bar
     twist = 0.05 * beat; lean = 0.04 + 0.12 * on.lean;
     bodyRoll = on.roll;
@@ -2536,6 +2541,7 @@ function updateContact(rig, dt, s, p) {
       const h = c.hands[i];
       h.kind = bar ? 'bar' : vault ? 'vault' : 'post';
       h.at = s.street.grip;
+      h.along = skid ? s.street.along : null;
       h.turns = skid; // this bar turns with the hero; a traffic bar lies along x
       h.shape = vault ? 'splay' : bar ? 'bar' : 'grip';
       h.radius = skid ? GRIP_RADIUS : MAST_ARM_RADIUS; h.across = 0;

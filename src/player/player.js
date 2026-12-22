@@ -623,6 +623,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       s.sk = r2(swing.skimIntensity);
       s.sv = swing.variant;
     }
+    const heliSpot = heliRide.spot ?? swing.heliSpot; // hanging there, or on the way
+    if (heliSpot) s.hs = heliSpot.index;
     if (moveId) {
       s.mv = moveId;
       s.mu = r3(moveU);
@@ -1133,7 +1135,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (b?.heli) {
       shake = Math.max(shake, 0.1);
       onAuraEvent?.('heli_grab', { pos, charId: skin.wanted || 'incendio' });
-      return heliRide.start();
+      return heliRide.start(b.spot);
     }
     if (b?.spire) {
       let dx = vel.x, dz = vel.z;
@@ -1507,8 +1509,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // X on a roof edge or a fire escape: dive over it and hang upside down on a web stuck to the edge.
   function hangOnLine() {
     if (heliRide.active) {
+      const { spot } = heliRide;
       heliRide.stop();
-      swing.hangFrom(ctx, null, helicopter.heading, helicopter.heading);
+      swing.hangFrom(ctx, null, spot.heading, spot.heading, spot);
       return;
     }
     if (!grounded || perchSpire || combat.active || swing.active || mantleT >= 0 || recoverT > 0 || tumbleT >= 0 || pointWanted) return;
@@ -1540,8 +1543,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Reeled right in: back onto the edge, or the bar. False while someone else is standing there.
   function climbOffLine(hold) {
     if (!hold) {
+      const spot = swing.heliSpot;
       swing.cancel(ctx);
-      heliRide.start();
+      heliRide.start(spot);
       return true;
     }
     const { x, y, z, nx, nz } = hold, ex = x - nx * PERCH_INSET, ez = z - nz * PERCH_INSET;
@@ -2858,7 +2862,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (moveId === MOVE.PERCH && groundBox?.vehicle) {
       facing = lerpAngle(facing, groundBox.vehicle.yaw ?? facing, 1 - Math.exp(-dt * 10));
     } else if (moveId === MOVE.SKID) {
-      facing = lerpAngle(facing, helicopter.heading, 1 - Math.exp(-dt * 14));
+      facing = lerpAngle(facing, heliRide.spot.heading, 1 - Math.exp(-dt * 14));
     } else if (moveId === MOVE.BAR) {
       // Keep facing perpendicular to the bar as orbital velocity reverses.
       facing = lerpAngle(facing, street.state.barDir > 0 ? 0 : Math.PI, 1 - Math.exp(-dt * 24));
@@ -3763,7 +3767,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     rideCam += ((heliRide.active ? 1 : 0) - rideCam) * (1 - Math.exp(-dt * 5));
     if (rideCam > 0.01 && !inspecting) {
       camPivot.y -= 0.9 * rideCam;
-      const room = helicopter.grip.y + 0.35 - camPivot.y;
+      const room = (heliRide.spot ?? helicopter).grip.y + 0.35 - camPivot.y;
       if (heliRide.active && _dir.y > 0.05) want = Math.min(want, Math.max(CAM_MIN_DIST, room / _dir.y));
     }
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);

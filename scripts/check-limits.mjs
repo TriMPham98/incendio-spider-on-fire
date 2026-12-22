@@ -7,7 +7,7 @@ import { animate, BAR_RADIUS, BAR_SWEEP, buildHero, MOVE } from '../src/player/h
 import { createCharacterSkin } from '../src/player/characterRig.js';
 import { HANG_DROP } from '../src/player/heliRide.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
-import { GRIP_RADIUS } from '../src/world/config.js';
+import { GRIP_RADIUS, HELI_SPOTS } from '../src/world/config.js';
 import { LIMITS, measureArm } from '../src/player/armJoints.js';
 
 globalThis.self = globalThis;
@@ -81,6 +81,11 @@ const POSES = {
     frames: 60 * 45, from: 60,
     at: (i) => ({ grounded: false, hSpeed: 12, vz: 12, move: MOVE.SKID, street: { grip: new THREE.Vector3(0, 50 + HANG_DROP, 0), weight: Math.min(1, i / 17) } }),
   },
+  // the bars with a style of their own; the sides are mirror images
+  ...Object.fromEntries([1, 2, 3, 4].map((k) => [`helicopter ${HELI_SPOTS[k].name}`, {
+    frames: 60 * 40, from: 60,
+    at: (i) => ({ grounded: false, hSpeed: 12, vz: 12, move: MOVE.SKID, street: { spot: HELI_SPOTS[k], grip: new THREE.Vector3(0, 50 + HANG_DROP, 0), weight: Math.min(1, i / 17) } }),
+  }])),
   vault: {
     frames: 60, from: 30, ground: true,
     place(i, root) {

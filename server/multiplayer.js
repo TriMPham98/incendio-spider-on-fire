@@ -1,4 +1,4 @@
-import { blocks, WORLD, isInNave } from '../src/world/config.js';
+import { blocks, HELI_SPOTS, WORLD, isInNave } from '../src/world/config.js';
 import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 
@@ -64,6 +64,7 @@ function sanitizeState(raw) {
       }
     }
   }
+  if (Number.isInteger(raw.hs) && raw.hs >= 0 && raw.hs < HELI_SPOTS.length) state.hs = raw.hs; // the bar on the helicopter he has
   if (swinging) {
     state.sh = raw.sh === 0 ? 0 : 1;
     state.pm = Boolean(raw.pm);

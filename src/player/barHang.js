@@ -5,7 +5,12 @@
 //   chalk    one hand to the small of the back for chalk, blown off, back on the bar
 //   lSit     legs raised straight out in front and held, trembling by the end
 //   swing    legs swept from side to side
-// Between them he just hangs. It depends on nothing but the time on the bar, so every machine shows the same.
+// Between them he just hangs. The helicopter's bars each have a style of their own (HELI_SPOTS in config.js):
+//   hang     as above
+//   lean     off one hand, the arm on the tail's side out in the wind
+//   tuck     knees up, ankles crossed
+//   stream   legs blown out behind (hero.js)
+// It depends on nothing but the time on the bar, so every machine shows the same.
 // Sides are box sides like the rig: 0 = the model's right, 1 = its left.
 // ===========================================================================
 
@@ -29,8 +34,7 @@ export function barRest() {
 }
 
 /** Which of them is on at `t` seconds into the hang, and how far in. */
-function actAt(t, charId) {
-  const order = ORDER[charId] ?? ORDER.miles;
+function actAt(t, order) {
   const round = order.reduce((sum, a) => sum + LENGTH[a] + REST, 0);
   let u = t - FIRST;
   if (u < 0) return null;
@@ -51,12 +55,28 @@ function free(out, side, a, b, t) {
   return { arm, off, way };
 }
 
-export function barHang(t, charId, out) {
+// Holding on with one hand leaves only the legs to play with.
+const ONE_HAND = ['swing'];
+
+export function barHang(t, charId, out, spot = null) {
   for (const arm of out.arms) { arm.hold = 1; arm.x = arm.z = arm.y = arm.fore = arm.hand = 0; arm.off = 0; }
   out.pull = out.legs = out.knees = out.sweep = out.lean = out.roll = 0;
   out.look[0] = out.look[1] = 0;
-  const now = actAt(t, charId);
+  const style = spot?.style;
+  const now = actAt(t, style === 'lean' ? ONE_HAND : ORDER[charId] ?? ORDER.miles);
   out.act = now?.act ?? null;
+  if (style === 'tuck') out.knees = 0.75 * smooth(0.4, 1.2, t);
+  if (style === 'lean') {
+    const side = spot.yaw > 0 ? 1 : 0, way = side ? 1 : -1, arm = out.arms[side];
+    arm.hold = 1 - smooth(0.6, 0.6 + LET_GO, t);
+    arm.off = smooth(0.65, 1.4, t);
+    arm.x = 0.1 + 0.05 * Math.sin(t * 2.3);
+    arm.z = way * (0.95 + 0.07 * Math.sin(t * 1.7));
+    arm.fore = -0.3 + 0.06 * Math.sin(t * 2.9);
+    out.roll = way * 0.14 * arm.off;
+    out.look[0] = 0.25 * arm.off; // down at the street
+    out.look[1] = 0.45 * arm.off * Math.sin(t * 0.55);
+  }
   if (!now) return out;
   const { act, u } = now;
   if (act === 'shake') {
@@ -80,12 +100,13 @@ export function barHang(t, charId, out) {
     out.look[0] = 0.22 * off * blow; out.look[1] = way * (0.55 * dip + 0.25 * blow) * off;
   } else if (act === 'pullUp') {
     out.pull = Math.max(0.85 * hump(0.1, 1.0, 1.2, 2.2, u), hump(2.6, 3.5, 5.1, 6.3, u));
-    out.knees = out.pull;
+    out.knees = Math.max(out.knees, out.pull);
     const top = hump(3.4, 3.8, 4.9, 5.3, u);
     out.look[0] = -0.12 * out.pull * (1 - top);
     out.look[1] = 0.65 * top * Math.sin((u - 3.5) * 3.6);
   } else if (act === 'lSit') {
     out.legs = hump(0.1, 1.2, 3.6, 4.7, u);
+    out.knees *= 1 - out.legs;
     out.legs += 0.018 * smooth(2.0, 3.5, u) * out.legs * Math.sin(u * 41);
     out.lean = out.legs;
     out.look[0] = 0.15 * out.legs;

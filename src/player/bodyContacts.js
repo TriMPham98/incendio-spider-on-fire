@@ -881,7 +881,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       into.copy(up).negate();
       v.copy(fwd);
       if (h.kind === 'bar') {
-        if (h.turns) t.addScaledVector(right, side * gripHalf * S);
+        if (h.turns) t.addScaledVector(h.along?.dot(right) > 0.5 ? h.along : right, side * gripHalf * S); // a banked bar, once he faces across it
         else t.x += side * gripHalf * S * Math.sign(fwd.z || 1);
         // Hanging by the fingers: palms forward, hands in line with the arms, all turning with the body.
         // The bar lies in the fingers, so the hand tips forward over it and the wrist hangs close to under it.

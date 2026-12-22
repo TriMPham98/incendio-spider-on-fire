@@ -190,6 +190,14 @@ function otherHeroes() {
   return _others;
 }
 
+// The helicopter's bars the others in the room hang from or are zipping to.
+const _heliClaims = [];
+function heliClaims() {
+  _heliClaims.length = 0;
+  if (multiplayer?.online) for (const r of multiplayer.remotes.values()) if (r.heliSpot !== null) _heliClaims.push({ spot: r.heliSpot, slot: r.slot });
+  return _heliClaims;
+}
+
 function frame() {
   timer.update();
   const dt = Math.min(timer.getDelta(), 0.05);
@@ -220,6 +228,7 @@ function frame() {
   const gameDt = hitStop.step(dt);
   _envState.spireCinema = started ? playerRef.spireCinema : 0;
   _envState.clock = multiplayer.clock;
+  environmentRef.helicopter.slot = multiplayer.self?.slot ?? 0;
   environmentRef.update(dt, tier, _envState);
   cityRef.update(dt, playerRef, tier, otherHeroes());
   pointMemeRef.update(dt);
@@ -530,6 +539,7 @@ async function bootWorld() {
   //   createPlayer(scene, camera, domElement, { colliders }) -> { object: THREE.Object3D, update(dt) }
   const environment = createEnvironment(scene, renderer);
   environmentRef = environment;
+  environment.helicopter.claims = heliClaims;
   titleController?.setProgress(0.28, 'Building Midtown...');
   await yieldFrame();
 

@@ -6,7 +6,8 @@
 
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { createHelicopter, GRIP, ROTOR, ROTOR_RADIUS } from './helicopter.js';
+import { createHelicopter, ROTOR, ROTOR_RADIUS } from './helicopter.js';
+import { HELI_SPOTS } from '../config.js';
 
 const RAYS = 48; // around each beam
 const _from = new THREE.Vector3(), _dir = new THREE.Vector3();
@@ -119,10 +120,10 @@ export const ROOFTOP_LIGHTS = [
 const PITCH = 0.08, BANK = 0.14;
 const _turn = new THREE.Euler(0, 0, 0, 'YXZ'), _hold = new THREE.Vector3();
 
-/** Where the bar under the helicopter is at time `t`. */
-function gripAt(t, out) {
+/** Where the point `at` on the helicopter is at time `t`. */
+function gripAt(t, at, out) {
   const heading = patrol(t, out);
-  out.add(_hold.copy(GRIP).applyEuler(_turn.set(PITCH, heading, BANK)));
+  out.add(_hold.fromArray(at).applyEuler(_turn.set(PITCH, heading, BANK)));
   return heading;
 }
 
@@ -162,14 +163,41 @@ export function createSkyTraffic(scene) {
   const bodyQ = new THREE.Quaternion();
   let t = 0;
 
-  // What a web can catch. `box` stands in for a collider, so the zip treats the bar like the tip of a spire.
-  const grip = new THREE.Vector3(), gripVel = new THREE.Vector3(), ahead = new THREE.Vector3();
+  // What a web can catch. `box` stands in for a collider, so the zip treats a bar like the tip of a spire.
+  const ahead = new THREE.Vector3();
+  const spots = HELI_SPOTS.map(({ name, at, yaw, style }, index) => {
+    const grip = new THREE.Vector3();
+    const spot = {
+      index, name, at, yaw, style, grip,
+      vel: new THREE.Vector3(),
+      along: new THREE.Vector3(1, 0, 0), // the bar's own direction, toward the left hand
+      heading: 0, // the way a hero there faces
+      /** The bar's position `seconds` from now. */
+      gripIn(seconds, out) { gripAt(t + seconds, at, out); return out; },
+    };
+    spot.box = { heli: true, spot, spire: { heli: true }, min: grip, max: grip };
+    return spot;
+  });
   const helicopter = {
     rotor: new THREE.Vector3(), rotorRadius: ROTOR_RADIUS,
-    grip, vel: gripVel, heading: 0, ridden: false,
-    box: { heli: true, spire: { heli: true }, min: grip, max: grip },
-    /** The bar's position `seconds` from now. */
-    gripIn(seconds, out) { gripAt(t + seconds, out); return out; },
+    spots, grip: spots[0].grip, vel: spots[0].vel, heading: 0, ridden: false,
+    /** The spots others hang from or are on their way to: [{ spot, slot }], and this player's own `slot`. */
+    claims: null, slot: 0,
+    /** Nobody else is there or on the way. */
+    isFree(spot) { return !helicopter.claims?.().some((c) => c.spot === spot.index); },
+    /**
+     * `spot` while it is still ours. Two heroes can go for the same one before either hears of the other: every
+     * machine gives it to the lower slot, and the other moves to the nearest free one, or gets null.
+     */
+    keep(spot) {
+      if (!helicopter.claims?.().some((c) => c.spot === spot.index && c.slot < helicopter.slot)) return spot;
+      let best = null, near = Infinity;
+      for (const s of spots) {
+        const d = s.grip.distanceTo(spot.grip);
+        if (s !== spot && d < near && helicopter.isFree(s)) { best = s; near = d; }
+      }
+      return best;
+    },
   };
 
   // With others in the room everyone's helicopter runs on the room's clock. Small gaps are flown off, never jumped.
@@ -202,10 +230,15 @@ export function createSkyTraffic(scene) {
       const heading = patrol(t, chopperPos);
       heli.group.position.copy(chopperPos);
       heli.group.rotation.set(PITCH, heading, BANK);
-      helicopter.heading = gripAt(t, grip);
+      helicopter.heading = heading;
+      for (const s of spots) {
+        gripAt(t, s.at, s.grip);
+        gripAt(t + 0.05, s.at, ahead);
+        s.vel.subVectors(ahead, s.grip).divideScalar(0.05);
+        s.along.set(Math.cos(s.yaw), 0, -Math.sin(s.yaw)).applyEuler(heli.group.rotation);
+        s.heading = heading + s.yaw;
+      }
       helicopter.rotor.copy(ROTOR).applyEuler(heli.group.rotation).add(chopperPos);
-      gripAt(t + 0.05, ahead);
-      gripVel.subVectors(ahead, grip).divideScalar(0.05);
       heli.mainRotor.rotation.y += dt * 26;
       heli.tailRotor.rotation.y += dt * 34;
 
