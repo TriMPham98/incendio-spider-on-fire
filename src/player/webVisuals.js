@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { getSplatTextures } from './webSplatTexture.js';
+import { getSplatTextures, getWrapTexture } from './webSplatTexture.js';
+import { spireWrapGeometry } from './spireWrap.js';
 
 // ===========================================================================
 // Realistic Spider-Silk Web Rendering System
@@ -739,6 +740,7 @@ const SPLAT_VERT = /* glsl */ `
   uniform vec4 uBounds; // surface extent in the splat's own plane: min x, max x, min y, max y
   uniform float uSpin;
   uniform float uMirror;
+  uniform float uWrap; // 1 on a spire, where the mesh already has the shape and uv runs around and down
 
   varying vec2 vPlane;
   varying vec3 vWorldPos;
@@ -747,6 +749,7 @@ const SPLAT_VERT = /* glsl */ `
   void main() {
     float c = cos(uSpin), s = sin(uSpin);
     vPlane = mat2(c, s, -s, c) * position.xy * vec2(uMirror, 1.0) / ${(SPLAT_SIZE / 2).toFixed(4)};
+    if (uWrap > 0.5) vPlane = vec2(uv.x * uMirror + uSpin / 6.2831853, uv.y);
 
     // Past the edge of the wall or roof the silk folds over it instead of hanging in the air
     vec3 p = position;
@@ -768,13 +771,14 @@ const SPLAT_FRAG = /* glsl */ `
   uniform vec3 uBaseColor;
   uniform float uGrow;
   uniform float uOpacity;
+  uniform float uWrap;
 
   varying vec2 vPlane;
   varying vec3 vWorldPos;
   varying float vFogDepth;
 
   void main() {
-    vec2 uv = vPlane * 0.5 + 0.5;
+    vec2 uv = uWrap > 0.5 ? vPlane : vPlane * 0.5 + 0.5;
     vec4 web = texture2D(uMap, uv);
 
     // Tangent frame from derivatives, so it stays right on the folded part
@@ -789,7 +793,7 @@ const SPLAT_FRAG = /* glsl */ `
     vec3 B = normalize((dpy * dux.x - dpx * duy.x) * flip + vec3(1e-9));
 
     // Fluid runs outward from the impact
-    float r = length(vPlane);
+    float r = uWrap > 0.5 ? vPlane.y : length(vPlane);
     float reveal = 1.0 - smoothstep(uGrow - 0.12, uGrow + 0.02, r);
     float silk = clamp(web.r * 1.15, 0.0, 1.0) * reveal;
     float shadow = web.a * 0.5 * reveal;
@@ -821,11 +825,13 @@ const SPLAT_FRAG = /* glsl */ `
 
 /**
  * `grid` (colliderGrid) lets splats sit square on the surface they hit and fold over its edges.
+ * On the crown of a spire they wrap the ball and run down the shaft.
  * Without it they stay flat and face the given normal.
  */
 export function createWebSplatPool(scene, poolSize = 6, grid = null) {
   const quadGeo = new THREE.PlaneGeometry(SPLAT_SIZE, SPLAT_SIZE, 32, 32);
   const textures = getSplatTextures();
+  const wrapTexture = getWrapTexture();
 
   const slots = [];
   const _n = new THREE.Vector3();
@@ -853,6 +859,7 @@ export function createWebSplatPool(scene, poolSize = 6, grid = null) {
         uBounds: { value: new THREE.Vector4(-1e3, 1e3, -1e3, 1e3) },
         uSpin: { value: 0.0 },
         uMirror: { value: 1.0 },
+        uWrap: { value: 0.0 },
         uGrow: { value: 1.0 },
         uOpacity: { value: 0.0 },
       },
@@ -926,6 +933,12 @@ export function createWebSplatPool(scene, poolSize = 6, grid = null) {
     return true;
   }
 
+  // The spire whose crown is at `pos`, if any
+  function crownAt(pos) {
+    const sp = solidAt(pos, 0.12)?.spire;
+    return sp?.shaft && pos.y > sp.orbY && Math.hypot(pos.x - sp.x, pos.z - sp.z) < sp.orbR ? sp : null;
+  }
+
   let cursor = 0;
 
   /**
@@ -942,19 +955,28 @@ export function createWebSplatPool(scene, poolSize = 6, grid = null) {
     else _n.set(0, 1, 0);
 
     s.mesh.position.copy(pos);
-    if (!grid || !seat(s, scale, loose)) {
+    const spire = grid && crownAt(pos);
+    s.mesh.geometry = spire ? spireWrapGeometry(spire) : quadGeo;
+    s.mat.uniforms.uWrap.value = spire ? 1 : 0;
+    if (spire) {
+      s.mesh.position.set(spire.x, spire.orbY, spire.z);
+      _t.set(1, 0, 0);
+      _b.set(0, 1, 0);
+      _n.set(0, 0, 1);
+      s.mat.uniforms.uBounds.value.set(-1e3, 1e3, -1e3, 1e3);
+    } else if (!grid || !seat(s, scale, loose)) {
       _t.set(0, 1, 0);
       if (Math.abs(_n.y) > 0.92) _t.set(1, 0, 0);
       _t.addScaledVector(_n, -_t.dot(_n)).normalize();
       _b.crossVectors(_n, _t);
       s.mat.uniforms.uBounds.value.set(-1e3, 1e3, -1e3, 1e3);
     }
-    s.mesh.position.addScaledVector(_n, SPLAT_LIFT);
+    if (!spire) s.mesh.position.addScaledVector(_n, SPLAT_LIFT);
     s.mesh.quaternion.setFromRotationMatrix(_m.makeBasis(_t, _b, _n));
-    s.mesh.scale.setScalar(scale);
+    s.mesh.scale.setScalar(spire ? 1 : scale);
 
     const u = s.mat.uniforms;
-    u.uMap.value = textures[Math.floor(Math.random() * textures.length)];
+    u.uMap.value = spire ? wrapTexture : textures[Math.floor(Math.random() * textures.length)];
     u.uSpin.value = Math.random() * Math.PI * 2;
     u.uMirror.value = Math.random() < 0.5 ? -1 : 1;
     u.uBaseColor.value.set(st.baseColor[0], st.baseColor[1], st.baseColor[2]);

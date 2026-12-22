@@ -1,3 +1,4 @@
+import { pewSit, sitRest } from './pewSit.js';
 import { STRIKE } from './footfalls.js';
 import { poseSegment } from './motionCurve.js';
 import * as THREE from 'three';
@@ -143,7 +144,8 @@ export function buildHero(palette = null) {
 //   perch / hang: the LEDGE_POSES / HANGS entry being held, or null; lip: the ledge under a perch (ledge.js);
 //   perchHeel: rad the heels come up further; hangW: how far the hang has blended in
 //   hangAnchor, lineRadius: what the web hung from is stuck to, and how thick it is
-//   hands: shape (handPoses.js); kind: 'wall' | 'side' | 'ground' | 'lip' | 'touch' | 'knee' | 'line' | null surface under the palm;
+//   seated, sit: resting in a pew, and how (pewSit.js), or null
+//   hands: shape (handPoses.js); kind: 'sit' | 'wall' | 'side' | 'ground' | 'lip' | 'touch' | 'knee' | 'line' | null surface under the palm;
 //   radius, across: of the bar a 'bar' hand closes round, and how slantwise it lies in the palm; pull: 0..1 how far he has pulled himself up to it
 //   at: where on it ('lip': metres from the middle, 'touch': [that, metres past the lip], 'knee': which, 'line': height)
 function restContact() {
@@ -151,6 +153,7 @@ function restContact() {
   return {
     mode: 'ground', pull: 0, stance: null, stand: 0, settle: false, crouch: 0, perch: null, perchHeel: 0, lip: null, hang: null, hangW: 0, hangAnchor: null, lineRadius: 0, w: 0,
     wallYaw: null, wallRunSide: 0, kneeOut: 0.95, pointToe: 0,
+    seated: false, sit: null,
     feet: [1, 1], flat: [1, 1], toeOff: [0, 0], footLift: [0, 0], clear: [0, 0],
     hands: [hand(), hand()],
   };
@@ -172,7 +175,7 @@ const TAU = Math.PI * 2;
 export const BAR_SWEEP = 2 * Math.PI + 0.62; // release on the rising tangent
 export const BAR_RADIUS = 1.2; // m from the bar to the middle of the body
 // Vertical driver offsets measured from the skinned thighs to the .55 m seat.
-const SEAT_BOB = { miles: -.323, gwen: -.32, peter: -.397, noir: -.345, prowler: -.40 };
+const SEAT_BOB = { miles: -.3, gwen: -.31, peter: -.39, noir: -.349, prowler: -.40 };
 export const MOVE = { NONE: 0, RUN_LEFT: 1, RUN_RIGHT: 2, MANTLE: 3, ROLL: 4, SLIDE: 5, ABSORB: 6, RECOVER: 7, RUN_UP: 8, PERCH: 9, HANG: 10, CHARGE: 11, VAULT: 12, POLE_L: 13, POLE_R: 14, BAR: 15, ALIGHT: 16, SKID: 17, POST: 18, REFLECT: 19 };
 export const ROLL_TIME = 0.55;
 
@@ -545,6 +548,8 @@ export function animate(rig, dt, s) {
   }
   rig._barT = move === MOVE.SKID ? (rig._barT ?? 0) + dt : 0; // s hanging from the helicopter
   if (move === MOVE.SKID) rig._bar ??= barRest();
+  rig._sitT = move === MOVE.REFLECT ? (rig._sitT ?? 0) + dt : 0; // s in a pew
+  if (move === MOVE.REFLECT) rig._sit ??= sitRest();
   rig._wasGrounded = s.grounded;
   rig._prevVy = vy;
   const landDecay = moving && s.grounded && move === MOVE.NONE ? 8.2 : 5.2;
@@ -1671,18 +1676,19 @@ export function animate(rig, dt, s) {
     w = ap.w + (ap.diveW - ap.w) * diveW + 2.5 * spreadW;
     z = ap.z + (ap.diveZ - ap.z) * diveW + 0.10 * spreadW - 0.1 * falling * (1 - spreadW); // loose limbs overshoot
   } else if (move === MOVE.REFLECT) {
-    // Rest on the forward half of the seat, elbows near the knees.
-    hipsPZ = charId === 'noir' || charId === 'prowler' ? -.74 : -.79;
-    bob = SEAT_BOB[charId] ?? -.30;
-    lean = .22 - .015 * rig.breath;
-    headX = .19 + .025 * rig.breath;
+    // Feet and hands are placed by bodyContacts.js; these angles only bring the limbs near
+    const sit = pewSit(rig._sitT, charId, rig.breath, rig._sit);
+    hipsPZ = -sit.slide; hipsPX = sit.shift;
+    bob = (SEAT_BOB[charId] ?? -.30) + sit.rise;
+    lean = sit.lean; twist = sit.twist; torsoZ = sit.roll;
+    [headX, headY, headZ] = sit.look;
     lLeg = rLeg = -1.37;
-    lLegY = -.13; rLegY = .13;
+    lLegZ = -.2; rLegZ = .2;
     lKnee = rKnee = 1.25;
     lFoot = rFoot = .12;
-    lArm = rArm = -.12;
-    lArmZ = -.09; rArmZ = .09;
-    lFore = rFore = -1.04;
+    lArm = rArm = -.45 - .4 * Math.max(0, lean);
+    lArmZ = -.14; rArmZ = .14;
+    lFore = rFore = -.95;
     w = 12; z = .92;
   } else if (move === MOVE.PERCH) {
     // low on a ledge over the city. Feet and hands are placed by bodyContacts.js
@@ -2342,6 +2348,7 @@ function updateContact(rig, dt, s, p) {
   const onGround = s.grounded && !s.swinging && !s.climbing && !wallRun && !tumbling;
   c.grid = s.grid;
   c.seated = p.move === MOVE.REFLECT;
+  c.sit = c.seated ? rig._sit : null;
   c.platform = s.platform;
   c.mode = s.climbing ? 'wall' : wallRun ? 'wallrun' : onGround ? 'ground' : null;
   c.wallRunSide = p.move === MOVE.RUN_LEFT ? 1 : p.move === MOVE.RUN_RIGHT ? -1 : 0;
@@ -2467,7 +2474,13 @@ function updateContact(rig, dt, s, p) {
   // the hand holding the web line reaches along it (bodyContacts.js)
   c.webHand = (s.swinging || s.tetherRun) && !s.zipping && s.anchor && !c.hang && !p.atkSpec ? (s.swingHand === 0 ? 0 : 1) : -1;
   c.webAnchor = c.webHand >= 0 ? s.anchor : null;
-  if (c.perch) {
+  if (c.sit) {
+    c.hands.forEach((h, i) => {
+      const { from, to, k } = c.sit.hands[i];
+      h.kind = 'sit'; h.w = c.sit.w;
+      h.shape = (k > 0.5 ? to : from).shape;
+    });
+  } else if (c.perch) {
     c.hands.forEach((h, i) => {
       const rest = c.perch.hands[i];
       if (!rest) { h.shape = 'loose'; return; }

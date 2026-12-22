@@ -139,7 +139,7 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
   function pinnacle(x, y, z, radius, h, perchable = false) {
     const orbR = Math.min(0.19, radius * 0.4);
     const perchY = y + h + orbR * 0.87; // the soles stand astride the crown of the orb
-    const spireInfo = perchable ? { x, y: perchY, z, radius: orbR, tipBox: null, orbY: y + h, orbR, orbSeg: ORB_SEG } : null;
+    const spireInfo = perchable ? { x, y: perchY, z, radius: orbR, tipBox: null, orbY: y + h, orbR, orbSeg: ORB_SEG, shaft: { r: 0, slope: radius / h, rib: 0 } } : null;
     for (let i = 0; i < 3; i++) {
       const w = 1.4 * radius * (1 - (i + 0.5) / 3);
       const sy = y + (i * h) / 3;
@@ -261,7 +261,7 @@ export function buildCathedral(scene, { box, inlay, solid, geo, beam, collider, 
       inset(48.69, 0.18, 4.36, 0.045, 0xffcf7a, true);
     }
     // Follow the spire in short steps, no wider than the tower so a climber can pass the eaves.
-    const towerSpire = { x, y: 63.165, z: 12, radius: 0.19, tipBox: null, orbY: 63, orbR: 0.19, orbSeg: ORB_SEG };
+    const towerSpire = { x, y: 63.165, z: 12, radius: 0.19, tipBox: null, orbY: 63, orbR: 0.19, orbSeg: ORB_SEG, shaft: { r: 0, slope: 0.17, rib: 0.115 } };
     for (let i = 0; i < 20; i++) {
       const w = 2 * Math.min(3.8, (25 - i * 1.25) * 0.17);
       const sy = 38 + i * 1.25;

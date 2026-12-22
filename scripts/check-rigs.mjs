@@ -22,7 +22,8 @@ globalThis.fetch = async request => {
   return new Response(await readFile(new URL('../public' + url.pathname, import.meta.url)));
 };
 
-for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
+// Usage: npm run check:rigs [-- miles,gwen]
+for (const charId of process.argv[2]?.split(',') ?? ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
   const rig = buildHero(), root = new THREE.Group();
   root.add(rig.group);
   let skin;
@@ -98,8 +99,9 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
       skin.update(1/60);
       root.updateMatrixWorld(true);
     }
-    let thigh = Infinity, sole = Infinity;
     const v = new THREE.Vector3();
+    const contact = () => {
+    let thigh = Infinity, sole = Infinity;
     for (const mesh of meshes) {
       const { position, skinIndex } = mesh.geometry.attributes;
       for (let i = 0; i < position.count; i++) {
@@ -110,8 +112,42 @@ for (const charId of ['miles', 'gwen', 'peter', 'noir', 'prowler']) {
         if (/foot|toe/i.test(bone)) sole = Math.min(sole, v.y);
       }
     }
+      return { thigh, sole };
+    };
+    const { thigh, sole } = contact();
     assert(Math.abs(thigh - seat.max.y) < .025, charId + ' seat contact ' + thigh);
     assert(Math.abs(sole) < .025, charId + ' seated sole height ' + sole);
+    const cloth = () => { // how far any of the coat or cape is inside the bench, or hangs down in front of it
+      let deep = 0;
+      for (const mesh of meshes) {
+        const { position, skinIndex, skinWeight } = mesh.geometry.attributes;
+        for (let i = 0; i < position.count; i++) {
+          if (!/^coat|cape/i.test(mesh.skeleton.bones[skinIndex.getX(i)].name) || skinWeight.getX(i) < .6) continue;
+          mesh.localToWorld(mesh.getVertexPosition(i, v));
+          if (v.z > seat.min.z) deep = Math.max(deep, seat.max.y - v.y);
+        }
+      }
+      return deep;
+    };
+    // A long sit: he stays on the bench through every idle act, and no hand jumps
+    const acts = new Set(), hands = skin.arms.map(() => new THREE.Vector3());
+    for (let i = 120; i < 60 * 62; i++) {
+      animate(rig, 1/60, { time: i/60, charId, grounded: true, hSpeed: 0, tilt: 0, move: MOVE.REFLECT, grid });
+      skin.update(1/60);
+      root.updateMatrixWorld(true);
+      acts.add(rig._sit.act);
+      skin.arms.forEach(({ end }, k) => {
+        end.getWorldPosition(v);
+        if (i > 120) assert(v.distanceTo(hands[k]) < .07, `${charId} hand ${k} jumps ${v.distanceTo(hands[k])} m in ${rig._sit.act}`);
+        hands[k].copy(v);
+      });
+      if (i % 60) continue;
+      assert(cloth() < .06, `${charId} coat through the bench in ${rig._sit.act}: ${cloth()}`);
+      const now = contact();
+      assert(Math.abs(now.thigh - seat.max.y) < .07, `${charId} off the seat in ${rig._sit.act}: ${now.thigh}`);
+      assert(Math.abs(now.sole) < .025, `${charId} feet off the floor in ${rig._sit.act}: ${now.sole}`);
+    }
+    assert(acts.size >= 5, charId + ' sat still: ' + [...acts]);
   }
   const anchors = feet.map(() => new THREE.Vector3());
   const knees = feet.map(() => new THREE.Vector3());

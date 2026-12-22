@@ -837,7 +837,7 @@ function attach(rig, model, cfg) {
         leader.getWorldQuaternion(_q).multiply(offset);
         bone.quaternion.copy(bone.parent.getWorldQuaternion(_qf)).invert().multiply(_q);
       }
-      cloth?.update(dt, contacts.scale, rig.contact.mode === 'ground' ? contacts.floor : -Infinity, contacts.wall, contacts.ledge);
+      cloth?.update(dt, contacts.scale, rig.contact.mode === 'ground' ? contacts.floor : -Infinity, contacts.wall, contacts.ledge, contacts.seat);
     },
   };
 }

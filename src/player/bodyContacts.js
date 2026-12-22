@@ -21,6 +21,8 @@ const GRIP_WIDER = 0.07; // m each hand holds a bar further out than its shoulde
 const BAR_TIP = 0.14; // how far a hand tips forward over the bar it hangs from
 const PULL_BACK = 0.19; // m behind the bar the chest passes on the way up
 const PULL_UP = 0.64; // of the arm's length taken up at the top of a pull-up
+const PEW_DEPTH = 0.605; // m from the front of a pew's seat to its back rest (cathedral.js)
+const PEW_END = 0.2; // m its carved ends take from either side of the seat, and room for the cloth
 const HAND_PAD = 0.03; // half-thickness of a hand
 const BINS = 7;
 const LINE_END = 0.02; // m past the middle of the lower fist: the web ends inside it, with nothing sticking out
@@ -240,6 +242,13 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     leg.flat = leg.end.getWorldQuaternion(new THREE.Quaternion()); // bind pose stands flat
     leg.len = leg.upper.getWorldPosition(new THREE.Vector3()).distanceTo(leg.lower.getWorldPosition(v))
       + leg.lower.getWorldPosition(v).distanceTo(leg.end.getWorldPosition(t));
+    // how far the skin of the thigh stands in front of the bone, where a hand rests on it
+    const hipAt = leg.upper.getWorldPosition(new THREE.Vector3()), kneeAt = leg.lower.getWorldPosition(new THREE.Vector3());
+    const fronts = samples.filter((s) => s.bone === leg.upper || (under(s.bone, leg.upper) && !under(s.bone, leg.lower))).flatMap(({ p }) => {
+      const f = (hipAt.y - p.y) / (hipAt.y - kneeAt.y);
+      return f > 0.5 && f < 0.9 ? [p.z - hipAt.z - (kneeAt.z - hipAt.z) * f] : [];
+    }).sort((a, b) => a - b);
+    leg.front = fronts[Math.floor(fronts.length * 0.93)] ?? 0.08;
     leg.lock = new THREE.Vector3();
     leg.planted = false;
     leg.step = -1; // 0..1 through a settling step
@@ -498,12 +507,25 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
           const yaw = standing ? leg.yaw : Math.atan2(fwd.x, fwd.z);
           _wq.premultiply(_dq.setFromAxisAngle(_pole.set(Math.cos(yaw), 0, -Math.sin(yaw)), leg.heel));
         }
+        if (c.sit) { // turned out, perhaps up on the ball
+          const yaw = (i === 0 ? -1 : 1) * c.sit.feet[i][2];
+          _wq.premultiply(_dq.setFromAxisAngle(up, yaw));
+          _wq.premultiply(_dq.setFromAxisAngle(_pole.copy(right).applyAxisAngle(up, yaw), c.sit.heel[i]));
+        }
         q.slerp(_wq, w * (c.flat[i] ?? 1));
         setWorldQuat(leg.end, q);
       }
       const low = soleLow(leg) - rootPos.y;
       const target = leg.target ??= new THREE.Vector3();
       pos(leg.end, target);
+      if (c.sit) {
+        const [x, z] = c.sit.feet[i];
+        v.copy(rootPos).addScaledVector(right, (i === 0 ? -x : x) * S).addScaledVector(fwd, z * S);
+        target.x += (v.x - target.x) * c.sit.w;
+        target.z += (v.z - target.z) * c.sit.w;
+        // the ball stays where it is as the heel comes up
+        if (leg.ball) target.addScaledVector(fwd, (leg.ball[0] * (1 - Math.cos(c.sit.heel[i])) + leg.ball[1] * Math.sin(c.sit.heel[i])) * S);
+      }
       const hip = pos(leg.upper, _A);
       const L = leg.len * S * 0.995;
       // a planted foot that would need a very long leg is not on the ground yet
@@ -512,6 +534,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       if (w > 0) target.y -= low > 0 ? low * w : 0;
       const clear = c.clear[i] * S * (1 - w);
       if (low < clear) target.y += clear - low;
+      if (c.sit) target.y += c.sit.lift[i] * S;
       if (standing) {
         target.x += (leg.lock.x - target.x) * c.stand;
         target.z += (leg.lock.z - target.z) * c.stand;
@@ -548,8 +571,10 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       hint.copy(fwd).addScaledVector(right, (leg === legs[0] ? -1 : 1) * (0.25 + (c.perch ? 14 : 6) * c.crouch));
       if (c.perch) hint.copy(lipDir).addScaledVector(up, 1.5)
         .addScaledVector(lipRight, (leg === legs[0] ? -1 : 1) * c.perch.open * 1.1);
-      solveLimb(leg, leg.target, hint, null, c.perch ? c.stand : 0);
-      if (c.perch) alignHinge(leg, 1, c.stand);
+      if (c.sit) hint.copy(fwd).add(up).addScaledVector(right, (leg === legs[0] ? -1 : 1) * c.sit.knee);
+      const guided = c.perch ? c.stand : c.sit ? c.sit.w : 0;
+      solveLimb(leg, leg.target, hint, null, guided);
+      if (guided > 0) alignHinge(leg, 1, guided);
       setWorldQuat(leg.end, leg.q);
       bendToes(leg, c.toeOff[legs.indexOf(leg)], dt, S);
     }
@@ -975,6 +1000,55 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     setWorldQuat(arm.end, keep.slerp(q, h.w));
   }
 
+  // Where one of the resting places of pewSit.js has the palm, and how it turns the hand.
+  const _spot = new THREE.Vector3(), _dirs = new THREE.Vector3(), _tilt = new THREE.Quaternion();
+  function seatDir([x, y, z], out, to) {
+    return to.copy(right).multiplyScalar(x * out).addScaledVector(up, y).addScaledVector(fwd, z);
+  }
+  function sitSpot(place, i, S, to) {
+    const out = i === 0 ? -1 : 1;
+    if (place.on === 'thigh') {
+      const leg = legs[i];
+      to.lerpVectors(pos(leg.upper, _A), pos(leg.lower, _B), place.f);
+      to.addScaledVector(up, leg.front * S);
+    } else if (place.on === 'knees') to.addVectors(pos(legs[0].lower, _A), pos(legs[1].lower, _B)).multiplyScalar(0.5);
+    else if (place.on === 'head') to.copy(headCenter).applyMatrix4(headBone.matrixWorld);
+    else if (place.on === 'hand') sitSpot(rig.contact.sit.hands[1 - i].to, 1 - i, S, to);
+    else to.copy(rootPos);
+    return to.addScaledVector(seatDir(place.p, out, _dirs), S);
+  }
+  const sitTurn = (place, i, to) => {
+    const out = i === 0 ? -1 : 1;
+    seatDir(place.into, out, into).normalize(); seatDir(place.along, out, v);
+    if (place.on === 'thigh' && place.f < 1) { // flat on the slope of the leg
+      _dirs.subVectors(pos(legs[i].lower, _B), pos(legs[i].upper, _A)).projectOnPlane(right).normalize();
+      _tilt.setFromUnitVectors(fwd, _dirs);
+      into.applyQuaternion(_tilt); v.applyQuaternion(_tilt);
+    }
+    return palmToSurface(arms[i].hand, into, v, to);
+  };
+  const _spot2 = new THREE.Vector3(), _turn2 = new THREE.Quaternion();
+  function handAtRest(arm, i, h, S) {
+    const { from, to, k } = rig.contact.sit.hands[i], out = i === 0 ? -1 : 1;
+    sitSpot(from, i, S, _spot);
+    sitTurn(from, i, q);
+    seatDir(from.elbow, out, hint);
+    if (k > 0) {
+      _spot.lerp(sitSpot(to, i, S, _spot2), k).addScaledVector(up, 0.16 * k * (1 - k) * S).addScaledVector(fwd, 0.4 * k * (1 - k) * S);
+      if (to.on === 'seat' || to.on === 'head') _spot.addScaledVector(right, out * 0.9 * k * (1 - k) * S); // round the side, not through the ribs
+      q.slerp(sitTurn(to, i, _turn2), k);
+      hint.lerp(seatDir(to.elbow, out, v), k);
+    }
+    keep.copy(quat(arm.end, keep)).slerp(q, h.w);
+    // from the palm back to the wrist
+    _spot.addScaledVector(v.copy(arm.hand.along).applyQuaternion(keep), -arm.palmLen * S)
+      .addScaledVector(v.copy(arm.hand.palm).applyQuaternion(keep), -HAND_PAD * S);
+    const wrist = arm.target ??= new THREE.Vector3();
+    wrist.lerpVectors(pos(arm.end, _C), _spot, h.w);
+    solveLimb(arm, wrist, hint, null, h.w);
+    setWorldQuat(arm.end, keep);
+  }
+
   // forearm laid over a knee, the hand hanging off the far side of it
   function handOnKnee(arm, i, h, S) {
     quat(arm.end, keep);
@@ -1169,13 +1243,26 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     ...arms.map(arm => ({ bone: arm.upper, radius: 0.12 })),
   ];
   const nearby = [], bounds = new THREE.Box3(), correction = new THREE.Vector3();
+  const seat = { dir: new THREE.Vector3(), top: 0, lid: 0, eased: 0, front: 0, back: 0, left: 0, right: 0 };
   function clearFacade(c, dt, S) {
+    contact.seat = null;
     if (!c.grid?.queryAABB || c.perch) { correction.set(0, 0, 0); return; }
     bounds.min.copy(rootPos).addScalar(-1.4 * S);
     bounds.max.copy(rootPos).addScalar(1.4 * S);
     bounds.max.y += S;
     c.grid.queryAABB(bounds, nearby);
     correction.multiplyScalar(Math.exp(-dt * 16));
+    const pew = c.seated && nearby.find((b) => b.pewSeat && b.distanceToPoint(rootPos) < 1);
+    if (pew) {
+      const front = Math.max(fwd.x * pew.min.x, fwd.x * pew.max.x) + Math.max(fwd.z * pew.min.z, fwd.z * pew.max.z);
+      seat.dir.copy(fwd); seat.top = pew.max.y; seat.front = front; seat.back = front - PEW_DEPTH;
+      seat.lid = rootPos.y + (seat.top - rootPos.y) * clamp((c.sit?.w ?? 1) * 1.6, 0, 1);
+      seat.eased = smooth(0.8, 1.6, rig._sitT ?? 2);
+      const rx = fwd.z, rz = -fwd.x; // to his left
+      seat.left = Math.min(rx * pew.min.x, rx * pew.max.x) + Math.min(rz * pew.min.z, rz * pew.max.z) + PEW_END;
+      seat.right = Math.max(rx * pew.min.x, rx * pew.max.x) + Math.max(rz * pew.min.z, rz * pew.max.z) - PEW_END;
+    }
+    contact.seat = pew ? seat : null;
     for (const { min, max, pewSeat } of nearby) {
       // The seated pelvis rests over the slab. Keep the back and ends solid.
       if (pewSeat && c.seated) continue;
@@ -1226,7 +1313,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     setWorldQuat(arm.end, keep);
   }
 
-  return {
+  const contact = {
     // The displayed legs can trail the IK solution during a rapid transition.
     // Lift the skeleton only by the remaining sole penetration, without moving
     // the physical player or feeding the correction into the next solve.
@@ -1252,6 +1339,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       p.lerp(v.copy(tail).applyMatrix4((g.parent ?? g).matrixWorld), c.hangW);
       return c.hangW;
     },
+    seat: null, // the pew being sat in: { dir: the way it faces, top, front and back along dir, left and right across it, lid: what holds the cloth up, rising to the top as he sits, eased: 0..1 settled }, so cloth lies on it
     ledge: null, // the ledge being perched on (ledge.js), so cloth hangs over its edges
     wall: null, // { point, normal } when clinging/running on a wall, so cloth stays outside it
     update(dt) {
@@ -1322,6 +1410,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
         else if (h.kind === 'lip') handOnLip(arms[i], i, h, S);
         else if (h.kind === 'touch') handTrailing(arms[i], i, h, S);
         else if (h.kind === 'knee') handOnKnee(arms[i], i, h, S);
+        else if (h.kind === 'sit') handAtRest(arms[i], i, h, S);
         else if (h.kind === 'wall' && h.w > 0.01) handOnWall(arms[i], i, h, S);
         else if (h.kind && h.w > 0.01) handOnSurface(arms[i], i, h, S);
         else {
@@ -1329,11 +1418,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
           if (!h.aim) handOffBody(arms[i], S);
         }
         if (h.kind === 'wall') clearHand(arms[i], rig.gait.limbs[i], S);
-        if (h.w > 0.01 && (h.kind === 'wall' || h.kind === 'touch' || h.kind === 'knee' || h.kind === 'post' || h.kind === 'vault')) {
+        if (h.w > 0.01 && (h.kind === 'wall' || h.kind === 'touch' || h.kind === 'knee' || h.kind === 'sit' || h.kind === 'post' || h.kind === 'vault')) {
           alignContactArm(arms[i], h.w);
         }
       }
       if (c.mode === 'hang') onLine(Math.max(...c.hang.grip) + LINE_END, S, tail).applyMatrix4(_tailM.copy(root.matrixWorld).invert());
     },
   };
+  return contact;
 }

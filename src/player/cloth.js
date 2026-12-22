@@ -213,6 +213,21 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     if (on > 0) p.y = Math.max(p.y, base.y + ((top - base.y) * (on + Math.max(past, FACE))) / on);
   }
 
+  // In a pew the cloth lies on the bench, behind the hips, between the back rest and the carved ends. As he sits
+  // down the hem is still in front of the bench: it is gathered up and swept back with him, not left to hang there.
+  // Once he has settled, what has no room behind him may lie beside the thighs, up to the front edge.
+  function onSeat({ p, base }, hips, S, seat) {
+    const y = seat.lid + LIE * 0.5 * S;
+    if (p.y < y + 0.1) p.addScaledVector(seat.dir, Math.min(0, hips + Math.max(0, seat.front - 0.04 - hips) * seat.eased - p.dot(seat.dir)));
+    if (p.y < seat.top + 0.7) p.addScaledVector(seat.dir, Math.max(0, seat.back + 0.03 - p.dot(seat.dir)));
+    _axis2.set(seat.dir.z, 0, -seat.dir.x);
+    const across = p.dot(_axis2);
+    p.addScaledVector(_axis2, clamp(across, seat.left, seat.right) - across);
+    // a heavy hem that meets the carved end folds down on the bench, it does not stand up against it
+    if (cfg.sheet && base.y < y + 0.2 * S) p.y += (Math.min(p.y, y + 0.03 * S) - p.y) * seat.eased;
+    p.y = Math.max(p.y, y);
+  }
+
   // Cloth hangs around the finial of a spire, not through it.
   function offOrb(p, { spireX, spireZ, orbY, orbR }) {
     const dx = p.x - spireX, dy = p.y - orbY, dz = p.z - spireZ, d = Math.hypot(dx, dy, dz), r = orbR + 0.04;
@@ -301,7 +316,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
     }
   }
 
-  function step(S, floor, share, wall, ledge, sheltered, airborneCoat) {
+  function step(S, floor, share, wall, ledge, sheltered, airborneCoat, seat) {
     if (ledge && !sheltered) blow(ledge);
     for (const ch of list) {
       walk(ch, S, (s, axis, rq, len) => {
@@ -365,6 +380,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             if (ledge.spire) offOrb(s.p, ledge);
           }
           else if (s.p.y < floor + LIE * S) s.p.y = floor + LIE * S;
+          if (seat) onSeat(s, ch[0].base.dot(seat.dir), S, seat);
           if (wall) {
             const dist = _b.copy(s.p).sub(wall.point).dot(wall.normal);
             if (dist < 0) s.p.addScaledVector(wall.normal, -dist);
@@ -375,8 +391,8 @@ export function createCloth({ chains, meshes, legs, cfg }) {
   }
 
   return {
-    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null; ledge: see ledge.js. */
-    update(dt, S, floor, wall = null, ledge = null) {
+    /** S: world scale of the rig; floor: ground height, or -Infinity off the ground; wall: { point, normal } or null; ledge: see ledge.js; seat: see bodyContacts.js. */
+    update(dt, S, floor, wall = null, ledge = null, seat = null) {
       if (!list.length) return;
       const clearance = floor + LIE * S;
       const top = list[0][0].bone.parent;
@@ -423,7 +439,7 @@ export function createCloth({ chains, meshes, legs, cfg }) {
             if (i === 0) _c.add(move);
             for (const ch of list) for (const s of ch) { s.p.add(_c); s.prev.add(_c); }
           }
-          step(S, floor, share, wall, ledge, sheltered, airborneCoat);
+          step(S, floor, share, wall, ledge, sheltered, airborneCoat, seat);
           if (rest > 0) for (const ch of list) for (const s of ch) s.p.lerp(s.prev, rest);
         }
         acc -= n * STEP;
@@ -447,6 +463,10 @@ export function createCloth({ chains, meshes, legs, cfg }) {
               _b.copy(s.p).sub(s.base).setLength(len);
               s.p.copy(s.base).add(_b);
             }
+          }
+          if (seat) for (let k = 0; k < 3; k++) { // as above, for the bench
+            onSeat(s, ch[0].base.dot(seat.dir), S, seat);
+            s.p.sub(s.base).setLength(len).add(s.base);
           }
           _b.copy(s.p).sub(s.base).normalize();
           _q.setFromUnitVectors(axis, _b).multiply(rq);
