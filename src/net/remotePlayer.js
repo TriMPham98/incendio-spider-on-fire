@@ -282,6 +282,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
 
   const sling = { a: new THREE.Vector3(), b: new THREE.Vector3(), load: 0 };
   let slinging = false;
+  let vault = 0; // which way over a car (vaultTricks.js)
   let hasState = false;
   let look = null;
   const _look = new THREE.Vector3();
@@ -341,7 +342,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   let lastAttachCount = -1;
   let time = 0;
   let sincePacket = 0;
-  const ride = { grip: helicopter?.grip, weight: 0 }; // hanging from the helicopter
+  const ride = { grip: null, along: null, spot: null, weight: 0 }; // hanging from the helicopter
+  let heliSpot = null; // the bar on it this hero has, or is on the way to
 
   function applyState(s) {
     if (!s) return;
@@ -400,8 +402,13 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const move = s.mv || MOVE.NONE;
     if (move === MOVE.ROLL || move === MOVE.MANTLE || move === MOVE.OVERHANG || move === MOVE.ALIGHT) {
       moveClock.sync(s.mu || 0, move !== moveId || dist > 20);
+    } else if (move === MOVE.VAULT) { // flips, so smooth between packets as well
+      const id = s.vk || 0;
+      moveClock.sync(s.mu || 0, move !== moveId || id !== vault || (s.mu || 0) < moveU - 0.4 || dist > 20);
+      vault = id;
     } else moveU = s.mu || 0;
     moveId = move;
+    heliSpot = helicopter?.spots[s.hs] ?? null;
     steer = s.st || 0;
     recoil = s.rc || 0;
     recoilSide = s.rs || 0;
@@ -498,17 +505,20 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     curPos.y += (predY - curPos.y) * kPos;
     curPos.z += (predZ - curPos.z) * kPos;
     // Both machines fly the helicopter on one clock, so hang from the one on this screen, not from a late packet
-    const riding = helicopter && moveId === MOVE.SKID;
+    const riding = heliSpot && moveId === MOVE.SKID;
     ride.weight = riding ? Math.min(1, ride.weight + dt * 4) : 0;
     if (riding) {
-      _ridePos.copy(helicopter.grip).y -= HANG_DROP;
+      ride.spot = heliSpot;
+      ride.grip = heliSpot.grip;
+      ride.along = heliSpot.along;
+      _ridePos.copy(heliSpot.grip).y -= HANG_DROP;
       curPos.lerp(_ridePos, ride.weight);
-    } else if (helicopter && swinging && moveId === MOVE.HANG && finalAnchor.distanceTo(helicopter.grip) < 8) {
+    } else if (heliSpot && swinging && moveId === MOVE.HANG) {
       // the same for one let down from it on a web
-      curPos.copy(targetPos).sub(finalAnchor).add(helicopter.grip);
+      curPos.copy(targetPos).sub(finalAnchor).add(heliSpot.grip);
       targetPos.copy(curPos);
-      anchor.copy(helicopter.grip);
-      finalAnchor.copy(helicopter.grip);
+      anchor.copy(heliSpot.grip);
+      finalAnchor.copy(heliSpot.grip);
     }
     root.position.copy(curPos);
 
@@ -531,7 +541,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const hSpeed = Math.hypot(vel.x, vel.z);
     const isWallRun = moveId === MOVE.RUN_UP || moveId === MOVE.RUN_LEFT || moveId === MOVE.RUN_RIGHT;
     const runSpeed = isWallRun ? Math.hypot(hSpeed, vel.y) : hSpeed;
-    let desiredFacing = riding ? helicopter.heading : targetFacing;
+    let desiredFacing = riding ? heliSpot.heading : targetFacing;
     if (pointing && !swinging && !climbing && hSpeed < 3) {
       desiredFacing = pointYaw(curPos, pointTarget, pointTwo ? pointTarget2 : null, targetFacing);
     }
@@ -556,6 +566,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     }
 
     if (moveId === MOVE.ROLL) moveU = moveClock.advance(dt, ROLL_TIME);
+    else if (moveId === MOVE.VAULT) moveU = moveClock.advance(dt, 0.7);
     else if (moveId === MOVE.MANTLE) moveU = moveClock.advance(dt, 0.22); // typical mantle length
     else if (moveId === MOVE.OVERHANG) moveU = moveClock.advance(dt, 0.75);
     else if (moveId === MOVE.ALIGHT) moveU = moveClock.advance(dt, 0.4);
@@ -632,6 +643,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         jump: jumpState,
         move: moveId,
         moveU,
+        vault,
         charId: skin.wanted,
       });
       skin.update(poseTime, distance);
@@ -770,6 +782,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     /** World point this hero should glance at, or null. */
     setLook(p) { look = p ? _look.copy(p) : null; },
     get facing() { return facing; },
+    /** Index in HELI_SPOTS of the bar this hero has or is zipping to, or null. */
+    get heliSpot() { return heliSpot?.index ?? null; },
     get character() { return skin.wanted; },
     update,
     dispose,

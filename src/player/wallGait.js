@@ -17,7 +17,7 @@ const PIVOT_LAG = 0.16; // m from where the turn will carry its home at which a 
 const PIVOT_RATE = 7; // 1/s: pace of those steps, quick enough that no limb is left out to the side
 const TURN_EASE = 4.5; // 1/s: how fast the rest of a turn runs out (the roll spring in hero.js)
 const HAND_X = 0.44, HAND_Y = 0.55; // m a hand keeps outside the middle line and above the body centre in a turn
-const FOOT_X = 0.12, FOOT_Y = 0.65; // same for a foot, below the centre
+const FOOT_X = 0.12, FOOT_Y = 0.88; // same for a foot, below the centre
 const HAND_OUT = 0.46, FOOT_OUT = 0.26; // m at most out from the middle line in a turn: arms and legs flung wider read as a frog
 const GATHER = 14; // 1/s: how quickly a hold beyond that is drawn in
 const CARRY = 25; // 1/s: how quickly a hold gives way at that edge
@@ -30,7 +30,7 @@ const SEARCH = 0.1, SEARCH_STEPS = 12; // m per step, steps back toward the body
 const EDGE = 0.05; // m a palm or toe keeps inside the edge it found
 const SIDE_HAND = 0.35; // m from the middle line to each hand in a sideways crawl (prevents arm crossover)
 const SIDE_FOOT = 0.32; // m from the middle line to each foot in a sideways crawl (prevents leg crossover)
-const HAND_LEAD = 0.07; // m farther ahead the hands work on the move, so they let go beside the shoulder and never trail at the waist; the feet as much lower, so the knees stay in under the hips
+const HAND_LEAD = 0.07; // m farther ahead the hands work on the move, so they let go beside the shoulder and never trail at the waist; the feet work higher too, so each stride passes through the resting pose: one leg long, the other knee drawn up beside the hip
 const CENTRE = 1; // height of the body centre the figure rolls about
 
 // [across, up] from the feet, rhythm offset, diagonal pair. Order: armL, armR, legL, legR (box sides).
@@ -201,7 +201,7 @@ export function createWallGait() {
         const wide = l.isHand ? SIDE_HAND : SIDE_FOOT;
         const bx = (base + (Math.max(base, wide) - base) * spread) * l.side * sc;
         // and the hands reach higher, so the one the body closes on never folds up under its own shoulder
-        const by = (l.isHand ? (opts?.handY ?? l.y) + 0.24 * spread * spread + lead : (opts?.footY ?? l.y) - lead);
+        const by = (l.isHand ? (opts?.handY ?? l.y) + 0.24 * spread * spread + lead : (opts?.footY ?? l.y) + 0.02 * (lead / HAND_LEAD) * (1 - spread));
         const y = (by - CENTRE) * sc;
         l.home.copy(root).addScaledVector(rightR, bx).addScaledVector(upR, y);
         l.home.y += CENTRE;

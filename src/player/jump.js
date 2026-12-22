@@ -19,12 +19,16 @@ const COYOTE_TIME = 0.14;
 const BUFFER_TIME = 0.15;
 const CHAIN_WINDOW = 0.48;
 const CHARGE_GRACE = 0.12;   // s quick tap coil before visible charge begins (no speed penalty)
+const MIN_COIL = 0.11;       // s a standing hero bends the knees before any jump; a run-up needs none
+const STANDING = 2;          // m/s
+const TAP_COIL = 0.6;        // how deep that bend goes, against a full charge of 1
 const CHARGE_TIME = 0.58;    // s after grace to reach full super-jump charge (total ~0.70 s)
 const CHARGE_TRICK_MIN = 0.28; // charge level at which the hero fires their signature super-leap
 const WALL_KICK_DIST = 1.05; // raycast reach from center (RADIUS 0.4 + 0.65m margin)
 const WALL_KICK_CD = 0.22;
 const MAX_AIR_REDIRECT_CAP = 52;
 const SPRING_OUT = 1.4; // m/s off the wall in a boost, just enough to keep the limbs out of it
+const HOP_DROP = 1.5; // m below the takeoff at which a jump off the ground has become a fall
 const LEAP_OUT = 8.5, LEAP_UP = 7.5; // m/s off a ledge
 
 const _probeOrigin = new THREE.Vector3();
@@ -74,6 +78,7 @@ export function createJump({
   let chargeTimer = 0;
   let chargeNotifiedStart = false;
   let chargeNotifiedFull = false;
+  let hopY = Infinity; // height a jump off the ground left from, until something else takes over
   let groundJumpAir = false; // true during a terrestrial jump arc for crisp apex hang & descent
 
   // Rhythm chain state (escalates 0 -> 1 -> 2 -> 3 on chained landings)
@@ -131,6 +136,9 @@ export function createJump({
     }
   }
 
+  const hopping = y => y > hopY - HOP_DROP;
+  const trickPlaying = () => Boolean(trickSpec) && trickElapsed < trickSpec.duration;
+
   function clearTrick() {
     trickId = null;
     trickSpec = null;
@@ -157,9 +165,9 @@ export function createJump({
   // Visual crouch coil 0..1 (begins gently during the 120ms tap grace so even taps show athletic coil).
   function chargeVisual() {
     if (!charging) return 0;
-    if (chargeTimer <= CHARGE_GRACE) return (chargeTimer / CHARGE_GRACE) * 0.24;
+    if (chargeTimer <= CHARGE_GRACE) return Math.min(1, chargeTimer / MIN_COIL) * TAP_COIL;
     const r = Math.min(1, (chargeTimer - CHARGE_GRACE) / CHARGE_TIME);
-    return 0.24 + 0.76 * (1 - Math.pow(1 - r, 1.35));
+    return TAP_COIL + (1 - TAP_COIL) * (1 - Math.pow(1 - r, 1.35));
   }
 
   function reset() {
@@ -172,6 +180,7 @@ export function createJump({
     hasLastWall = false;
     sameWallUsed = false;
     groundJumpAir = false;
+    hopY = Infinity;
     clearCharge();
     chain = 0;
     chainTimer = 0;
@@ -196,6 +205,7 @@ export function createJump({
     coyoteTimer = 0;
     bufferTimer = 0;
     groundJumpAir = false;
+    hopY = Infinity;
     clearCharge();
     if (preserveFlow !== null) jumpedThisAir = preserveFlow;
     clearTrick();
@@ -234,31 +244,25 @@ export function createJump({
     return bestHit;
   }
 
-  // Each chain opens with a vault, then an airborne trick and a big finish.
-  // Use the airborne trick by default, even without a nearby collider.
-  function sprintTrickIndex(pos, vel, moveDir, pool) {
+  // The first jump of a run is a plain stride leap: fit its arc to what lies ahead.
+  function fitTakeoff(pos, vel, moveDir) {
     const speed = Math.hypot(vel.x, vel.z);
     _fwd.set(vel.x / speed, 0, vel.z / speed);
-    if (_fwd.dot(moveDir) < 0.94) return 1;
+    if (_fwd.dot(moveDir) < 0.94) return;
 
     _probeOrigin.copy(pos).y += 0.56;
     const obstacle = grid.raycast(_probeOrigin, _fwd, 6);
     if (obstacle) {
       const rise = obstacle.box.max.y - pos.y;
-      if (rise > 1.8) return 1;
       // Keep a lower, quicker arc when there's room to clear the leading edge.
-      if (obstacle.distance > 1.4 + rise * speed / 9 && speed <= 16) vel.y = 10.8;
-      return 0;
+      if (rise <= 1.8 && obstacle.distance > 1.4 + rise * speed / 9 && speed <= 16) vel.y = 10.8;
+      return;
     }
 
-    if (pos.y < 3) return 1;
+    if (pos.y <= 6) return;
     _probeDir.set(0, -1, 0);
     _probeOrigin.copy(pos).addScaledVector(_fwd, 3).y += 0.3;
-    if (grid.raycast(_probeOrigin, _probeDir, 2.5)) return 1;
-
-    // A running leap into open air gets a trick even across a wide avenue.
-    if (pos.y > 6) assistRoofGap(pos, vel, speed);
-    return pool.length - 1;
+    if (!grid.raycast(_probeOrigin, _probeDir, 2.5)) assistRoofGap(pos, vel, speed);
   }
 
   function assistRoofGap(pos, vel, speed) {
@@ -303,6 +307,7 @@ export function createJump({
     clearCharge();
     jumpedThisAir = true;
     groundJumpAir = true;
+    hopY = pos.y;
 
     const hSpeed = Math.hypot(vel.x, vel.z);
     // Cap physical velocity boost at 2.2 steps so chain 3+ stays crisp & controllable while rotating fresh tricks
@@ -331,23 +336,22 @@ export function createJump({
     holdTimer = isCharged ? profile.holdDuration * 0.65 : profile.holdDuration;
     floatTimer = isCharged ? profile.airFloatDuration * 0.55 : 0;
 
-    const parkour = sprint && hasInput && hSpeed >= 5 && !isCharged && !fromRoll;
-    const pool = profile.chainTricks;
-    const entry = parkour ? sprintTrickIndex(pos, vel, moveDir, pool) : 0;
+    if (chain === 0 && sprint && hasInput && hSpeed >= 5 && !isCharged) fitTakeoff(pos, vel, moveDir);
+    // Nobody somersaults from cold. A landing or a roll feeds the next jump, so the tricks build:
+    // stride leap, vault, flip, and the twisting one last.
+    // The last takes a run to get round.
+    const pool = hSpeed < 6 ? profile.chainTricks.slice(0, -1) : profile.chainTricks;
     let chosenId;
     if (isCharged && profile.chargeTrick) {
       chosenId = profile.chargeTrick;
     } else if (chain >= 1) {
       chosenId = pool[(chainTrickStep - 1) % pool.length];
-    } else if (parkour) {
-      chosenId = pool[entry];
-      chainTrickStep = entry + 1; // the next linked jump continues the sequence
     } else {
       const lead = hSpeed > 2 && rightAhead != null ? Number(rightAhead) : hopIdx;
       chosenId = profile.groundHops[lead];
       hopIdx = 1 - lead;
     }
-    startTrick(chosenId, isCharged ? charge >= 0.72 : parkour || chain >= 2);
+    startTrick(chosenId, isCharged ? charge >= 0.72 : chain >= 2);
 
     _burstPos.set(pos.x, pos.y + 0.08, pos.z);
     if (isCharged) {
@@ -443,6 +447,7 @@ export function createJump({
     vel.z = vz;
     vel.y = Math.max(vel.y * 0.25, profile.wallKickVy);
 
+    hopY = Infinity;
     wallKickCd = WALL_KICK_CD;
     holdTimer = profile.holdDuration * 0.85;
     floatTimer = 0;
@@ -678,6 +683,7 @@ export function createJump({
       holdTimer = 0;
       floatTimer = 0;
       groundJumpAir = false;
+      hopY = Infinity;
       hasLastWall = false;
       sameWallUsed = false;
       if (trickSpec) clearTrick();
@@ -702,7 +708,7 @@ export function createJump({
         const pwr = chargePower();
         chargedLaunch = pwr >= CHARGE_TRICK_MIN;
         jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge: pwr });
-      } else if (!spaceHeld) {
+      } else if (!spaceHeld && (chargeTimer >= MIN_COIL || Math.hypot(vel.x, vel.z) > STANDING)) {
         const pwr = chargePower();
         chargedLaunch = pwr >= CHARGE_TRICK_MIN;
         jumped = doGroundJump(pos, vel, moveDir, hasInput, sprint, rightAhead, { charge: pwr });
@@ -725,7 +731,9 @@ export function createJump({
         // Instant launch on: flow-chain bounce, coyote-time edge save, perch takeoff, roll-jump,
         // pre-landing buffered jump (!jumpPressed while landing), or tap without hold (!spaceHeld).
         // Fresh Space press held on flat ground enters quick takeoff coil -> hold-to-charge super-jump.
-        const canCharge = grounded && jumpPressed && Boolean(spaceHeld) && chainTimer <= 0 && !fromPerch && !fromRoll;
+        // From a standstill even a tap has to bend the knees first.
+        const standing = Math.hypot(vel.x, vel.z) <= STANDING;
+        const canCharge = grounded && jumpPressed && (Boolean(spaceHeld) || standing) && chainTimer <= 0 && !fromPerch && !fromRoll;
         if (canCharge) {
           charging = true;
           chargeTimer = 0;
@@ -766,7 +774,11 @@ export function createJump({
       // Only tuck-accelerate flips/spins, never ground/charge jump arcs
       const spinBoost = trickSpec.kind === 'ground' || trickSpec.kind === 'charge' ? 0 : 0.24 * tuck;
       trickElapsed += dt * (1 + spinBoost);
-      if (trickElapsed >= trickSpec.duration) clearTrick();
+      if (trickElapsed >= trickSpec.duration) {
+        // Coming back down to the ground he left, he keeps his feet under him until they touch.
+        if (hopping(pos.y)) trickElapsed = trickSpec.duration;
+        else clearTrick();
+      }
     }
 
     // Compute dynamic gravity scale: crisp apex hang + snappy terrestrial descent,
@@ -858,7 +870,7 @@ export function createJump({
       airLabel: profile.airLabel,
       airReady: airJumpsLeft > 0,
       chain,
-      charging: charging && chargeTimer > CHARGE_GRACE * 0.5,
+      charging: charging && chargeTimer > CHARGE_GRACE,
       charge: chargeRaw(),
       activeTrick: trickSpec?.label ?? null,
       callout: calloutTimer > 0 ? calloutText : '',
@@ -866,22 +878,23 @@ export function createJump({
   }
 
   return {
-    startContact(label) {
+    startContact(label, level = 1) {
       onSwingOrClimbReset(true);
       wasGrounded = false;
       calloutText = label;
       calloutTimer = 0.8;
-      audio.jump?.(currentCharId(), 'chain', { chainLevel: 1 });
-      onFovKick?.(3);
+      audio.jump?.(currentCharId(), 'chain', { chainLevel: Math.min(3, level) });
+      onFovKick?.(Math.min(6, 2.4 + 0.6 * level));
     },
-    launchContact() {
+    launchContact(big = true, y = Infinity) {
       const pool = getJumpProfile(currentCharId()).chainTricks;
-      startTrick(pool.at(-1), true);
+      startTrick(big ? pool.at(-1) : pool[0], true);
       groundJumpAir = true;
+      hopY = y;
       onFovKick?.(5);
     },
     manualTrick(index) {
-      if (trickSpec) return false;
+      if (trickPlaying()) return false;
       const profile = getJumpProfile(currentCharId());
       const pool = profile.manualTricks ?? profile.chainTricks;
       // No direction held: work through the pool, starting with the forward trick.
@@ -904,7 +917,8 @@ export function createJump({
     reset,
     getJumpState,
     getHudInfo,
-    get active() { return Boolean(trickSpec); },
+    hopping,
+    get active() { return trickPlaying(); },
     get charging() { return charging; },
     get charge() { return chargeRaw(); },
     get chargeVisual() { return chargeVisual(); },

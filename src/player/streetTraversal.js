@@ -1,10 +1,24 @@
 import { Box3, Vector3, MathUtils } from 'three';
 import { BAR_RADIUS, BAR_SWEEP, MOVE } from './hero.js';
 import { GRAVITY } from './physics.js';
+import { VAULTS, pickVault, vaultCode } from './vaultTricks.js';
+import { carCabin } from '../world/city/carShape.js';
+
+const COMBO_TIME = 1.7; // s on foot between two cars before the run of tricks is over
+const COMBO_PACE = 0.7, COMBO_TOP = 16; // m/s each linked car adds, and the most it leads to
+const STANCE = 0.1, ROLL_OUT = 0.2; // s from landing on a foot to pushing off it, and from hands to feet to the push
+const HOPS = [1, 1.2, 1.45, 1.75];
+const LEAP_TIME = 1.25, LEAP_TOP = 27; // s in the air and m/s on the way at most
+const LEAP_GAIN = 1.45; // and how much faster than the run one push can make him, on top of the speed of the car he pushes off
+const LINK_FALL = 17; // m/s^2 on the way up to a roof: a little lighter than a plain jump, for the time to turn over
+const VAULT_PACE = 10; // m/s he throws himself at a car with, at least: any slower and he hangs in the air
+const PRESS = 0.1, PRESS_TIME = 0.08; // share of the pace given up as the weight comes onto the car, and for how long (s)
+const VAULT_AIM = 1.3; // m to the side a vault may pull him, to go over the roof and not past it
+const LINK_AIM = 2.2; // m to the side the flight may be bent to come down on the next roof
 
 // The collision solver owns position. Even during a hand-supported move, an
 // intervening wall can stop the body and break the grip.
-export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl }) {
+export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl, getCharId = () => 'peter', onVault = null, onTouch = null }) {
   const origin = new Vector3(), dir = new Vector3(), target = new Vector3();
   const grip = new Vector3(), takeoff = new Vector3();
   let reachTime = 0, spinTime = 0, tapSpin = false;
@@ -12,9 +26,21 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
   let side = 0, radius = 0, angle = 0, rise = 0, startY = 0;
   let automatic = false, closeStart = false, sweep = 0;
   let vehicle = null, barPole = null;
+  // over a car: s until the near edge, pace upward at the start and off the hands, sideways m/s until the edge
+  let enterT = 0, liftV = 0, popV = 0, trick = 'speed', frame = 0;
+  let riseT = 0, plantT = 0, cabinEnd = 0, bonnet = 0, touched = false; // s until a hand or foot is on the roof and until the roof ends, m down to the bonnet
+  let slip = 0; // m to his left on the way up to the car
+  let other = false; // this trick is off the left leg
+  let overCar = null, onFoot = false; // ends on a foot on the car, ready to push off again
+  const cabin = new Box3(), foot = new Vector3();
+  // from one car to another in the air, and what the hands are leaving behind
+  let flying = false, lastHands = 0, lastCar = null;
+  const lastGrips = [new Vector3(), new Vector3()], heading = new Vector3();
+  let combo = 0, comboT = 0; // cars cleared in this run, s left to reach the next
   // A release aimed at the next mast arm flies to it and catches it without
   // a second press: { p, x, y, z, sign, t }.
   let chain = null;
+  let linkBox = null; // roof being vaulted
   const posts = [];
   function solidPost(x, z, low, high, r) {
     const box = new Box3(new Vector3(x - r, low, z - r), new Vector3(x + r, high, z + r));
@@ -32,7 +58,9 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
       if (!car.hidden && car.roof?.intersectsBox(bounds)) out.push(car.roof);
     }
   }
-  const state = { grip, move: 0, u: 0, weight: 0 };
+  const grips = [new Vector3(), new Vector3()]; // where each hand goes on a vault, model right first
+  const near = [];
+  const state = { grip, grips, move: 0, u: 0, weight: 0, vault: 0, hands: 1, sink: 0 }; // sink: m the body is drawn below the box of the car, down to its real bonnet
 
   function cancel() {
     chain = null;
@@ -42,12 +70,198 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
     vehicle = null;
   }
 
-  function begin(kind, seconds, label) {
+  function begin(kind, seconds, label, level = 1) {
     move = kind;
     elapsed = 0;
     duration = seconds;
     startY = pos.y;
-    jumpCtrl.startContact(label);
+    jumpCtrl.startContact(label, level);
+  }
+
+  // Over a roof whose near edge is `enter` s away and far edge `exit`. With a hand down: up onto it, a pop off it
+  // and down past the far side. Without: one clean arc from edge to edge.
+  function beginVault(enter, exit, label = null) {
+    enterT = Math.max(enter - frame - 0.43 * PRESS * PRESS_TIME, 0.08); // up there a frame early: the body moves along before it moves up
+    let seconds = Math.max(exit + 0.04, enterT + 0.24);
+    onFoot = false;
+    slip = 0;
+    // The box he clears is as high as the roof all along the car, but only the cabin is really there.
+    overCar = vehicle ?? linkBox.car ?? null;
+    plantT = enterT + 0.07;
+    cabinEnd = seconds;
+    bonnet = 0;
+    if (overCar?.size) {
+      const low = carCabin(overCar, cabin);
+      const vx = dir.x * speed - (vehicle?.vx ?? 0), vz = dir.z * speed - (vehicle?.vz ?? 0);
+      if (Math.abs(dir.x * Math.sin(overCar.yaw ?? 0) + dir.z * Math.cos(overCar.yaw ?? 0)) > 0.8) {
+        const left = ((cabin.min.x + cabin.max.x) / 2 - pos.x) * dir.z - ((cabin.min.z + cabin.max.z) / 2 - pos.z) * dir.x;
+        const half = (Math.abs(dir.z) * (cabin.max.x - cabin.min.x) + Math.abs(dir.x) * (cabin.max.z - cabin.min.z)) / 2;
+        slip = Math.sign(left) * Math.max(0, Math.abs(left) - Math.max(0, half - 0.3));
+        if (Math.abs(slip) > VAULT_AIM) slip = 0;
+      }
+      const ox = pos.x + dir.z * slip, oz = pos.z - dir.x * slip;
+      let a = -Infinity, b = Infinity;
+      for (const [o, v, lo, hi] of [[ox, vx, cabin.min.x - 0.1, cabin.max.x + 0.1], [oz, vz, cabin.min.z - 0.1, cabin.max.z + 0.1]]) {
+        if (Math.abs(v) < 0.5) { if (o < lo || o > hi) b = -Infinity; continue; }
+        a = Math.max(a, ((v > 0 ? lo : hi) - o) / v);
+        b = Math.min(b, ((v > 0 ? hi : lo) - o) / v);
+      }
+      if (b > a && b > enterT) {
+        const v = Math.hypot(vx, vz);
+        plantT = MathUtils.clamp(a + 0.45 / v, enterT + 0.02, Math.max(enterT + 0.02, b - 0.1 / v));
+        cabinEnd = b;
+        const lengthwise = Math.abs(vx * Math.sin(overCar.yaw ?? 0) + vz * Math.cos(overCar.yaw ?? 0)) > 0.8 * v;
+        if (lengthwise) { // the legs come through, down onto the far end of the car
+          onFoot = true;
+          bonnet = low;
+          seconds = plantT + MathUtils.clamp(exit - 0.4 / v - plantT, 0.1, ROLL_OUT);
+          cabinEnd = Math.min(b, seconds - 0.04);
+        } else seconds = Math.max(seconds, plantT + 0.16);
+        grip.set(ox + vx * plantT, linkBox.max.y, oz + vz * plantT);
+        cabin.clampPoint(grip, grip);
+      }
+    }
+    touched = false;
+    const arc = rise / plantT + 0.5 * LINK_FALL * plantT; // m/s upward that lands both feet on the roof
+    const lands = arc * enterT - 0.5 * LINK_FALL * enterT * enterT >= rise;
+    trick = pickVault(getCharId(), 0, plantT, speed);
+    if (combo % 2) trick = trick === 'speed' ? 'slide' : 'speed';
+    combo++;
+    comboT = COMBO_TIME;
+    flying = false;
+    lastHands = 0;
+    other = false;
+    state.vault = vaultCode(trick);
+    if (VAULTS[trick].hands && !lands) { // too close for one arc: up first, then along to the roof
+      riseT = enterT;
+      liftV = rise / enterT + 0.5 * LINK_FALL * enterT;
+      popV = onFoot ? 0.8 : MathUtils.clamp(liftV - LINK_FALL * enterT, 1.1, 3.4);
+    } else {
+      riseT = plantT;
+      liftV = arc;
+      popV = onFoot ? 0.8 : 2.2;
+    }
+    begin(MOVE.VAULT, seconds, combo > 1 ? `${VAULTS[trick].label} x${combo}` : label ?? VAULTS[trick].label, combo);
+    onVault?.(combo, trick);
+  }
+
+  // How far along a flight of `T` s he is at `t`, in seconds at full pace.
+  const paceSum = (t, T) => t - PRESS * PRESS_TIME * (Math.tanh(t / PRESS_TIME) + Math.tanh((t - T) / PRESS_TIME) + Math.tanh(T / PRESS_TIME));
+  const _middle = new Vector3();
+
+  const vaultHeight = (t) => {
+    if (t < riseT) return startY + liftV * t - 0.5 * LINK_FALL * t * t;
+    if (t < plantT) return startY + rise + 0.5 * LINK_FALL * (t - riseT) * (plantT - t);
+    const s = t - plantT; // the push
+    return startY + rise + popV * s * (1 - s / (duration - plantT));
+  };
+
+  // Off the roof he is touching and straight on to another one ahead: one arc from contact to contact.
+  // `from` is the car he is on.
+  function tryLink(from, input) {
+    const base = Math.max(speed, Math.min(COMBO_TOP, speed + COMBO_PACE));
+    const ahead = [], under = from?.vehicle;
+    const carried = under ? Math.max(0, under.vx * input.x + under.vz * input.z) : 0;
+    const consider = (box, car) => {
+      if (box === from || !car) return;
+      const lift = box.max.y - pos.y;
+      if (lift < -2.2 || lift > 2) return;
+      const low = carCabin(car, cabin);
+      // a little way onto the cabin, from the side he comes from
+      const cx = (cabin.min.x + cabin.max.x) / 2, cz = (cabin.min.z + cabin.max.z) / 2;
+      const hx = (cabin.max.x - cabin.min.x) / 2, hz = (cabin.max.z - cabin.min.z) / 2;
+      const half = Math.min(hx / Math.max(0.01, Math.abs(input.x)), hz / Math.max(0.01, Math.abs(input.z)));
+      const dx = cx - input.x * Math.max(0, half - 0.4) - pos.x, dz = cz - input.z * Math.max(0, half - 0.4) - pos.z;
+      const along = dx * input.x + dz * input.z, left = dx * input.z - dz * input.x;
+      const wide = Math.max(0, Math.abs(input.z) * hx + Math.abs(input.x) * hz - 0.2);
+      const off = Math.sign(left) * Math.max(0, Math.abs(left) - wide);
+      if (along < 2 || along > 40 || Math.abs(off) > LINK_AIM) return;
+      const vx = box.vehicle?.vx ?? 0, vz = box.vehicle?.vz ?? 0;
+      ahead.push({ box, car, low, lift, off, along, closing: vx * input.x + vz * input.z, vx, vz });
+    };
+    for (const car of trafficCars) if (car.roof && !car.hidden) consider(car.roof, car);
+    grid.nearby(pos.x, pos.z, 40, near);
+    for (const box of near) if (box.parked) consider(box, box.car);
+    ahead.sort((a, b) => a.along - b.along);
+    const next = ahead[0]; // always the next car, never over one
+    if (!next) return false;
+    // The further it is the faster he goes, so that he is never long in the air.
+    let t = next.along / (base - next.closing);
+    if (!(t > 0) || t > LEAP_TIME) t = LEAP_TIME;
+    if (next.along / t + next.closing > Math.min(LEAP_TOP, base * LEAP_GAIN + carried)) return false;
+    // A higher hop, and slower across, where a flat one would run into something.
+    for (const high of HOPS) {
+      const time = Math.max(0.36, t) * high;
+      if (time > LEAP_TIME || (high > 1 && next.along / time + next.closing < base * 0.45)) break;
+      const lift = next.lift / time + 0.5 * LINK_FALL * time;
+      const x = input.x * next.along + input.z * next.off + next.vx * time, z = input.z * next.along - input.x * next.off + next.vz * time;
+      if (!clearFlight(ahead, from, next, time, lift, x / time, z / time)) continue;
+      origin.copy(pos).y += 1 + Math.max(0, next.lift);
+      const d = Math.hypot(x, z);
+      heading.set(x / d, 0, z / d);
+      if (grid.raycast(origin, heading, d + 0.6)) break; // a wall or a sign in the way
+      fly(next, time, lift, x, z, base);
+      return true;
+    }
+    return false;
+  }
+
+  // The arc has to pass over every roof on the way, the one he leaves and the one he comes down on included.
+  function clearFlight(ahead, from, next, t, lift, vx, vz) {
+    for (let k = 1; k < 20; k++) {
+      const s = t * k / 20, y = pos.y + lift * s - 0.5 * LINK_FALL * s * s + 0.02;
+      const x = pos.x + vx * s, z = pos.z + vz * s;
+      for (const c of ahead) {
+        const b = c.box, bx = c.vx * s, bz = c.vz * s;
+        if (y < b.max.y && x > b.min.x + bx - 0.42 && x < b.max.x + bx + 0.42 && z > b.min.z + bz - 0.42 && z < b.max.z + bz + 0.42) return false;
+      }
+    }
+    return true;
+  }
+
+  function fly(next, t, lift, x, z, base) {
+    for (let i = 0; i < 2; i++) lastGrips[i].copy(grips[i]);
+    lastHands = move === MOVE.VAULT || touched ? VAULTS[trick].hands : 0;
+    lastCar = vehicle;
+    dir.copy(heading);
+    speed = base;
+    vehicle = next.box.vehicle ?? null;
+    linkBox = next.box;
+    overCar = next.car;
+    rise = next.lift;
+    bonnet = next.low;
+    enterT = riseT = plantT = t;
+    liftV = lift;
+    flying = true;
+    grip.set(pos.x + x - next.vx * t, next.box.max.y, pos.z + z - next.vz * t); // moves along with the car
+    trick = combo ? pickVault(getCharId(), combo, t, base, trick) : 'stride'; // out of a run along a roof, a plain bound first
+    const hands = VAULTS[trick].hands > 0, away = Math.max(4, base - next.closing), b = next.box;
+    const end = Math.min(...['x', 'z'].map((a) => Math.abs(dir[a]) < 0.05 ? Infinity
+      : ((dir[a] > 0 ? b.max[a] : b.min[a]) - grip[a]) / dir[a]));
+    const seconds = t + (hands ? MathUtils.clamp(end / away, 0.1, ROLL_OUT) : STANCE);
+    onFoot = true;
+    if (!hands) bonnet = 0; // he stays on the roof
+    cabinEnd = seconds - 0.1;
+    combo += 1;
+    comboT = COMBO_TIME;
+    popV = hands ? 0.8 : 0;
+    other = touched && !other; // off the foot he landed on
+    state.vault = vaultCode(trick, other);
+    touched = false;
+    begin(MOVE.VAULT, seconds, `${VAULTS[trick].label} x${combo}`, combo);
+    onVault?.(combo, trick);
+  }
+
+  /** The car he is running along the top of, just before its far edge. */
+  function roofEnd() {
+    for (const car of trafficCars) {
+      const b = car.roof;
+      if (!b || car.hidden || Math.abs(pos.y - b.max.y) > 0.06) continue;
+      if (pos.x < b.min.x - 0.4 || pos.x > b.max.x + 0.4 || pos.z < b.min.z - 0.4 || pos.z > b.max.z + 0.4) continue;
+      const x = pos.x + dir.x * speed * 0.065, z = pos.z + dir.z * speed * 0.065;
+      return x > b.min.x && x < b.max.x && z > b.min.z && z < b.max.z ? null : b;
+    }
+    return null;
   }
 
   // Project onto the usable length of the arm, clear of the signal housing.
@@ -106,7 +320,7 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
   // Intersect the run with each car in its own moving frame. Times are in
   // seconds, so an oncoming car triggers earlier than one pulling away.
   function tryTraffic(dt) {
-    let first = closeStart ? 0.11 : 0.27 + dt;
+    let first = closeStart ? 0.11 : 0.27 + dt, far = 0;
     for (const car of trafficCars) {
       const b = car.roof;
       if (!b || car.hidden || b.max.y <= pos.y + 0.4 || b.max.y > pos.y + 3) continue;
@@ -128,11 +342,12 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
       first = enter;
       vehicle = car;
       rise = b.max.y - pos.y;
-      duration = MathUtils.clamp(exit + 0.04, 0.4, 0.8);
+      far = Math.min(exit, 0.9);
+      linkBox = b;
       grip.set(pos.x + vx * (enter + 0.07), b.max.y, pos.z + vz * (enter + 0.07));
       b.clampPoint(grip, grip);
     }
-    if (vehicle) begin(MOVE.VAULT, duration, 'Traffic vault');
+    if (vehicle) beginVault(first, far, 'Traffic vault');
   }
 
   // At the edge of a roof, take a short running hop if the current heading
@@ -175,7 +390,9 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
     if (depth < 0.35 || depth > 5.2) return;
     grip.copy(hit.point).addScaledVector(dir, 0.4);
     grip.y = b.max.y;
-    begin(MOVE.VAULT, (hit.distance + depth + 0.6) / speed, b.parked ? 'Car vault' : 'Speed vault');
+    linkBox = b;
+    if (!b.parked) combo = 0; // a wall or a bench is not part of a line of cars
+    beginVault(Math.max(0, hit.distance - 0.4) / speed, (hit.distance + depth + 0.5) / speed, b.parked ? 'Car vault' : 'Speed vault');
   }
 
   // The nearest other mast arm the heading points at, usually the one
@@ -222,7 +439,13 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
   }
 
   function step(dt, input, sprint, held, pressed, grounded, canVault, forward) {
+    frame = dt;
+    if (move !== MOVE.VAULT || elapsed < 0.2) state.sink *= Math.exp(-14 * dt); // up off the bonnet
     cooldown = Math.max(0, cooldown - dt);
+    if (!move) {
+      comboT = Math.max(0, comboT - dt);
+      if (!comboT) combo = 0;
+    }
     if (!move && chain) {
       if (grounded) chain = null;
       else flyChain(dt, input);
@@ -244,10 +467,18 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
         dir.set(vel.x / speed, 0, vel.z / speed);
       }
       const running = grounded && sprint && speed >= 5 && dir.dot(input) > 0.75;
-      if (held || running) catchPost(held);
+      const edge = running && !held && !pressed && canVault ? roofEnd() : null;
+      if (edge) {
+        touched = false;
+        tryLink(edge, input);
+      }
+      if (!move && (held || running)) catchPost(held);
       if (!move && !held && !pressed && canVault && running) {
+        const pace = speed;
+        speed = Math.max(pace, VAULT_PACE);
         tryTraffic(dt);
         if (!move) tryVault(dt);
+        if (!move) speed = pace;
       }
       if (!move) return false;
     }
@@ -263,7 +494,9 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
       else if (bar) dir.set(0, 0, state.barDir);
       else dir.set(vel.x, 0, vel.z).normalize();
       vel.copy(dir).multiplyScalar(launch);
-      vel.y = bar ? 12.5 : vault ? 12 : 10;
+      vel.y = bar ? 12.5 : vault ? 12 + 0.6 * Math.min(5, combo - 1) : 10; // a longer run goes out higher
+      const big = !vault || (combo > 2 && speed >= 11.5); // the biggest trick takes a run-up
+      if (vault) { onVault?.(combo, 'finish'); combo = 0; }
       const next = bar && nextBar(dir);
       if (next) {
         // Keep the usual rise and pick the pace that comes down onto the next arm.
@@ -274,7 +507,7 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
         vel.set(dx / t, MathUtils.clamp((next.y - pos.y + 0.5 * GRAVITY * t * t) / t, 9, 15.5), dz / t);
       }
       moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
-      jumpCtrl.launchContact();
+      jumpCtrl.launchContact(big, pos.y);
       cancel();
       chain = next || null;
       return true;
@@ -287,11 +520,36 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
         grip.x += vehicle.dx;
         grip.z += vehicle.dz;
       }
-      target.copy(pos).addScaledVector(dir, speed * dt);
-      // Rise before the leading face, tuck over the roof, then run off the far edge.
-      const lift = Math.sin(Math.min(1, elapsed / 0.18) * Math.PI / 2);
-      target.y = startY + rise * lift + 0.16 * Math.sin(Math.PI * u);
-      weight = 1 - MathUtils.smoothstep(Math.hypot(pos.x - grip.x, pos.z - grip.z), 0.18, 0.85);
+      if (lastCar && !lastCar.hidden) for (const g of lastGrips) { g.x += lastCar.dx; g.z += lastCar.dz; }
+      const before = Math.max(0, elapsed - dt);
+      if (flying && before < plantT) {
+        // Onto the spot on the roof wherever that car has got to, easing off at both ends as he takes his weight.
+        const share = (paceSum(elapsed, plantT) - paceSum(before, plantT)) / (paceSum(plantT, plantT) - paceSum(before, plantT));
+        target.copy(pos).lerp(grip, MathUtils.clamp(share, 0, 1));
+        if (elapsed > plantT) target.addScaledVector(dir, speed * (1 - PRESS) * (elapsed - plantT));
+      } else {
+        const tau = (elapsed - dt / 2 - plantT) / PRESS_TIME;
+        target.copy(pos).addScaledVector(dir, speed * dt * (1 - PRESS * Math.exp(-tau * tau)));
+        if (slip && !flying) {
+          const aside = slip * (MathUtils.smoothstep(elapsed, 0, plantT) - MathUtils.smoothstep(before, 0, plantT));
+          target.x += dir.z * aside;
+          target.z -= dir.x * aside;
+        }
+      }
+      target.y = vaultHeight(elapsed);
+      // the hands stay on the last roof until they are pulled off it, and then reach for the next
+      const reach = (at) => 1 - MathUtils.smoothstep(Math.hypot(pos.x - at.x, pos.z - at.z), 0.4, 0.9);
+      const gone = lastHands ? reach(_middle.addVectors(lastGrips[0], lastGrips[1]).multiplyScalar(0.5)) : 0;
+      const leaving = flying && gone > 0 && elapsed < plantT * 0.5;
+      state.hands = leaving ? lastHands : VAULTS[trick].hands;
+      weight = leaving ? gone : state.hands ? reach(grip) : 0;
+      const apart = state.hands === 2 ? 0.2 : 0;
+      if (leaving) for (let i = 0; i < 2; i++) grips[i].copy(lastGrips[i]);
+      else {
+        grips[0].set(grip.x - dir.z * apart, grip.y, grip.z + dir.x * apart);
+        grips[1].set(grip.x + dir.z * apart, grip.y, grip.z - dir.x * apart);
+      }
+      if (elapsed > plantT) state.sink = bonnet * MathUtils.smoothstep(elapsed, cabinEnd - 0.04, Math.max(cabinEnd + 0.05, duration - 0.02));
     } else if (bar) {
       // The player origin is one metre below the rig's rotation centre.
       // Swing that centre around the hands, slowing over the top.
@@ -311,14 +569,28 @@ export function createStreetTraversal({ pos, vel, grid, poles, trafficCars, move
     vel.subVectors(target, pos).divideScalar(dt);
     const blocked = moveBody(vel.x * dt, vel.y * dt, vel.z * dt);
     if (blocked || (pos.distanceToSquared(target) > 0.1 && !(vault && elapsed < 0.18))) cancel();
-    else if (vault && u === 1) {
-      vel.copy(dir).multiplyScalar(speed);
-      cancel();
+    else if (vault && !touched && elapsed >= plantT) {
+      touched = true;
+      onTouch?.(overCar, grip, VAULTS[trick].hands ? 1 : 1.4);
+    } else if (vault && u === 1) {
+      const step = onFoot;
+      foot.copy(pos).y -= state.sink;
+      if (step && VAULTS[trick].hands) onTouch?.(overCar, foot, 1.1);
+      if (!(step && canVault && sprint && !held && input.dot(dir) > 0.75 && tryLink(linkBox, input))) {
+        vel.copy(dir).multiplyScalar(speed);
+        // nowhere further: a hop off the bonnet, on running along the roof, or down the same curve
+        vel.y = !step ? Math.max(-3.4, -popV) : VAULTS[trick].hands ? 4 : 0;
+        touched = false;
+        cancel();
+      }
     }
     state.move = move;
-    if (!bar) state.u = u;
+    if (move === MOVE.VAULT) { // the hands go down as the near edge passes under them
+      const touch = VAULTS[trick].touch, plant = plantT, t = move && elapsed < duration ? elapsed : 0;
+      state.u = t < plant ? touch * t / plant : touch + (1 - touch) * (t - plant) / (duration - plant);
+    } else if (!bar) state.u = u;
     state.weight = weight;
     return true;
   }
-  return { step, stride, addSolids, cancel, state, get active() { return !!move; }, get busy() { return !!move || !!chain; } };
+  return { step, stride, addSolids, cancel, state, get combo() { return combo; }, get active() { return !!move; }, get busy() { return !!move || !!chain; } };
 }

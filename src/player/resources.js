@@ -360,6 +360,13 @@ export function createResources({ getCharacter, audio = null } = {}) {
     addWeb(6);
   }
 
+  /** The `count`th car in a row vaulted without a break. */
+  function onCarCombo(count) {
+    syncProfile();
+    addFocus(Math.min(12, 3 + 2 * count));
+    addWeb(5);
+  }
+
   function onNearMiss() {
     syncProfile();
     addFocus(10);
@@ -519,6 +526,7 @@ export function createResources({ getCharacter, audio = null } = {}) {
     onWallKick,
     onAirTrick,
     onNearMiss,
+    onCarCombo,
     onDodge,
     canSpecial,
     trySpendSpecial,

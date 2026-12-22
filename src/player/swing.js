@@ -222,6 +222,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   const carStart = new THREE.Vector3();
   let downOK = false, downBox = null, downFloor = false;
   const _lead = new THREE.Vector3();
+  let heliAim = null; // the free bar on the helicopter that is being aimed at
   let heliPull = GRAVITY; // m/s^2 downward on the way to the helicopter
   const SPIRE_OVER = 2.5; // m a zip rises above the higher of takeoff and spire tip
   let spirePull = GRAVITY; // gravity left on that flight
@@ -688,11 +689,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       bestAngle = ang;
       if (isDirect) break;
     }
-    if (heli && !heli.ridden && aimsAtHeli(wallDist, bestAngle)) {
-      spireTarget.copy(heli.grip).y -= HELI_REACH;
-      spireSurface.copy(heli.grip);
+    heliAim = heli && !heli.ridden && aimsAtHeli(wallDist, bestAngle) ? pickHeliSpot() : null;
+    if (heliAim) {
+      spireTarget.copy(heliAim.grip).y -= HELI_REACH;
+      spireSurface.copy(heliAim.grip);
       spireNormal.set(0, -1, 0);
-      spireBox = heli.box;
+      spireBox = heliAim.box;
       spireDown = false;
       return true;
     }
@@ -705,24 +707,42 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return true;
   }
 
-  // The whole helicopter counts as the target, not just the bar under it.
+  // Of the bars nobody has: the nearest, or the one the crosshair is on. Null when they are all taken.
+  function pickHeliSpot() {
+    let best = null, bestCost = Infinity;
+    for (const s of heli.spots) {
+      const d = hand.distanceTo(s.grip);
+      if (d < 4 || d > P.MAX_RAY || hand.y > s.grip.y - 2 || !heli.isFree(s)) continue;
+      _s.subVectors(s.grip, camera.position);
+      const t = _s.dot(_f), off = Math.sqrt(Math.max(0, _s.lengthSq() - t * t));
+      const cost = off + 0.35 * d - (s === heliAim ? 0.4 : 0); // the mark does not flit between two
+      if (cost >= bestCost || blocked(camera.position, s.grip) || blocked(hand, s.grip)) continue;
+      best = s;
+      bestCost = cost;
+    }
+    return best;
+  }
+
+  // The whole helicopter counts as the target, not just the bars under it.
   function aimsAtHeli(wallDist, bestAngle) {
-    const d = hand.distanceTo(heli.grip);
-    if (d < 4 || d > P.MAX_RAY || hand.y > heli.grip.y - 2) return false; // only from below
     _p.copy(heli.grip).y += 1.2;
     _s.subVectors(_p, camera.position);
     const t = _s.dot(_f);
     if (t <= 2 || wallDist < t) return false;
     const off = Math.sqrt(Math.max(0, _s.lengthSq() - t * t));
-    return off / t < Math.min(bestAngle, 0.075) || (off < 3.5 && bestAngle >= 0.075)
-      ? !blocked(camera.position, heli.grip) && !blocked(hand, heli.grip) : false;
+    return off / t < Math.min(bestAngle, 0.075) || (off < 3.5 && bestAngle >= 0.075);
   }
 
   // The web and the zip stay with the helicopter as it flies on.
+  // False when the bar went to someone else on the way and no other is free.
   function followHeli() {
-    anchorSurface.copy(heli.grip);
-    finalAnchor.copy(heli.grip).y -= HELI_REACH;
+    const spot = heli.keep(anchorBox.spot);
+    if (!spot) return false;
+    anchorBox = spot.box;
+    anchorSurface.copy(spot.grip);
+    finalAnchor.copy(spot.grip).y -= HELI_REACH;
     anchor.copy(finalAnchor);
+    return true;
   }
 
   // Velocity that brings `from` to `_lead` in `T` seconds, still rising as it gets there: the way in is from
@@ -758,7 +778,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     if (!anchorBox?.heli) return T;
     for (let i = 0; i < 3; i++) {
-      heli.gripIn(T + Math.max(0, P.ZIP_PULL_TIME - latchAge), _lead).y -= HELI_REACH;
+      anchorBox.spot.gripIn(T + Math.max(0, P.ZIP_PULL_TIME - latchAge), _lead).y -= HELI_REACH;
       T = solveZipLaunch(from, _lead, false, _launchVel);
     }
     riseTo(from, T, _launchVel);
@@ -780,7 +800,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   function steerToHeli(vel, h) {
     const left = zipFlightTime - (latchAge - P.ZIP_PULL_TIME);
     if (left >= 0.12) {
-      heli.gripIn(left, _lead).y -= HELI_REACH;
+      anchorBox.spot.gripIn(left, _lead).y -= HELI_REACH;
       vel.lerp(riseTo(hand, left, _lead), 1 - Math.exp(-4 * h));
     }
     vel.y -= heliPull * h;
@@ -1339,15 +1359,15 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
   /**
    * Dive over the edge and hang upside down on a short line. `hold` is a lineHold.js spot, or null for the
-   * bar under the helicopter. `startYaw` is the way he faces at first, `yaw` once he has turned on the line.
+   * bar `spot` on the helicopter. `startYaw` is the way he faces at first, `yaw` once he has turned on the line.
    */
-  function hangFrom(ctx, hold, startYaw, yaw) {
-    const top = hold ? _e.set(hold.x + hold.nx * 0.03, hold.y - 0.07, hold.z + hold.nz * 0.03) : _e.copy(heli.grip);
+  function hangFrom(ctx, hold, startYaw, yaw, spot = null) {
+    const top = hold ? _e.set(hold.x + hold.nx * 0.03, hold.y - 0.07, hold.z + hold.nz * 0.03) : _e.copy(spot.grip);
     _nTmp.set(hold ? hold.nx : 0, hold ? 0 : -1, hold ? hold.nz : 0);
-    corner = null;
-    attach(ctx, top, hold ? hold.box : { heli: true }, false, false, top, _nTmp);
+    corner = null; // a line to hang on, not one to turn a corner with
+    attach(ctx, top, hold ? hold.box : { heli: true, spot }, false, false, top, _nTmp);
     const deepest = hold ? Math.min(P.LINE_MAX, hold.clear - P.BODY_HEIGHT - P.LINE_FLOOR) : 12;
-    line = { hold, startYaw, yaw, deepest, t: 0, climb: false, latch: true, from: ctx.pos.clone().sub(top) };
+    line = { hold, spot, startYaw, yaw, deepest, t: 0, climb: false, latch: true, from: ctx.pos.clone().sub(top) };
     L = Math.min(P.LINE_START, deepest);
     ctx.vel.set(0, 0, 0);
     hanging = true;
@@ -1355,11 +1375,12 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
 
   // Nothing here is a pendulum: the line is short and he only lets it out, takes it in, or turns on it.
   function updateLine(ctx, dt, spacePressed, wantsWeb) {
-    const keys = ctx.keys, { hold } = line, pos = ctx.pos;
+    const keys = ctx.keys, { hold, spot } = line, pos = ctx.pos;
     if (!hold) {
-      anchorSurface.copy(heli.grip);
-      finalAnchor.copy(heli.grip);
-      anchor.copy(heli.grip);
+      if (heli.keep(spot) !== spot) { release(ctx, false); return false; } // someone else had it first
+      anchorSurface.copy(spot.grip);
+      finalAnchor.copy(spot.grip);
+      anchor.copy(spot.grip);
     }
     line.t += dt;
     age += dt;
@@ -1372,7 +1393,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         const { nx, nz } = hold ?? { nx: Math.sin(ctx.facing), nz: Math.cos(ctx.facing) };
         needRepress = true;
         release(ctx, false);
-        ctx.leapOffLine(nx, nz, hold ? null : heli.vel);
+        ctx.leapOffLine(nx, nz, hold ? null : spot.vel);
         return false;
       }
       if (wantsWeb) { release(ctx, false); return false; }
@@ -1396,7 +1417,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       THREE.MathUtils.lerp(line.from.y, -L - P.BODY_HEIGHT, down),
       THREE.MathUtils.lerp(line.from.z, lz + Math.cos(yaw) * HANG_LINE, out),
     ).add(finalAnchor);
-    if (hold) { if (dt > 0) ctx.vel.subVectors(_p, pos).divideScalar(dt); } else ctx.vel.copy(heli.vel);
+    if (hold) { if (dt > 0) ctx.vel.subVectors(_p, pos).divideScalar(dt); } else ctx.vel.copy(spot.vel);
     pos.copy(_p);
     hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
     ropeDir.set(0, -1, 0);
@@ -1559,7 +1580,11 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       zipping = false;
     }
     lastTension = tension;
-    if (anchorBox?.heli) followHeli();
+    if (anchorBox?.heli && !followHeli()) {
+      needRepress = true;
+      release(ctx, false);
+      return false;
+    }
     if (anchorBox?.vehicle) {
       const car = anchorBox.vehicle;
       if (!zip || car.hidden || Math.hypot(car.dx, car.dz) > 3) {
@@ -2041,6 +2066,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     climbLine() { if (line) line.climb = true; },
     /** Let down from a ledge or the helicopter: { hold, yaw } with the heading he wants now, or null. */
     get line() { return attached ? line : null; },
+    /** The bar on the helicopter this web goes to, or null. */
+    get heliSpot() { return (attached && anchorBox?.spot) || null; },
     get lineYaw() { return line.t < SWING.LINE_DROP_TIME * 0.8 ? line.startYaw : line.yaw; },
     get running() { return attached && latched && !zipping && planted > 0; }, // on foot, line in hand
     get kickCount() { return kickCount; },

@@ -7,8 +7,9 @@ import { animate, BAR_RADIUS, BAR_SWEEP, buildHero, MOVE } from '../src/player/h
 import { createCharacterSkin } from '../src/player/characterRig.js';
 import { HANG_DROP } from '../src/player/heliRide.js';
 import { createColliderGrid } from '../src/world/colliderGrid.js';
-import { GRIP_RADIUS } from '../src/world/config.js';
+import { GRIP_RADIUS, HELI_SPOTS } from '../src/world/config.js';
 import { LIMITS, measureArm } from '../src/player/armJoints.js';
+import { VAULTS, VAULT_IDS, vaultCode } from '../src/player/vaultTricks.js';
 
 globalThis.self = globalThis;
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1 });
@@ -81,6 +82,11 @@ const POSES = {
     frames: 60 * 45, from: 60,
     at: (i) => ({ grounded: false, hSpeed: 12, vz: 12, move: MOVE.SKID, street: { grip: new THREE.Vector3(0, 50 + HANG_DROP, 0), weight: Math.min(1, i / 17) } }),
   },
+  // the bars with a style of their own; the sides are mirror images
+  ...Object.fromEntries([1, 2, 3, 4].map((k) => [`helicopter ${HELI_SPOTS[k].name}`, {
+    frames: 60 * 40, from: 60,
+    at: (i) => ({ grounded: false, hSpeed: 12, vz: 12, move: MOVE.SKID, street: { spot: HELI_SPOTS[k], grip: new THREE.Vector3(0, 50 + HANG_DROP, 0), weight: Math.min(1, i / 17) } }),
+  }])),
   vault: {
     frames: 60, from: 30, ground: true,
     place(i, root) {
@@ -92,6 +98,17 @@ const POSES = {
       return { grounded: i < 30, hSpeed: 9, move: i < 30 ? 0 : MOVE.VAULT, moveU: t * 2, street: { grip: new THREE.Vector3(0, 0.95, 0), weight: i < 30 ? 0 : 1 - THREE.MathUtils.smoothstep(near, 0.18, 0.85) } };
     },
   },
+  // every trick from car to car, from one push to the next
+  ...Object.fromEntries(VAULT_IDS.filter((id) => id !== 'speed').map((id) => [`car ${id}`, {
+    frames: 80, from: 30, ground: true,
+    at(i) {
+      const u = Math.max(0, i - 30) / 50, v = VAULTS[id];
+      const near = Math.abs(u - v.touch) * 8;
+      const grips = [-0.2, 0.2].map((x) => new THREE.Vector3(x, 0, (v.touch - u) * 8));
+      return { grounded: i < 30, hSpeed: 13, vz: 13, move: i < 30 ? 0 : MOVE.VAULT, moveU: u, vault: vaultCode(id),
+        street: { grip: grips[0], grips, hands: v.hands, weight: i < 30 || !v.hands ? 0 : 1 - THREE.MathUtils.smoothstep(near, 0.4, 0.9) } };
+    },
+  }])),
   'crawl up': crawl(0, 3), 'crawl sprint': crawl(0, 4.8), 'crawl down': crawl(0, -3),
   // the head faces the way it crawls, so every direction is a forward crawl
   'crawl right': crawl(3, 0, -Math.PI / 2), 'crawl left': crawl(-3, 0, Math.PI / 2), 'crawl head down': crawl(0, -3, Math.PI),

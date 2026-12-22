@@ -1,4 +1,4 @@
-import { blocks, WORLD, isInNave } from '../src/world/config.js';
+import { blocks, HELI_SPOTS, WORLD, isInNave } from '../src/world/config.js';
 import { createWebSocketServer, READY_STATE } from './ws.js';
 import { CHARACTER_IDS, isCharacterId } from '../src/player/characterList.js';
 
@@ -68,6 +68,7 @@ function sanitizeState(raw) {
     state.sl = Math.max(0, Math.min(1, finite(raw.sl, 0)));
     for (const k of ['lax', 'lay', 'laz', 'lbx', 'lby', 'lbz']) state[k] = finite(raw[k], state[k[2]]);
   }
+  if (Number.isInteger(raw.hs) && raw.hs >= 0 && raw.hs < HELI_SPOTS.length) state.hs = raw.hs; // the bar on the helicopter he has
   if (swinging) {
     state.sh = raw.sh === 0 ? 0 : 1;
     state.pm = Boolean(raw.pm);
@@ -98,6 +99,7 @@ function sanitizeState(raw) {
   }
   if (Number.isInteger(raw.mv) && raw.mv > 0 && raw.mv <= 20) { // contact move (MOVE in src/player/hero.js)
     state.mv = raw.mv;
+    if (Number.isInteger(raw.vk) && raw.vk >= 0 && raw.vk < 144) state.vk = raw.vk; // which vault (vaultCode in vaultTricks.js)
     state.mu = Math.max(0, Math.min(1, finite(raw.mu, 0)));
   }
   return state;

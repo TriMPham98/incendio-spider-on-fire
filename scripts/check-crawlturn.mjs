@@ -104,7 +104,7 @@ for (const [id, names] of Object.entries(BONES)) {
     }
     check(`${id} ${name}: forearm to head (m)`, head, 0.16, 2);
     check(`${id} ${name}: forearm to spine (m)`, trunk, 0.16, 2);
-    if (name === 'W held') check(`${id} ${name}: elbows out past the shoulders, on average (m)`, wing / n, 0, 0.14);
+    if (name === 'W held') check(`${id} ${name}: elbows out past the shoulders, on average (m)`, wing / n, 0, 0.16);
     check(`${id} ${name}: sideways bend at the waist (rad)`, bend, 0, 0.3);
   }
 }

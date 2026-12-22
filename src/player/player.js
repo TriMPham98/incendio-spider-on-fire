@@ -7,6 +7,7 @@ import { createSurfaceProbe } from '../audio/surfaces.js';
 import { buildHero, animate, lerpAngle, climbTurn, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { LEDGE_EDGE } from './poses.js';
 import { pointYaw } from './pointPose.js';
+import { joltCar } from '../world/city/fleet.js';
 import { createSlingshot } from './slingshot.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
@@ -441,7 +442,32 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       onAuraEvent?.('near_miss', { pos, charId: skin.wanted || 'incendio', car });
     },
   });
-  const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl });
+  const street = createStreetTraversal({ pos, vel, grid, poles, trafficCars, moveBody, jumpCtrl,
+    getCharId: () => skin.wanted || 'incendio',
+    // a hand or a foot comes down on a car
+    onTouch: (car, at, push) => {
+      if (car?.size) joltCar(car, at.x, at.z, push);
+      if (car?.moving) car.flash = Math.max(car.flash || 0, 0.48);
+      attackVfx.dustBurst(at, _upVec, 0.35 * push, 'land');
+      audio.land(skin.wanted || 'incendio', 3 + 3 * push, 'soft');
+      shake = Math.max(shake, 0.022 * push);
+    },
+    // `count` cars into a run over them; the trick is 'finish' when Space launches out of it
+    onVault: (count, trick) => {
+      const charId = skin.wanted || 'incendio';
+      if (count < 2) return;
+      resources.onCarCombo(count);
+      if (trick === 'finish') {
+        swing.addFlow(Math.min(6, count));
+        shake = Math.max(shake, 0.07);
+        fovKick = Math.max(fovKick, 8);
+        onAuraEvent?.('car_finish', { pos, charId });
+      } else {
+        swing.addFlow(1);
+        if (count % 4 === 0) onAuraEvent?.('car_combo', { pos, charId });
+      }
+    },
+  });
   const heliRide = createHeliRide({ pos, vel, heli: helicopter, jumpCtrl });
   let lineCam = 0, lineCamRem = 0; // lineCamRem: rad the camera has yet to swing round the hero
   const combat = createCombat({
@@ -600,7 +626,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const swinging = swing.active;
     const s = {
       x: r2(pos.x),
-      y: r2(pos.y),
+      y: r2(pos.y - street.state.sink),
       z: r2(pos.z),
       vx: r2(vel.x),
       vy: r2(vel.y),
@@ -652,8 +678,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       s.sk = r2(swing.skimIntensity);
       s.sv = swing.variant;
     }
+    const heliSpot = heliRide.spot ?? swing.heliSpot; // hanging there, or on the way
+    if (heliSpot) s.hs = heliSpot.index;
     if (moveId) {
       s.mv = moveId;
+      if (moveId === MOVE.VAULT) s.vk = street.state.vault;
       s.mu = r3(moveU);
     }
     if (combat.active) {
@@ -667,7 +696,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         s.tz = r2(pt.z);
       }
     }
-    if (jumpCtrl.active) {
+    if (jumpCtrl.getJumpState()) {
       s.jp = jumpCtrl.activeId;
       s.ju = r3(jumpCtrl.progress);
       s.jq = jumpCtrl.seq;
@@ -726,9 +755,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         pos.y = b.max.y;
         continue;
       }
-      if (b.vehicle || b.post || b.parked) {
+      if (b.vehicle || b.post || b.parked || b.rail) {
         if (swing.active && !swing.zipping && sideStep(axis, b)) continue; // glance off with the line in hand
-        // Street objects block movement without starting a facade climb.
+        // Street objects and railings block movement without starting a facade climb.
         pos[axis] = d > 0 ? b.min[axis] - RADIUS - EPS : b.max[axis] + RADIUS + EPS;
         vel[axis] = 0;
         continue;
@@ -1162,7 +1191,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     if (b?.heli) {
       shake = Math.max(shake, 0.1);
       onAuraEvent?.('heli_grab', { pos, charId: skin.wanted || 'incendio' });
-      return heliRide.start();
+      return heliRide.start(b.spot);
     }
     if (b?.spire) {
       let dx = vel.x, dz = vel.z;
@@ -1536,8 +1565,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // X on a roof edge or a fire escape: dive over it and hang upside down on a web stuck to the edge.
   function hangOnLine() {
     if (heliRide.active) {
+      const { spot } = heliRide;
       heliRide.stop();
-      swing.hangFrom(ctx, null, helicopter.heading, helicopter.heading);
+      swing.hangFrom(ctx, null, spot.heading, spot.heading, spot);
       return;
     }
     if (!grounded || perchSpire || combat.active || swing.active || mantleT >= 0 || recoverT > 0 || tumbleT >= 0 || pointWanted) return;
@@ -1569,8 +1599,9 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   // Reeled right in: back onto the edge, or the bar. False while someone else is standing there.
   function climbOffLine(hold) {
     if (!hold) {
+      const spot = swing.heliSpot;
       swing.cancel(ctx);
-      heliRide.start();
+      heliRide.start(spot);
       return true;
     }
     const { x, y, z, nx, nz } = hold, ex = x - nx * PERCH_INSET, ez = z - nz * PERCH_INSET;
@@ -2664,7 +2695,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
           if (springT > SPRING_RETURN) _dir.addScaledVector(springN, -Math.min(0, _dir.dot(springN))); // no steering back yet
           if (hasInput && _dir.lengthSq() > 0.01) airSteer(vel, _dir, jr.airControl, speed, dt);
           spread = spreadAmount(vel.y, !!keys.Space);
-          diving = sprint && spread === 0;
+          diving = sprint && spread === 0 && !jumpCtrl.hopping(pos.y); // no head-first dive at the street he just left
           applyDrag(vel, postureDrag(sprint, spread), dt);
           steerHop(hasInput);
           aimForSpire(dt);
@@ -2891,7 +2922,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (moveId === MOVE.PERCH && groundBox?.vehicle) {
       facing = lerpAngle(facing, groundBox.vehicle.yaw ?? facing, 1 - Math.exp(-dt * 10));
     } else if (moveId === MOVE.SKID) {
-      facing = lerpAngle(facing, helicopter.heading, 1 - Math.exp(-dt * 14));
+      facing = lerpAngle(facing, heliRide.spot.heading, 1 - Math.exp(-dt * 14));
     } else if (moveId === MOVE.BAR) {
       // Keep facing perpendicular to the bar as orbital velocity reverses.
       facing = lerpAngle(facing, street.state.barDir > 0 ? 0 : Math.PI, 1 - Math.exp(-dt * 24));
@@ -3018,7 +3049,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       swinging: swinging && !swing.running, tetherRun: swing.running, zipping: swing.zipping, flip: flipAngle, tilt, hSpeed: runSpeed, vx: vel.x, vy: vel.y, vz: vel.z, grounded: grounded || swing.running, climbing,
       braking: groundBraking,
       // falling, the eyes go to the next web point; otherwise to whoever main.js picked
-      look: (!grounded && swing.nextAnchor) || look, lookHard: !grounded && Boolean(swing.nextAnchor),
+      // over a car he watches the way ahead (the poses in vaultTricks.js), not the next web
+      look: moveId === MOVE.VAULT ? null : (!grounded && swing.nextAnchor) || look, lookHard: moveId !== MOVE.VAULT && !grounded && Boolean(swing.nextAnchor),
       climbVel: climbing ? vel.y : 0,
       climbRoll: climbing ? climbRoll : 0,
       survey: climbing && !inspecting ? _survey.set(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)) : null,
@@ -3052,6 +3084,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       groundDist,
       point: pointing ? pointTarget : null,
       point2: pointing && pointTwo ? pointTarget2 : null,
+      vault: street.state.vault,
       sling: sling.active ? { a: sling.anchors[0], b: sling.anchors[1], load: sling.load } : null,
       attack: atkState,
       jump: jumpState,
@@ -3800,7 +3833,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     rideCam += ((heliRide.active ? 1 : 0) - rideCam) * (1 - Math.exp(-dt * 5));
     if (rideCam > 0.01 && !inspecting) {
       camPivot.y -= 0.9 * rideCam;
-      const room = helicopter.grip.y + 0.35 - camPivot.y;
+      const room = (heliRide.spot ?? helicopter).grip.y + 0.35 - camPivot.y;
       if (heliRide.active && _dir.y > 0.05) want = Math.min(want, Math.max(CAM_MIN_DIST, room / _dir.y));
     }
     const hit = grid.raycast(camPivot, _dir, camMax + 0.5);
