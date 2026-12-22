@@ -36,7 +36,7 @@ const back = (a, b, frames) => Array.from({ length: 8 }, (_, i) => [i % 2 ? b : 
 const RUNS = {
   'A/D held': back('KeyA', 'KeyD', 60), 'A/D': back('KeyA', 'KeyD', 30), 'A/D tapped': back('KeyA', 'KeyD', 14),
   'A/D with pauses': back('KeyA', 'KeyD', 14).flatMap((step) => [step, [null, 12]]),
-  'W/S': back('KeyW', 'KeyS', 40), 'W/D': back('KeyW', 'KeyD', 30),
+  'W held': [['KeyW', 150]], 'W/S': back('KeyW', 'KeyS', 40), 'W/D': back('KeyW', 'KeyD', 30),
 };
 
 const line = new THREE.Line3(), on = new THREE.Vector3(), at = new THREE.Vector3();
@@ -74,7 +74,7 @@ for (const [id, names] of Object.entries(BONES)) {
   key('keyup', 'KeyW');
   for (let i = 0; i < 60; i++) player.update(1 / 60);
   for (const [name, steps] of Object.entries(RUNS)) {
-    let head = Infinity, trunk = Infinity, bend = 0;
+    let head = Infinity, trunk = Infinity, bend = 0, wing = 0, n = 0;
     for (const [k, frames] of steps) {
       if (k) key('keydown', k);
       for (let i = 0; i < frames; i++) {
@@ -91,11 +91,20 @@ for (const [id, names] of Object.entries(BONES)) {
         up.set(Math.sin(roll), Math.cos(roll), 0);
         at.subVectors(p[1], p[2]).setZ(0);
         bend = Math.max(bend, at.angleTo(up));
+        // how far the elbows stand out past the shoulders, across the body
+        for (const j of [3, 5]) {
+          let arm = bones[j].parent;
+          while (arm.getWorldPosition(at).distanceTo(p[j]) < 0.12) arm = arm.parent;
+          tip.set(Math.cos(roll), -Math.sin(roll), 0);
+          const side = Math.sign(on.subVectors(at, p[1]).dot(tip));
+          wing += side * on.subVectors(p[j], at).dot(tip); n++;
+        }
       }
       if (k) key('keyup', k);
     }
     check(`${id} ${name}: forearm to head (m)`, head, 0.16, 2);
     check(`${id} ${name}: forearm to spine (m)`, trunk, 0.16, 2);
+    if (name === 'W held') check(`${id} ${name}: elbows out past the shoulders, on average (m)`, wing / n, 0, 0.14);
     check(`${id} ${name}: sideways bend at the waist (rad)`, bend, 0, 0.3);
   }
 }

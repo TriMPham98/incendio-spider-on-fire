@@ -390,7 +390,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     }
 
     const move = s.mv || MOVE.NONE;
-    if (move === MOVE.ROLL || move === MOVE.MANTLE || move === MOVE.ALIGHT) {
+    if (move === MOVE.ROLL || move === MOVE.MANTLE || move === MOVE.OVERHANG || move === MOVE.ALIGHT) {
       moveClock.sync(s.mu || 0, move !== moveId || dist > 20);
     } else moveU = s.mu || 0;
     moveId = move;
@@ -549,6 +549,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
 
     if (moveId === MOVE.ROLL) moveU = moveClock.advance(dt, ROLL_TIME);
     else if (moveId === MOVE.MANTLE) moveU = moveClock.advance(dt, 0.22); // typical mantle length
+    else if (moveId === MOVE.OVERHANG) moveU = moveClock.advance(dt, 0.75);
     else if (moveId === MOVE.ALIGHT) moveU = moveClock.advance(dt, 0.4);
 
     let jumpState = null;

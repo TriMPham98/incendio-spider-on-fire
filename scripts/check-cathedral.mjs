@@ -106,6 +106,35 @@ for (const [name, x, y, z, rise, into = -1, limbs = false] of [
   }
   report('smooth climb up the tower front', pop < 3.5 && stalls === 0, `fastest in or out ${pop.toFixed(2)} m/s, ${stalls} stalled frames, reached y ${pos.y.toFixed(1)}`);
 }
+// Climbing the flanks, and crawling round the banded, stepped corners of the towers: the hero never loses the stone.
+for (const [name, x, y, z, dx, dz, k] of [
+  ['up the flank between buttresses', 22, 3, -7, -1, 0, 'KeyW'],
+  ['up the other flank', -22, 3, -19, 1, 0, 'KeyW'],
+  ['up the stepped gable', 5, 12, -33, 0, 1, 'KeyW'],
+  ['right round a tower corner', 11.5, 12, 20, 0, -1, 'KeyD'],
+  ['left round a tower corner', -11.5, 12, 20, 0, -1, 'KeyA'],
+  ['round a tower corner under the crown', 10, 22, 20, 0, -1, 'KeyD'],
+  ['round the corner of the apse', -13, 12, -33, 0, 1, 'KeyA'],
+]) {
+  const player = spawn([x, y, z], [dx * 6, 3, dz * 6]);
+  const look = (movementX) => { for (const fn of listeners.mousemove) fn({ movementX, movementY: 0 }); };
+  look(100);
+  look((Math.atan2(-dx, -dz) - player.yaw) / (player.yaw / 100));
+  key('keydown', 'KeyW');
+  let clung = false, air = 0, far = 0;
+  const last = player.object.position.clone();
+  for (let i = 0; i < 720; i++) {
+    player.update(1 / 60);
+    const n = player.getNetworkState();
+    if (n.cl && !clung) { clung = true; key('keyup', 'KeyW'); key('keydown', k); last.copy(player.object.position); }
+    if (!clung) continue;
+    if (!n.cl && !n.g && !n.mv && !n.wr) air++;
+    far += last.distanceTo(player.object.position);
+    last.copy(player.object.position);
+  }
+  key('keyup', k);
+  report(name, clung && air === 0 && far > 12, `${air} frames in the air, went ${far.toFixed(1)} m`);
+}
 // Drop on the roof pitch: feet should rest on the copper.
 for (const x of [1, 4, 7, 10, 13, -5.5]) {
   const player = spawn([x, 36, -10], [0, 0, 0]);
@@ -171,6 +200,39 @@ for (const x of [1, 4, 7, 10, 13, -5.5]) {
   key('keyup', 'Space'); key('keyup', 'KeyS');
   report('dive off cathedral spire', player.getNetworkState().jp === 'incendio_leap',
     `jp ${player.getNetworkState().jp}`);
+}
+// Leap off one spire toward the next and double jump: every hero comes down on its crown, also when the
+// aim or the timing is off. Steering back calls it off, and a jump with no spire ahead stays as it was.
+const TOWER = [11.6, 63.165, 12], TWIN = [-11.6, 63.165, 12], PIN = [18, 14.17, -10], NEXT = [18, 14.17, -16];
+for (const [label, a, b, off, wait, turnBack = false, chars = ['incendio']] of [
+  ['tower to twin tower', TOWER, TWIN, 0, 15, false, ['incendio', 'miles', 'gwen', 'noir', 'peter', 'prowler']],
+  ['tower to twin tower, 15 deg off', TOWER, TWIN, 0.26, 15],
+  ['tower to twin tower, early', TOWER, TWIN, -0.15, 8],
+  ['tower to twin tower, late', TOWER, TWIN, 0.1, 32],
+  ['buttress to the next', PIN, NEXT, 0, 12, false, ['incendio', 'miles', 'gwen', 'noir', 'peter', 'prowler']],
+  ['buttress to the next, 15 deg off', PIN, NEXT, 0.26, 12],
+  ['turning back', TOWER, TWIN, 0, 15, true],
+]) for (const char of chars) {
+  for (const t in listeners) listeners[t].length = 0;
+  const player = createPlayer(scene, new THREE.PerspectiveCamera(), dom, { colliders });
+  player.setCharacter(char);
+  const pos = player.object.position;
+  pos.set(...a);
+  player.velocity.set(0, 0, 0);
+  const yaw = Math.atan2(a[0] - b[0], a[2] - b[2]) + off;
+  for (const fn of listeners.mousemove ?? []) fn({ movementX: -yaw / 0.0025, movementY: 0 });
+  const run = (n) => { for (let i = 0; i < n; i++) player.update(1 / 60); };
+  const tap = () => { key('keydown', 'Space'); run(4); key('keyup', 'Space'); };
+  run(40);
+  key('keydown', 'KeyW');
+  tap(); run(wait - 4); tap();
+  if (turnBack) { run(10); key('keyup', 'KeyW'); key('keydown', 'KeyS'); }
+  let landed = false;
+  for (let i = 0; i < 150 && !landed; i++) { run(1); landed = player.grounded; }
+  const miss = Math.hypot(pos.x - b[0], pos.y - b[1], pos.z - b[2]);
+  const on = landed && miss < 0.3;
+  report(`double jump ${label} (${char})`, on !== turnBack, `landed ${landed}, ${miss.toFixed(2)} m from the crown, pos ${pos.toArray().map((n) => n.toFixed(1))}`);
+  key('keyup', 'KeyW'); key('keyup', 'KeyS');
 }
 // Tap-zip from the cathedral plaza ground straight up to the 63 m church spire and auto-perch.
 for (const [label, from, aim] of [

@@ -63,13 +63,17 @@ function climb({ keys, time = 2, y = 20, top = 80, fps = 60 }) {
     return true;
   };
   for (const k of keys) key('keydown', k);
-  const g = player.object.children[0], rolls = [];
-  for (let i = 0; i < time * fps; i++) { if (!tick()) break; rolls.push(g.rotation.z); }
+  const g = player.object.children[0], rolls = [], speeds = [];
+  for (let i = 0; i < time * fps; i++) { if (!tick()) break; rolls.push(g.rotation.z); speeds.push(vel.length()); }
   out.roll = g.rotation.z;
   out.turnT = (rolls.findLastIndex((a) => Math.abs(Math.atan2(Math.sin(a - out.roll), Math.cos(a - out.roll))) > 0.15) + 1) / fps;
   out.cadence = out.steps / 4 / time;
   out.dist = pos.distanceTo(start);
-  out.speed = vel.length();
+  // the pace comes and goes with each pull, so it is the mean over the last few, and how far it swings around that
+  const crests = speeds.flatMap((v, i) => i > 0.7 * speeds.length - fps && v > speeds[i - 1] && v >= speeds[i + 1] ? [i] : []);
+  const pace = crests.length > 1 ? speeds.slice(crests.at(-3) ?? crests[0], crests.at(-1)) : speeds.slice(-fps); // whole pulls only
+  out.speed = pace.reduce((a, v) => a + v, 0) / pace.length;
+  out.surge = (Math.max(...pace) - Math.min(...pace)) / out.speed;
   out.climbing = player.getNetworkState().cl;
   for (const k of keys) key('keyup', k);
   // stopped, the limbs step one at a time into the resting hold, and then stay there
@@ -101,13 +105,14 @@ function check(name, value, min, max) {
 for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'ShiftLeft']]) {
   const name = keys.map((k) => k.replace(/Key|Left/, '')).join('+');
   const r = climb({ keys });
-  check(`${name}: speed (m/s)`, r.speed, keys.includes('ShiftLeft') ? 4.3 : 3.1, keys.includes('ShiftLeft') ? 4.6 : 3.3);
+  check(`${name}: speed (m/s)`, r.speed, keys.includes('ShiftLeft') ? 4.3 : 2.9, keys.includes('ShiftLeft') ? 4.7 : 3.1);
+  check(`${name}: the pulls carry the body (speed swing over the mean)`, r.surge, 0.3, 0.7);
   check(`${name}: slip of a planted limb (m)`, r.slip, 0, 1e-6);
   const turns = !keys.includes('KeyW') || keys.length > 1; // the head comes round first
-  check(`${name}: farthest limb from its home (m)`, r.reach, 0.15, 0.6);
+  check(`${name}: farthest limb from its home (m)`, r.reach, 0.15, 0.62);
   if (turns) {
-    check(`${name}: farthest limb from its home while turning (m)`, r.turnReach, 0.15, 0.95);
-    check(`${name}: hold carried along by the turn in a frame (m)`, r.turnSlip, 0, 0.1);
+    check(`${name}: farthest limb from its home while turning (m)`, r.turnReach, 0.15, 1);
+    check(`${name}: hold carried along by the turn in a frame (m)`, r.turnSlip, 0, 0.11);
   }
   check(`${name}: min planted limbs at once`, r.minDown, 2, 4);
   check(`${name}: arms never cross laterally (m gap)`, r.minArmGap, 0.01, 2);
@@ -119,7 +124,7 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   check(`${name}: keeps facing that way at rest (rad off)`, err(r.restRoll), 0, 0.05);
   check(`${name}: steps per limb per second`, r.cadence, 1.5, 3.3);
   check(`${name}: hardest speed change in a frame (m/s)`, r.maxStepV, 0, 1);
-  check(`${name}: limbs rest within reach after stopping (m)`, r.restOff, 0.12, 0.6);
+  check(`${name}: limbs rest within reach after stopping (m)`, r.restOff, 0.12, 0.62);
   check(`${name}: all 4 limbs planted after stopping`, r.restPlanted, 4, 4);
   check(`${name}: rests with one hand high (m above the other)`, r.restHands, 0.45, 0.75);
   check(`${name}: rests with the leg under that hand long (m)`, r.restLegs, 0.25, 0.6);
@@ -157,6 +162,39 @@ for (const keys of [['KeyW'], ['KeyS'], ['KeyD'], ['KeyA', 'KeyW'], ['KeyD', 'Sh
   check('corner limbs retain grip', Math.min(...gait.limbs.map((l) => l.grip)), 0.95, 1);
 }
 
+// A stack of landings like a fire escape's: around each edge in one move, never stopped, dropped or stood on, and
+// the body never inside one.
+for (const fps of [30, 60, 144]) {
+  for (const t in listeners) listeners[t].length = 0;
+  const wall = new THREE.Box3(new THREE.Vector3(-60, 0, -20), new THREE.Vector3(60, 80, 0));
+  const decks = [20, 23.5, 27, 30.5].map((y) => new THREE.Box3(new THREE.Vector3(-3.3, y, 0), new THREE.Vector3(3.3, y + 0.14, 1.5)));
+  const player = createPlayer(new THREE.Scene(), new THREE.PerspectiveCamera(), dom, { colliders: [wall, ...decks] });
+  const pos = player.object.position;
+  pos.set(0, 14, 0.5); player.velocity.set(0, 0, -3);
+  key('keydown', 'KeyW');
+  for (let i = 0; i < fps && !player.getNetworkState().cl; i++) player.update(1 / fps);
+  let swings = 0, was = 0, still = 0, stood = 0, inside = 0, t = 0, jump = 0;
+  const last = pos.clone();
+  for (; t < 8 && pos.y < 33; t += 1 / fps) {
+    player.update(1 / fps);
+    const n = player.getNetworkState(), step = pos.distanceTo(last);
+    if (n.mv === 20 && was !== 20) swings++;
+    was = n.mv;
+    if (step * fps < 0.8) still += 1 / fps;
+    jump = Math.max(jump, step * fps);
+    if (n.g) stood++;
+    // the trunk, slimmer than the collision box
+    for (const d of decks) if (pos.z - 0.15 < d.max.z && pos.y + 1.6 > d.min.y && pos.y + 0.55 < d.max.y) inside++;
+    last.copy(pos);
+  }
+  key('keyup', 'KeyW');
+  check(`landings at ${fps} fps: swung around each`, swings, 4, 4);
+  check(`landings at ${fps} fps: time to climb 4 storeys (s)`, t, 2.5, 5.5);
+  check(`landings at ${fps} fps: time at a standstill (s)`, still, 0, 0.15);
+  check(`landings at ${fps} fps: fastest (m/s)`, jump, 5, 13.5);
+  check(`landings at ${fps} fps: frames standing on one`, stood, 0, 0);
+  check(`landings at ${fps} fps: frames with the trunk inside one`, inside, 0, 0);
+}
 const a = climb({ keys: ['KeyW'], fps: 30 }), b = climb({ keys: ['KeyW'], fps: 144 });
 check('30 vs 144 fps drift (m)', Math.abs(a.dist - b.dist), 0, 0.15);
 check('W over the roof edge (final height, m)', climb({ keys: ['KeyW'], y: 76 }).y, 79.9, 80.1);

@@ -58,6 +58,7 @@ export function createJump({
   getCharacter,
   onShake,
   onFovKick,
+  aimAirJump = null, // (dir, up) => launch velocity that carries a double jump onto a spire ahead, or null
 }) {
   let coyoteTimer = 0;
   let bufferTimer = 0;
@@ -608,6 +609,8 @@ export function createJump({
     const envFwdBonus = env?.kind === 'slingshot' ? 2.2 : env?.kind === 'web' ? 1.1 : 0;
     const envUpBonus = env?.kind === 'slingshot' ? 1.0 : env?.kind === 'web' ? 0.85 : 0;
 
+    const aimed = aimAirJump?.(_fwd, Math.max(vel.y * 0.3 + (profile.airVy + envUpBonus) * 0.85, profile.airVy + envUpBonus));
+
     // Preserve fast swing momentum while granting a punchy character directional surge!
     const targetH = Math.min(MAX_AIR_REDIRECT_CAP, Math.max(curH * 0.96 + 2.4 + envFwdBonus, profile.airFwd + envFwdBonus));
     if (hasInput && curH > 2) {
@@ -625,6 +628,7 @@ export function createJump({
 
     const baseAirVy = profile.airVy + envUpBonus;
     vel.y = Math.max(vel.y * 0.3 + baseAirVy * 0.85, baseAirVy);
+    if (aimed) vel.copy(aimed);
 
     holdTimer = profile.holdDuration;
     floatTimer = profile.airFloatDuration;

@@ -1111,12 +1111,12 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
     pos(arm.end, webFrom); quat(arm.end, start);
     // palm flat when planted, peeling fingers-trailing while the hand swings
     into.copy(limbInto);
-    if (h.lift > 0.01) into.addScaledVector(limbUpR, -0.36 * h.lift).normalize();
+    if (h.lift > 0.01) into.addScaledVector(limbUpR, -0.8 * h.lift).normalize();
     // As the free shoulder opens, guide the supporting elbow around
     // the rib cage instead of folding the forearm across the back.
     const hang = rig._perch ?? 0;
     const low = clamp((0.45 - v.copy(limb.point).sub(pos(arm.upper, _A)).dot(limbUpR) / S) / 0.4, 0, 1) * (1 - hang);
-    heading.copy(limbUpR).addScaledVector(limbRightR, out * 0.22);
+    heading.copy(limbUpR).addScaledVector(limbRightR, out * (0.22 - 0.16 * (rig._crawl ?? 0)));
     for (let pass = 0; pass < 4; pass++) {
       palmToSurface(hand, into, heading, q);
       keep.copy(start).slerp(q, h.w);
@@ -1133,9 +1133,16 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
         if (across < 1e-3) v.copy(limbRightR).multiplyScalar(out); else v.divideScalar(across);
         wrist.addScaledVector(v, (least - across) * h.w);
       }
-      hint.copy(limbInto).multiplyScalar(-1.85 + 1.15 * hang)
-        .addScaledVector(limbUpR, -1.25 - 0.35 * hang - 0.6 * low)
-        .addScaledVector(limbRightR, out * (0.72 + 1.65 * hang + 0.2 * low));
+      // On the move the elbow always folds the same way round: under a high hand, down in front of the ribs as
+      // the body comes level with it, behind once the hand is low. A fixed direction would line up with
+      // the arm somewhere on that path and throw the elbow out sideways and over.
+      v.subVectors(wrist, _A);
+      const rise = v.dot(limbUpR), reach = v.dot(limbInto), size = Math.hypot(rise, reach) || 1;
+      const crawl = (rig._crawl ?? 0) * (1 - hang), still = 1 - crawl;
+      hint.copy(limbUpR).multiplyScalar(-2.2 * crawl * reach / size).addScaledVector(limbInto, 2.2 * crawl * rise / size)
+        .addScaledVector(limbInto, still * (-1.85 + 1.15 * hang))
+        .addScaledVector(limbUpR, still * (-1.25 - 0.35 * hang - 0.6 * low))
+        .addScaledVector(limbRightR, out * (0.66 * crawl + still * (0.9 + 1.47 * hang + 0.2 * low)));
       wallGuard.point = limb.point;
       wallGuard.into = limbInto;
       wgOut.copy(limbRightR).multiplyScalar(out);

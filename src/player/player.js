@@ -18,7 +18,7 @@ import { createStreetTraversal } from './streetTraversal.js';
 import { createJump } from './jump.js';
 import { createResources } from './resources.js';
 import { createFootfalls } from './footfalls.js';
-import { GRAVITY, airSteer, applyDrag, postureDrag, spreadAmount } from './physics.js';
+import { AIR, GRAVITY, airSteer, applyDrag, postureDrag, spreadAmount } from './physics.js';
 
 // ---------------------------------------------------------------------------
 // Incendio player: third-person controller, wall climbing, ember-tether swing.
@@ -35,7 +35,7 @@ const WALK = 6;
 const SPRINT = 12;
 const JUMP_V = 9;
 const STEP_UP = 0.55;
-const CLIMB_SPEED = 3.2, CLIMB_FAST = 4.5; // m/s on a wall, and with Shift held
+const CLIMB_SPEED = 3, CLIMB_FAST = 4.5; // m/s on a wall, and with Shift held
 const HEAD_REACH = 0.7; // m the head and hands lead the body box by when crawling sideways
 const FEET_FIRST = 1.5; // m above a floor at which a head-down climber turns upright to step off
 const CLIMB_GRIP = 11; // 1/s: how quickly the hands get the body moving or stop it
@@ -45,6 +45,11 @@ const MAX_CLEAR = 3.6; // deepest protrusion (sign, ledge, marquee) the climb st
 const SIDE_CLEAR_MAX = 1.4; // deepest sideways protrusion (billboard/trim) to shimmy out around; deeper walls wrap an inner corner
 const CLEAR_SPEED = 6; // m/s sideways shimmy while stepping out around a protrusion
 const LEAN_AHEAD = 0.9, LEAN_MAX = 0.7, LEAN_MIN = 0.75; // m, m, m/s: easing out ahead of a shallow lip while climbing, and its slowest pace
+const STROKE = 0.25; // how much of a climber's pace comes and goes with each pull of the arms
+const STROKE_PEAK = 0.43; // gait phase at which a pull has them moving fastest: just after the new hold takes the weight
+const SWING_AHEAD = 0.55; // m below a deep overhang at which the climber throws themselves out around it
+const SWING_RISES = [0.45, 0.15]; // m above its top where they land back on the wall, best first
+const SWING_PACE = 6.2; // m/s along that throw
 const REACH = 1.2; // how far past a protrusion the climb reaches back for the wall behind it
 const WRAP_MIN_DEPTH = 0.80; // min depth of an adjacent wall face to wrap around an outer building corner
 const WRAP_EXIT = 0.22; // m onto the new face past an outer corner edge
@@ -82,6 +87,10 @@ const PERCH_INSET = LEDGE_EDGE; // m the body centre stays inside the edge (the 
 const PERCH_CORNER = 1.3; // m along the edge within which a corner of the building is taken instead
 const PERCH_LIP = 1.7; // tallest parapet the hero springs onto from the roof behind it
 const ALIGHT_TIME = 0.24; // s before touching a spire tip at which the body gets ready for it
+const HOP_MIN = 3, HOP_MAX = 31; // m to a spire that a double jump can be carried onto
+const HOP_CONE = Math.cos(0.45), HOP_DROP = 22; // how far off the heading, and m below, that spire may be
+const HOP_UP = 16.5, HOP_SPEED = 20; // m/s, the strongest such jump
+const HOP_FALL = GRAVITY * 0.85; // m/s^2 on average over it, with the float at the top
 const PERCH_SPACING = 0.85; // m between heroes sharing one perch (multiplayer)
 const PERCH_SHARE = 3; // heroes on one perch at most: the spot and two alternates beside it
 const SPIRE_CLING_DROP = 2.8; // m below a taken spire crown that the next hero hangs off the shaft: the hand a little under the crown
@@ -149,6 +158,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let clearLeft = 0; // metres still to shimmy outward along wallN around a protrusion
   let wrapT = -1, wrapDur = 0.25, wrapKind = 0; // active 90° corner wrap: 1 = outer convex, -1 = inner concave
   let wrapU = 0, wrapUArc = 0.72, wrapTheta0 = 0, wrapR0 = RADIUS + EPS;
+  let wrapBulge = 0; // m farther out than a plain corner
   let wrapSpeed = CLIMB_SPEED, wrapVy = 0, wrapTurn = 0, wrapAngleDone = 0;
   let wrapApproach = 0; // m still to close on the new face of an inner corner entered head first
   let wrapGlide = INNER_GLIDE, wrapCam = false, wrapCooldown = 0;
@@ -167,8 +177,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let absorbDur = 1;
   const absorbVel = new THREE.Vector3();
   let mantleT = -1, mantleDur = 1, mantleEase = 0;
-  let mantlePerch = null; // 'over': up past the edge first, then across and down onto it; 'glide': a zip's straight arrival
+  let mantlePerch = null; // 'swing': out around an overhang and back onto the wall; 'over': up past the edge first, then across and down onto it; 'glide': a zip's straight arrival
   let alightIn = Infinity; // falling onto a spire tip: s left until the feet touch
+  // a swing around an overhang: how far out it goes, its heights and the wall it returns to
+  const overhang = { out: 0, back: 0, mid: 0, v0: 0, sideX: 0, sideZ: 0, n: new THREE.Vector3(), box: null, wall: null, grip: new THREE.Vector3(), weight: 0 };
+  let stroke = 1; // the part of the climbing speed that is the current pull of the arms
   let mantleFromZip = false, mantleZipSpeed = 0, pointLaunchGrace = 0;
   const mantleA = new THREE.Vector3(), mantleB = new THREE.Vector3(), mantleC = new THREE.Vector3();
   const mantleExit = new THREE.Vector3();
@@ -184,6 +197,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   let mantleCling = null; // { sp, nx, nz }: the mantle ends hanging off the side of a spire, not on top of it
   let spireHang = null; // { sp, x, y, z, nx, nz, facing }: one hand on a spire shaft below whoever holds the crown
   let perchSpire = null; // spire tip descriptor when perched on a spire/pinnacle
+  let hopSpire = null; // the spire a double jump is on its way to
+  const hopVel = new THREE.Vector3();
   let noSpirePerchT = 0; // brief cooldown after stepping/leaping off a spire tip
   const perchDir = new THREE.Vector3(); // out over the drop
   let moveId = MOVE.NONE, moveU = 0; // contact pose, shared with remote players
@@ -414,6 +429,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     getCharacter: () => skin.wanted,
     onShake: (amt) => { shake = Math.max(shake, amt); },
     onFovKick: (amt) => { fovKick = Math.max(fovKick, amt); },
+    aimAirJump: hopToSpire,
   });
   const nearMiss = createNearMiss({
     pos, vel, cars: trafficCars,
@@ -494,10 +510,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     wallRunClear = 0;
     wallRunCamRem = 0;
     absorbT = 0;
+    overhang.weight = 0;
     mantleT = -1;
     mantleFromZip = false;
     mantleCling = null;
     spireHang = null;
+    hopSpire = null;
     tumbleT = -1;
     dodgeActive = false;
     recoverT = 0;
@@ -1031,6 +1049,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       shake = Math.max(shake, Math.min(0.2, inward * 0.005));
     }
     vel.set(0, 0, 0);
+    stroke = 1;
     return true;
   }
 
@@ -1294,6 +1313,57 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return true;
   }
 
+  // s until a jump rising at `up` comes back down to height y, or 0 when it never gets there
+  function hopTime(up, y) {
+    const d = up * up - 2 * HOP_FALL * (y - pos.y);
+    return d < 0 ? 0 : (up + Math.sqrt(d)) / HOP_FALL;
+  }
+
+  // A double jump heading (dir) roughly at a free spire within reach is thrown just hard enough to come
+  // down on its crown. Returns the launch velocity, or null to leave the jump alone. `up`: its usual lift.
+  function hopToSpire(dir, up) {
+    hopSpire = null;
+    if (!grid.spires) return null;
+    let best = Infinity;
+    for (const sp of grid.spires) {
+      const dx = sp.x - pos.x, dz = sp.z - pos.z, d = Math.hypot(dx, dz), rise = sp.y - pos.y;
+      if (d < HOP_MIN || d > HOP_MAX || rise < -HOP_DROP) continue;
+      const cos = (dx * dir.x + dz * dir.z) / d;
+      const score = (1 - cos) * 100 + d * 0.25 + Math.max(0, -rise) * 0.5; // straight ahead first, then near, then not far below
+      if (cos < HOP_CONE || score >= best) continue;
+      // no more lift than it takes to clear the crown and get across in time
+      let vy = Math.max(up, Math.sqrt(2 * GRAVITY * Math.max(0, rise + 0.6)));
+      while (vy < HOP_UP && d / (hopTime(vy, sp.y) || 1e-3) > HOP_SPEED * 0.75) vy = Math.min(HOP_UP, vy + 0.5);
+      const t = hopTime(vy, sp.y);
+      if (!t || vy > Math.max(up, HOP_UP) || d / t > HOP_SPEED) continue;
+      const vx = dx / t, vz = dz / t;
+      if (Math.hypot(vx - vel.x, vz - vel.z) > AIR.JUMP_PUSH) continue; // too fast to be turned onto it
+      if (heroesNear(sp.x, sp.y, sp.z, 0.6) || blockedAt(sp.x, sp.y, sp.z)) continue;
+      let clear = true;
+      for (let s = 0.05; clear && s < t - 0.06; s += 0.04) {
+        clear = !blockedAt(pos.x + vx * s, pos.y + vy * s - HOP_FALL * s * s / 2, pos.z + vz * s);
+      }
+      if (!clear) continue;
+      best = score;
+      hopSpire = sp;
+      hopVel.set(vx, vy, vz);
+    }
+    return hopSpire && hopVel;
+  }
+
+  // On the way there, keep the body on course until aimForSpire takes the last steps. Steering away calls it off.
+  function steerHop(hasInput) {
+    if (!hopSpire) return;
+    const dx = hopSpire.x - pos.x, dz = hopSpire.z - pos.z, d = Math.hypot(dx, dz);
+    const t = hopTime(vel.y, hopSpire.y);
+    if (t <= 0 || (hasInput && d > 1 && _move.x * dx + _move.z * dz < 0.3 * d) || heroesNear(hopSpire.x, hopSpire.y, hopSpire.z, 0.6)) {
+      hopSpire = null;
+      return;
+    }
+    const v = Math.min(d / Math.max(t, 1 / 60), HOP_SPEED + 4);
+    if (d > 1e-3) { vel.x = dx / d * v; vel.z = dz / d * v; }
+  }
+
   // About to come down on a spire tip: draw the feet in over it, so they meet the crown and not its side.
   function aimForSpire(dt) {
     alightIn = Infinity;
@@ -1538,13 +1608,74 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     return ok;
   }
 
+  // A deep overhang (a landing, a marquee) would stop a crawl dead. Throw the body out around it instead:
+  // off the wall, a hand over its edge, and back onto the wall above, in one arc.
+  function swingAround(box, sideX, sideZ) {
+    const n = climbN, out = clearance(box, n);
+    if (out <= LEAN_MAX || out > MAX_CLEAR || box.spire) return false;
+    const top = box.max.y, inX = -n.x, inZ = -n.z;
+    if (box.min.y - HEIGHT < pos.y - 0.1) return false;
+    _dir.set(0, 1, 0);
+    // room to come up past the edge
+    const edgeX = pos.x + n.x * (out + 0.1), edgeZ = pos.z + n.z * (out + 0.1);
+    for (const rise of SWING_RISES) {
+      const y = top + rise, high = y + HEIGHT - pos.y;
+      let clear = true;
+      for (const k of [-1, 0, 1]) {
+        _probe.set(edgeX + n.z * k * (RADIUS - 0.05), pos.y, edgeZ - n.x * k * (RADIUS - 0.05));
+        if (grid.raycast(_probe, _dir, high)) clear = false;
+      }
+      if (!clear) continue;
+      for (const s of sideX || sideZ ? [1, 0] : [0]) {
+        const x = pos.x + sideX * s, z = pos.z + sideZ * s;
+        // the wall behind it has to go on, high enough to hold and not just the rim of a roof
+        _probe.set(x + n.x * out, y + 1, z + n.z * out);
+        _move.set(inX, 0, inZ);
+        const hit = grid.raycast(_probe, _move, out + RADIUS + REACH);
+        if (!hit || hit.normal.dot(n) < 0.9 || hit.box.spire || hit.box.max.y - y <= LIP) continue;
+        const back = out - (hit.distance - RADIUS - EPS); // from where the climb is now
+        if (blockedAt(x + n.x * back, y, z + n.z * back)) continue;
+        const far = Math.hypot(y - pos.y, 0.6 * (2 * out - back));
+        const v0 = Math.max(0, vel.y);
+        startMantle(pos.x, y, pos.z, x + n.x * back, y, z + n.z * back, 0, 0, THREE.MathUtils.clamp(far / SWING_PACE, 0.5, 0.9), 0);
+        mantlePerch = 'swing';
+        Object.assign(overhang, { out: out + 0.1, back, mid: box.min.y - HEIGHT + 0.12, v0, sideX: sideX * s, sideZ: sideZ * s, box, wall: hit.box });
+        overhang.n.copy(n);
+        wallN.copy(n);
+        audio.mantle(skin.wanted || 'incendio');
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const hermite = (a, b, va, vb, t) => {
+    const u = 1 - t;
+    return a * u * u * (1 + 2 * t) + va * t * u * u + b * t * t * (3 - 2 * t) - vb * t * t * u;
+  };
+  function followOverhang(p) {
+    const o = overhang, turn = 0.4, y1 = mantleC.y; // turn: the part spent getting out from under it
+    const vMid = (y1 - o.mid) / (1 - turn) * 1.15; // through the pull, per unit of p
+    pos.y = p < turn ? hermite(mantleA.y, o.mid, o.v0 * mantleDur * turn, vMid * turn, p / turn)
+      : hermite(o.mid, y1, vMid * (1 - turn), CLIMB_SPEED * mantleDur * (1 - turn), (p - turn) / (1 - turn));
+    const leave = THREE.MathUtils.smoothstep(p, 0, turn), come = THREE.MathUtils.smoothstep(p, 0.6, 1);
+    const off = o.out * leave + (o.back - o.out) * come;
+    pos.x = mantleA.x + o.n.x * off + o.sideX * p;
+    pos.z = mantleA.z + o.n.z * off + o.sideZ * p;
+    // the hands take the edge as it comes in reach and let go once they have pushed down past the hips
+    const above = o.box.max.y - pos.y, edge = o.out - 0.1 - RADIUS - EPS - 0.05;
+    o.weight = THREE.MathUtils.smoothstep(-above, -2.35, -1.95) * (1 - THREE.MathUtils.smoothstep(-above, -0.85, -0.45));
+    o.grip.set(mantleA.x + o.n.x * edge + o.sideX * p, o.box.max.y, mantleA.z + o.n.z * edge + o.sideZ * p);
+  }
+
   function updateMantle(dt) {
     const sx = pos.x, sy = pos.y, sz = pos.z;
     mantleT += dt;
     const p = Math.min(1, mantleT / mantleDur);
     const t = p + (p * p * (3 - 2 * p) - p) * mantleEase;
     const a = (1 - t) * (1 - t), b = 2 * t * (1 - t), c = t * t;
-    if (mantlePerch === 'over') {
+    if (mantlePerch === 'swing') followOverhang(p);
+    else if (mantlePerch === 'over') {
       // clear the stone before crossing it, so neither the trunk nor the shins pass through
       const up = Math.min(1, p / 0.55), down = Math.max(0, (p - 0.55) / 0.45);
       // a finial is wider than the shaft below it: swing out around it on the way up
@@ -1558,7 +1689,14 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       pos.y = mantleA.y * a + mantleB.y * b + mantleC.y * c;
       pos.z = mantleA.z * a + mantleB.z * b + mantleC.z * c;
     }
-    if (p >= 1 && mantleCling) {
+    if (p >= 1 && mantlePerch === 'swing') {
+      mantleT = -1;
+      mantlePerch = null;
+      wallBox = overhang.wall;
+      wallN.copy(overhang.n);
+      grounded = false;
+      if (startCling(0)) vel.y = CLIMB_SPEED; // hands on and straight into the next pull
+    } else if (p >= 1 && mantleCling) {
       const { sp, nx, nz, cx, cz, facing: hangFacing } = mantleCling;
       mantleT = -1;
       mantleFromZip = false;
@@ -1754,6 +1892,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     noWallRunTimer = 0.28;
     climbHead = climbFace.a = climbFace.v = climbFace.pull = climbFace.dir = 0;
     updateClimbRoll();
+    stroke = 1;
     vel.set(keepVx, keepVy, keepVz);
     vel.addScaledVector(wallN, -vel.dot(wallN));
     return true;
@@ -2357,6 +2496,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const canTraverse = !abilityActive && !handedOver && !combat.active && !pointLaunched
       && mantleT < 0 && !wallRun && !climbing && !perching && recoverT <= 0 && tumbleT < 0;
     if (spireHang && (swing.active || combat.active || abilityActive)) spireHang = null;
+    if (grounded || swing.active || combat.active || abilityActive || climbing || wallRun || mantleT >= 0 || heliRide.active) hopSpire = null;
     if (heliRide.active && combat.active) heliRide.stop();
     const riding = heliRide.active;
     if (reflection && (!grounded || !isInSanctuary(pos) || abilityActive)) reflection = null;
@@ -2496,6 +2636,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
           spread = spreadAmount(vel.y, !!keys.Space);
           diving = sprint && spread === 0;
           applyDrag(vel, postureDrag(sprint, spread), dt);
+          steerHop(hasInput);
           aimForSpire(dt);
         }
         vel.y -= GRAVITY * jr.gravityScale * dt;
@@ -2694,7 +2835,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (heliRide.active) moveId = MOVE.SKID;
       else if (street.active) { moveId = street.state.move; moveU = street.state.u; }
       else if (mantleT >= 0) {
-        moveId = mantlePerch ? MOVE.ALIGHT : MOVE.MANTLE;
+        moveId = mantlePerch === 'swing' ? MOVE.OVERHANG : mantlePerch ? MOVE.ALIGHT : MOVE.MANTLE;
         moveU = mantleT / mantleDur;
         if (mantlePerch === 'glide') moveU = 0.5 + 0.5 * moveU;
       } else if (alighting) { moveId = MOVE.ALIGHT; moveU = 1 - 0.5 * alightIn / ALIGHT_TIME; }
@@ -2721,7 +2862,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (moveId === MOVE.BAR) {
       // Keep facing perpendicular to the bar as orbital velocity reverses.
       facing = lerpAngle(facing, street.state.barDir > 0 ? 0 : Math.PI, 1 - Math.exp(-dt * 24));
-    } else if (climbing || vertWallRun) {
+    } else if (climbing || vertWallRun || moveId === MOVE.OVERHANG) {
       facing = lerpAngle(facing, Math.atan2(-wallN.x, -wallN.z), 1 - Math.exp(-dt * (wrapT >= 0 ? 22 : 14)));
     } else if (perching) {
       facing = lerpAngle(facing, Math.atan2(perchDir.x, perchDir.z), 1 - Math.exp(-dt * 9));
@@ -2848,7 +2989,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       climbVel: climbing ? vel.y : 0,
       climbRoll: climbing ? climbRoll : 0,
       survey: climbing && !inspecting ? _survey.set(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)) : null,
-      wallYaw: wallYawNow, grid,
+      wallYaw: wallYawNow, grid, overhang: moveId === MOVE.OVERHANG ? overhang : null,
       wallClear: climbing && clearLeft > 0,
       wallWrap: wallWrapVal,
       wallWrapKind: climbing && wrapT >= 0 ? wrapKind : 0,
@@ -2990,13 +3131,19 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const endCheck = grid.raycast(_probe, _dir, RADIUS + 0.15);
     if (!endCheck || endCheck.normal.dot(_wrapT) < 0.9) return false;
 
-    // 5. Commit smooth arc-length-parameterized outer corner wrap
+    commitOuterWrap(pivotX, pivotZ, tx, tz, endCheck.box, Math.max(0, alongT), horizSpd, sprint);
+    return true;
+  }
+
+  // Swing round to the face with outward normal (tx, tz), along an arc about the corner at the pivot.
+  function commitOuterWrap(pivotX, pivotZ, tx, tz, box, dt0, horizSpd, sprint) {
+    const R = RADIUS + EPS;
+    wrapBulge = 0;
     wrapOldN.copy(climbN);
     wrapNewN.set(tx, 0, tz);
     wrapPivot.set(pivotX, pos.y, pivotZ);
-    wrapBox = endCheck.box;
+    wrapBox = box;
     const dn = Math.max(0.05, (pos.x - pivotX) * wrapOldN.x + (pos.z - pivotZ) * wrapOldN.z);
-    const dt0 = Math.max(0, alongT);
     wrapTheta0 = Math.min(Math.PI * 0.42, Math.atan2(dt0, dn));
     wrapR0 = Math.hypot(dt0, dn);
     const arcLen = (Math.PI * 0.5 - wrapTheta0) * R;
@@ -3014,7 +3161,57 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     wrapKind = 1;
     wrapT = 0;
     wrapU = 0;
-    return true;
+  }
+
+  // Carved stone has corners tryOuterCornerWrap() will not take: stepped, banded, or too slim. Before letting go,
+  // feel round the side for any upright face an arm could reach, and take the nearest that has room for the body.
+  function feelRoundCorner(tx, tz, horizSpd, sprint) {
+    const R = RADIUS + EPS;
+    for (const back of [0.2, 0.45, 0.75, 1.1]) {
+      for (const h of [1.05, 0.35, 1.6]) {
+        // where the body would be, `back` metres behind the face it is leaving
+        const bx = pos.x - climbN.x * (R + back), bz = pos.z - climbN.z * (R + back);
+        _probe.set(bx + tx * 1.1, pos.y + h, bz + tz * 1.1);
+        _dir.set(-tx, 0, -tz);
+        const hit = grid.raycast(_probe, _dir, 2.4);
+        if (!hit || hit.normal.x * tx + hit.normal.z * tz < 0.9 || hit.box.spireTip || hit.box.max.y - pos.y <= STEP_UP) continue;
+        // that face, as far along from here; a moulding beside the body holds it a little farther off
+        const face = 1.1 - hit.distance;
+        let along = null;
+        for (let off = 0; off < 0.45 && along === null; off += 0.08) {
+          if (!blockedAt(bx + tx * (face + off + R), pos.y, bz + tz * (face + off + R))) along = face + off;
+        }
+        if (along === null) continue;
+        const px = bx + tx * along + climbN.x * WRAP_EXIT, pz = bz + tz * along + climbN.z * WRAP_EXIT;
+        const dn = R + back - WRAP_EXIT, side = Math.max(0, -along), th0 = Math.min(Math.PI * 0.42, Math.atan2(side, dn)), r0 = Math.hypot(side, dn);
+        let clear = false, bulge = 0;
+        for (; bulge < 0.5 && !clear; bulge += 0.15) { // wider round the mouldings of the corner itself
+          clear = true;
+          for (const k of [0.25, 0.5, 0.75, 1]) {
+            const th = th0 + (Math.PI / 2 - th0) * k, rr = r0 + (R - r0) * k + bulge * Math.sin(Math.PI * k);
+            if (blockedAt(px + (climbN.x * Math.cos(th) + tx * Math.sin(th)) * rr, pos.y, pz + (climbN.z * Math.cos(th) + tz * Math.sin(th)) * rr)) clear = false;
+          }
+        }
+        if (!clear) continue;
+        commitOuterWrap(px, pz, tx, tz, hit.box, side, horizSpd, sprint);
+        wrapBulge = bulge - 0.15;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Up over an edge too shallow to pull up onto (a course of roof tiles, a sill): just step onto it.
+  function stepOntoEdge() {
+    for (const inward of [0.45, 0.25, 0.1]) {
+      const ex = pos.x - climbN.x * inward, ez = pos.z - climbN.z * inward;
+      let fy = -Infinity; // the highest of what the feet cover: on a stepped roof half of them is a course further up
+      for (const [ox, oz] of [[0, 0], [0.38, 0], [-0.38, 0], [0, 0.38], [0, -0.38]]) fy = Math.max(fy, findLandingFloor(ex + ox, pos.y + 0.1, ez + oz, 0.7));
+      if (fy === -Infinity || blockedAt(ex, fy, ez)) continue;
+      startMantle((pos.x + ex) / 2, Math.max(pos.y, fy) + 0.08, (pos.z + ez) / 2, ex, fy, ez, -climbN.x * 2.5, -climbN.z * 2.5, 0.14, 0);
+      return true;
+    }
+    return false;
   }
 
   function tryInnerCornerWrap(box, normal, horizSpd, sprint, approach = 0) {
@@ -3073,7 +3270,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         const a = wrapUArc > 1e-4 ? u / wrapUArc : 1;
         const theta = wrapTheta0 + (Math.PI * 0.5 - wrapTheta0) * a;
         thetaFrac = a;
-        const r = wrapR0 + (R - wrapR0) * a;
+        const r = wrapR0 + (R - wrapR0) * a + wrapBulge * Math.sin(Math.PI * a);
         const c = Math.cos(theta), s = Math.sin(theta);
         pos.x = wrapPivot.x + (wrapOldN.x * c + wrapNewN.x * s) * r;
         pos.z = wrapPivot.z + (wrapOldN.z * c + wrapNewN.z * s) * r;
@@ -3222,7 +3419,13 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const cb = Math.cos(bend) * pace, sb = Math.sin(bend) * pace;
     _dir.set(wantX * cb + wantY * wallN.z * sb, wantY * cb - (wantX * wallN.z - wantZ * wallN.x) * sb, wantZ * cb - wantY * wallN.x * sb);
     vel.addScaledVector(wallN, -vel.dot(wallN));
+    // The limbs carry the body: each pull surges, and it slows as the next hand reaches. The mean pace stays the same.
+    vel.divideScalar(stroke);
     vel.lerp(_dir, 1 - Math.exp(-CLIMB_GRIP * dt));
+    const pull = rig.gait.active ? STROKE * Math.max(0, Math.cos(toTurn)) ** 4 : 0;
+    const beat = (1 + pull * Math.cos(4 * Math.PI * (rig.gait.phase - STROKE_PEAK))) / Math.sqrt(1 - pull * pull);
+    stroke += (beat - stroke) * (1 - Math.exp(-dt * 30));
+    vel.multiplyScalar(stroke);
     if (_dir.lengthSq() === 0 && vel.lengthSq() < 0.01) vel.set(0, 0, 0);
     // a curve must not carry the hero up past the edge when the keys only ask to go along it
     if (wantY <= 0.1 && wallBox && wallBox.max.y - pos.y <= LIP + 0.1) vel.y = Math.min(vel.y, 0);
@@ -3239,17 +3442,21 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     // Lean out ahead of a shallow lip coming up (a band, a sill, a window frame), timed to clear it
     // as the head arrives, so a run of them reads as one deliberate line instead of a pop at each.
     let lean = 0, hold = false;
+    if (wantY > 0.6 * Math.hypot(wantX, wantY, wantZ)) {
+      const deep = probeOverhead(SWING_AHEAD, climbN);
+      if (deep && swingAround(deep.box, preX * 0.4, preZ * 0.4)) return;
+    }
     if (wantY > 0.1 && vel.y > 0.3) {
       const hit = probeOverhead(LEAN_AHEAD, climbN, RADIUS + EPS * 2);
       const need = hit ? clearance(hit.box, climbN) + 0.01 : 0; // a hair over, so the head never brushes it
       if (need > 0.01 && need <= LEAN_MAX) {
-        const eta = Math.max(dt, (hit.distance - 0.04) / vel.y - dt); // clear it a frame before the head arrives
+        const eta = Math.max(dt, (hit.distance - 0.04) / (vel.y * 1.2) - dt); // clear it a frame before the head arrives, even on a surge
         lean = Math.min(need, Math.max(need / eta, LEAN_MIN) * dt);
       }
       hold = !!hit && need > -0.05 && need <= 0.01; // already just clear: don't press back under it
     }
     const push = lean > 0 || hold ? 0 : 0.5;
-    const contact = moveBody((vel.x - wallN.x * push) * dt + climbN.x * lean, vel.y * dt, (vel.z - wallN.z * push) * dt + climbN.z * lean);
+    let contact = moveBody((vel.x - wallN.x * push) * dt + climbN.x * lean, vel.y * dt, (vel.z - wallN.z * push) * dt + climbN.z * lean);
 
     // Sideways blocker: shimmy out around shallow billboards/trim, or smoothly turn onto deep inside-corner walls
     if (sideBox) {
@@ -3263,6 +3470,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         return;
       }
     }
+    // Brushing something beside the climber must not turn them to face it: they are still on the wall they were on
+    if (contact && wallN.dot(climbN) < 0.9) { contact = false; wallN.copy(climbN); }
     // Crawling sideways the head arrives first: start turning onto a deep inside-corner wall before it gets there
     const facing = Math.sin(climbView + climbFace.a), headX = facing * wallN.z, headZ = -facing * wallN.x;
     const headLat = Math.abs(headX + headZ);
@@ -3360,6 +3569,11 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         if (Math.abs(want) > 0.02) moveBody(_move.x * step, 0, _move.z * step); // the climb's own push closes a hair
         wallN.copy(climbN);
         return;
+      }
+      if (wantY > 0.1 && stepOntoEdge()) return;
+      if (latVelMag > 0.3 || latInMag > 0.25) {
+        const useX = latInMag > 0.25 ? latInX : latVelX, useZ = latInMag > 0.25 ? latInZ : latVelZ;
+        if (feelRoundCorner(Math.abs(climbN.z) > 0.5 ? Math.sign(useX) : 0, Math.abs(climbN.x) > 0.5 ? Math.sign(useZ) : 0, latVelMag, sprint)) return;
       }
       climbing = false;
       climbRoll = 0;

@@ -10,14 +10,16 @@ import * as THREE from 'three';
 // snap inside the edge, and a foot with nothing behind it hangs free (`grip` fades to 0).
 // ===========================================================================
 
-const STANCE = 0.84; // m the body travels past a planted limb vertically (long, unhurried strides)
+const STANCE = 0.88; // m the body travels past a planted limb vertically (long, unhurried strides)
 const SIDE_STANCE = 0.74; // same, sideways
 const MAX_LAG = 0.58; // m from its home at which a limb lets go whatever the rhythm says
-const PIVOT_LAG = 0.24; // m from where the turn will carry its home at which a limb steps ahead into it
-const PIVOT_RATE = 5; // 1/s: pace of those steps, long and unhurried so a quarter turn takes two or three
+const PIVOT_LAG = 0.16; // m from where the turn will carry its home at which a limb steps ahead into it
+const PIVOT_RATE = 7; // 1/s: pace of those steps, quick enough that no limb is left out to the side
 const TURN_EASE = 4.5; // 1/s: how fast the rest of a turn runs out (the roll spring in hero.js)
-const HAND_X = 0.54, HAND_Y = 0.55; // m a hand keeps outside the middle line and above the body centre in a turn
+const HAND_X = 0.44, HAND_Y = 0.55; // m a hand keeps outside the middle line and above the body centre in a turn
 const FOOT_X = 0.12, FOOT_Y = 0.65; // same for a foot, below the centre
+const HAND_OUT = 0.46, FOOT_OUT = 0.26; // m at most out from the middle line in a turn: arms and legs flung wider read as a frog
+const GATHER = 14; // 1/s: how quickly a hold beyond that is drawn in
 const CARRY = 25; // 1/s: how quickly a hold gives way at that edge
 const PIVOT_REACH = 0.2; // m farther ahead a limb sets down while the body crawls on through a turn
 const TURN_LEAD = 1; // rad: most of a turn the limbs reach ahead into
@@ -26,8 +28,9 @@ const DEEP = 0.88; // farthest wall a limb can still touch (ledges & 90° corner
 const NEAR = 0.05;
 const SEARCH = 0.1, SEARCH_STEPS = 12; // m per step, steps back toward the body to look for wall
 const EDGE = 0.05; // m a palm or toe keeps inside the edge it found
-const SIDE_HAND = 0.43; // m from the middle line to each hand in a sideways crawl (prevents arm crossover)
-const SIDE_FOOT = 0.42; // m from the middle line to each foot in a sideways crawl (prevents leg crossover)
+const SIDE_HAND = 0.35; // m from the middle line to each hand in a sideways crawl (prevents arm crossover)
+const SIDE_FOOT = 0.32; // m from the middle line to each foot in a sideways crawl (prevents leg crossover)
+const HAND_LEAD = 0.07; // m farther ahead the hands work on the move, so they let go beside the shoulder and never trail at the waist; the feet as much lower, so the knees stay in under the hips
 const CENTRE = 1; // height of the body centre the figure rolls about
 
 // [across, up] from the feet, rhythm offset, diagonal pair. Order: armL, armR, legL, legR (box sides).
@@ -44,7 +47,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 // Where the limbs settle once the hero has stopped, [across, up] from the body centre: one hand high and
 // the leg under it long, the other hand at the shoulder over a bent knee. Order: high side, low side.
 const REST_AFTER = 0.25, REST_RATE = 3.4, REST_NEAR = 0.1; // s, 1/s, m
-const REST_HAND = [[0.46, 1.04], [0.56, 0.44]], REST_FOOT = [[0.20, -0.90], [0.38, -0.56]];
+const REST_HAND = [[0.27, 1.07], [0.38, 0.5]], REST_FOOT = [[0.15, -0.92], [0.25, -0.58]];
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const ease = (t) => t * t * (3 - 2 * t);
 const glide = (t) => t * t * t * (t * (6 * t - 15) + 10); // leaves and lands without a jolt
@@ -85,7 +88,7 @@ export function createWallGait() {
   let turnSign = 0; // way round of the turn being made
   let turnW = 0; // 0..1: how much the body is coming round
   let settling = false, lastPair = -1; // still evening out the steps after a change of heading, and the pair that stepped last
-  let phase = 0, curRoll = 0, spread = 0;
+  let phase = 0, curRoll = 0, spread = 0, lead = 0;
 
   // distance from the body plane to the wall straight ahead of (x, y, z), or -1.
   // Accepts any vertical front-hemisphere wall face (dot < -0.42) so limbs straddle 90° corners.
@@ -192,12 +195,13 @@ export function createWallGait() {
       // (kept through a stop, so the holds it was resting on do not drift out of reach)
       const across01 = moving ? Math.abs(side * cr + up * sr) / speed : spread;
       spread += (across01 - spread) * (1 - Math.exp(-dt * (across01 > spread ? 14 : 6)));
+      lead += ((moving ? HAND_LEAD : 0) - lead) * (1 - Math.exp(-dt * 8));
       for (const l of limbs) {
         const base = l.isHand ? (opts?.handX ?? Math.abs(l.x)) : (opts?.footX ?? Math.abs(l.x));
         const wide = l.isHand ? SIDE_HAND : SIDE_FOOT;
         const bx = (base + (Math.max(base, wide) - base) * spread) * l.side * sc;
         // and the hands reach higher, so the one the body closes on never folds up under its own shoulder
-        const by = (l.isHand ? (opts?.handY ?? l.y) + 0.24 * spread * spread : (opts?.footY ?? l.y));
+        const by = (l.isHand ? (opts?.handY ?? l.y) + 0.24 * spread * spread + lead : (opts?.footY ?? l.y) - lead);
         const y = (by - CENTRE) * sc;
         l.home.copy(root).addScaledVector(rightR, bx).addScaledVector(upR, y);
         l.home.y += CENTRE;
@@ -259,10 +263,10 @@ export function createWallGait() {
             const a = (l.point.x - l.home.x) * right.x + (l.point.z - l.home.z) * right.z;
             maxOff = Math.max(maxOff, Math.hypot(a, l.point.y - l.home.y));
           }
-          if (maxOff < 0.15) phase = (bodySideFrac > 0.45 && sideDot < 0) ? 0.66 : 0.16;
+          if (maxOff < 0.15) phase = (bodySideFrac > 0.45 && sideDot < 0) ? 0.6 : 0.1;
         }
         stance = (STANCE + (SIDE_STANCE - STANCE) * bodySideFrac) * sc;
-        hold = clamp(0.60 - 0.013 * speed, 0.54, 0.58);
+        hold = clamp(0.68 - 0.013 * speed, 0.6, 0.66); // a quick reach, then all four down while the body hauls
         stride = stance / hold;
         phase = (phase + speed * dt / stride) % 1;
       }
@@ -305,13 +309,14 @@ export function createWallGait() {
 
       // While the body turns over its holds, a hand stays beside the head and a foot below the hips on
       // its own side: one that would end up under the body is carried along at that edge instead.
-      const keepClear = (l, p, w) => {
+      const keepClear = (l, p, w, wIn = w) => {
         const x = l.side * acrossOf(p);
         const y = (p.x - root.x) * upR.x + (p.y - (root.y + CENTRE)) * upR.y + (p.z - root.z) * upR.z;
         const dx = Math.max(0, (l.isHand ? HAND_X : FOOT_X) * sc - x);
         const dy = l.isHand ? Math.max(0, HAND_Y * sc - y) : -Math.max(0, y + FOOT_Y * sc);
-        if (!dx && !dy) return;
-        p.addScaledVector(rightR, l.side * dx * w).addScaledVector(upR, dy * w);
+        const wide = Math.max(0, x - (l.isHand ? HAND_OUT : FOOT_OUT) * sc);
+        if (!dx && !dy && !wide) return;
+        p.addScaledVector(rightR, l.side * (dx * w - wide * wIn)).addScaledVector(upR, dy * w);
         p.y = Math.max(p.y, 0.04);
         if (grid && !onWall(grid, root, p)) p.copy(l.home);
       };
@@ -452,7 +457,7 @@ export function createWallGait() {
             l.point.lerpVectors(carried, target, e);
           }
           // subtle outward spider-arc tangent to the wall so limbs clear ribs/hips when swinging
-          const arc = Math.sin(Math.PI * u) * (l.isHand ? 0.055 : 0.045) * sc * l.side;
+          const arc = Math.sin(Math.PI * u) * (l.isHand ? 0.04 : 0.045) * sc * l.side;
           l.point.addScaledVector(rightR, arc);
           if (cornerCross) {
             // arch slightly outward around the 90° corner vertex so palms/toes never slice through brick
@@ -474,7 +479,7 @@ export function createWallGait() {
         // a planted limb is eased along, a reaching one bows out around the body and lands clear of it
         if (l.held && turnW > 0.01) {
           if (l.swing >= 0) keepClear(l, l.point, turnW * ease(Math.min(1, 4 * l.swing)));
-          else if (swerving) keepClear(l, l.point, turnW * (1 - Math.exp(-dt * CARRY)));
+          else if (swerving) keepClear(l, l.point, turnW * (1 - Math.exp(-dt * CARRY)), turnW * (1 - Math.exp(-dt * GATHER)));
         }
         delta.copy(l.point).sub(l.home);
         l.reach = clamp(delta.dot(upR) / (STANCE * 0.5 * sc), -1.3, 1.3);
