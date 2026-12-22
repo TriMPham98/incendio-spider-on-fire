@@ -235,7 +235,27 @@ export function createFleet(scene, cars, box, paint) {
   const m = new THREE.Matrix4(), local = new THREE.Matrix4(), color = new THREE.Color();
   const updateInteriors = createCarInteriors(cars, batch, paint, box);
   let blink = 0, flash = 0;
-  function update(c,i,base,dt,time) {
+  const sprung = new THREE.Matrix4();
+  // Someone came down on it: the body sinks on its springs and rocks back, the wheels stay put.
+  function settleSprings(c, dt) {
+    for (let t = Math.min(dt, .1); t > 0; t -= .01) {
+      const h = Math.min(t, .01);
+      c.dipV += (-230*c.dip - 9*c.dipV)*h;
+      c.dip += c.dipV*h;
+      c.nodV += (-190*c.nod - 8*c.nodV)*h;
+      c.nod += c.nodV*h;
+    }
+    if (Math.abs(c.dip) + Math.abs(c.nod) + .05*(Math.abs(c.dipV) + Math.abs(c.nodV)) < .001) {
+      c.jolted = false;
+      c.dip = c.nod = 0;
+    }
+  }
+  function update(c,i,ground,dt,time) {
+    let base = ground;
+    if (c.jolted) {
+      settleSprings(c,dt);
+      base = sprung.multiplyMatrices(ground,local.makeRotationX(c.nod).setPosition(0,Math.max(-.12,c.dip),0));
+    }
     body.setMatrixAt(i,base);
     if (c.tied > 0 && !c.hidden) {
       for (let k = -1; k <= 1; k++) {
@@ -256,7 +276,7 @@ export function createFleet(scene, cars, box, paint) {
     for (let j=0;j<2;j++) {
       local.makeRotationX(c.roll).premultiply(m.makeScale(1,1,c.size[1]/c.size[2]));
       local.setPosition(0,.345,j ? 1.36 : -1.36);
-      axles.setMatrixAt(2*i+j,m.multiplyMatrices(base,local));
+      axles.setMatrixAt(2*i+j,m.multiplyMatrices(ground,local));
     }
     if (c.signal && !c.hidden && time%0.76 < .39) {
       local.makeTranslation(c.signal > 0 ? -1.636 : 0,0,0);
@@ -279,4 +299,14 @@ export function createFleet(scene, cars, box, paint) {
     for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
   }
   return { body, update, flush };
+}
+
+/** A hand or a foot comes down on `car` at (x, z), as hard as `push` (m/s given to the springs). */
+export function joltCar(car, x, z, push) {
+  const yaw = car.yaw ?? 0, weight = car.kind === 'bus' || car.kind === 'truck' ? .4 : 1;
+  const along = (x - car.x)*Math.sin(yaw) + (z - car.z)*Math.cos(yaw);
+  if (!car.jolted) car.dip = car.dipV = car.nod = car.nodV = 0;
+  car.jolted = true;
+  car.dipV -= push*weight;
+  car.nodV += THREE.MathUtils.clamp(along,-2,2)*push*.35*weight;
 }

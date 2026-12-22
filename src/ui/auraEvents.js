@@ -8,10 +8,13 @@ import { setDuck } from '../audio/bus.js';
 // plain: swinging stays free of the hero's own colour, so its words are lettered in white
 const MOMENTS = {
   point_launch: { word: 'FWOOSH!', impact: 0.45 },
+  sling_launch: { word: 'FWOOSH!', impact: 0.45 },
   trick_catch: { word: 'THWIP!', plain: true },
   heavy_catch: { word: 'THWIP!', plain: true },
   dive_skim_catch: { word: 'WHOOM!', plain: true, big: true, impact: 0.7, bass: 1, startle: 16 },
   street_skim: { startle: 11 },
+  car_combo: { word: 'SLICK!' },
+  car_finish: { word: 'FWOOSH!', big: true, impact: 0.45, startle: 14 },
   car_vault: { word: 'BOING!', startle: 10 },
   heli_grab: { word: 'GOTCHA!', big: true, impact: 0.45 },
   heli_leap: { word: 'FWOOSH!' },

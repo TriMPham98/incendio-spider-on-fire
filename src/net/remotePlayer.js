@@ -280,6 +280,9 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const anchor = new THREE.Vector3();
   const finalAnchor = new THREE.Vector3();
 
+  const sling = { a: new THREE.Vector3(), b: new THREE.Vector3(), load: 0 };
+  let slinging = false;
+  let vault = 0; // which way over a car (vaultTricks.js)
   let hasState = false;
   let look = null;
   const _look = new THREE.Vector3();
@@ -369,6 +372,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     tension = s.tn || 0;
     wrapped = Boolean(s.wr);
     pointing = Boolean(s.pt);
+    slinging = typeof s.sl === 'number' && !swinging;
+    if (slinging) {
+      sling.load = s.sl;
+      sling.a.set(s.lax, s.lay, s.laz);
+      sling.b.set(s.lbx, s.lby, s.lbz);
+    }
     pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
     if (pointing) pointGoal.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
     pointTwo = pointing && typeof s.p2x === 'number';
@@ -393,6 +402,10 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     const move = s.mv || MOVE.NONE;
     if (move === MOVE.ROLL || move === MOVE.MANTLE || move === MOVE.OVERHANG || move === MOVE.ALIGHT) {
       moveClock.sync(s.mu || 0, move !== moveId || dist > 20);
+    } else if (move === MOVE.VAULT) { // flips, so smooth between packets as well
+      const id = s.vk || 0;
+      moveClock.sync(s.mu || 0, move !== moveId || id !== vault || (s.mu || 0) < moveU - 0.4 || dist > 20);
+      vault = id;
     } else moveU = s.mu || 0;
     moveId = move;
     heliSpot = helicopter?.spots[s.hs] ?? null;
@@ -553,6 +566,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     }
 
     if (moveId === MOVE.ROLL) moveU = moveClock.advance(dt, ROLL_TIME);
+    else if (moveId === MOVE.VAULT) moveU = moveClock.advance(dt, 0.7);
     else if (moveId === MOVE.MANTLE) moveU = moveClock.advance(dt, 0.22); // typical mantle length
     else if (moveId === MOVE.OVERHANG) moveU = moveClock.advance(dt, 0.75);
     else if (moveId === MOVE.ALIGHT) moveU = moveClock.advance(dt, 0.4);
@@ -624,10 +638,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         time,
         point: activePoint,
         point2: activePoint && pointTwo ? pointTarget2 : null,
+        sling: slinging ? sling : null,
         attack: atkState,
         jump: jumpState,
         move: moveId,
         moveU,
+        vault,
         charId: skin.wanted,
       });
       skin.update(poseTime, distance);
@@ -709,6 +725,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
           strand2.setVisible(false);
         }
       }
+    } else if (slinging) {
+      extend = 1;
+      wrapped = false;
+      tension = sling.load;
+      anchor.copy(finalAnchor.copy(sling.a));
+      updateStrand(rig.gauntlets[0], strand1, path, 0, 0);
+      anchor.copy(finalAnchor.copy(sling.b));
+      updateStrand(rig.gauntlets[1], strand2, path2, 1.8, 3.1);
+      extend = 0;
     } else {
       strand1.setVisible(false);
       strand2.setVisible(false);

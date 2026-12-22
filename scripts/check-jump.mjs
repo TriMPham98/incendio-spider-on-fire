@@ -339,11 +339,89 @@ function sprintTap(char, roofGap, obstacle = false, hz = 60, hold = 1) {
 
 for (const [char, profile] of Object.entries(JUMP_PROFILES)) {
   const street = sprintTap(char, null, false, 60, 11);
-  check(char + ' open sprint jump rotates upside down', street.inverted, true);
+  check(char + ' first sprint jump is a stride leap', profile.groundHops.includes(street.trick), true);
+  check(char + ' first sprint jump stays upright', street.inverted, false);
   const vault = sprintTap(char, null, true);
-  check(char + ' sprint obstacle trick', vault.trick === profile.chainTricks[0], true);
+  check(char + ' clears an obstacle without a trick', profile.groundHops.includes(vault.trick) && !vault.inverted, true);
   check(char + ' low vault peak', vault.peak, 2, 2.8);
   check(char + ' clears obstacle without stopping', vault.z, -16, -10);
+}
+// Linked sprint jumps build up in order, each somersault is over before the feet come down,
+// and a tap from a standstill bends the knees before it leaves.
+for (const [char, profile] of Object.entries(JUMP_PROFILES)) {
+  for (const hz of [30, 60, 120]) {
+    const { player, rig } = makePlayer([], char);
+    key('keydown', 'KeyW');
+    key('keydown', 'ShiftLeft');
+    for (let i = 0; i < hz; i++) player.update(1 / hz);
+    const seen = [], left = [];
+    let lean = 0;
+    for (let jump = 0; jump < 4; jump++) {
+      key('keydown', 'Space');
+      player.update(1 / hz);
+      key('keyup', 'Space');
+      for (let i = 0; i < 6 && player.grounded; i++) player.update(1 / hz);
+      seen.push(player.jump.activeId);
+      let u = 0, tipped = 0;
+      for (let i = 0; i < hz * 2 && !player.grounded; i++) {
+        u = player.jump.progress;
+        tipped = Math.abs(rig.rotation.x - Math.PI * 2 * Math.round(rig.rotation.x / Math.PI / 2));
+        player.update(1 / hz);
+      }
+      lean = Math.max(lean, tipped);
+      left.push(u);
+    }
+    key('keyup', 'KeyW');
+    key('keyup', 'ShiftLeft');
+    const order = profile.groundHops.includes(seen[0])
+      && seen.slice(1).every((id, i) => id === profile.chainTricks[i % profile.chainTricks.length]);
+    check(`${char} ${hz} Hz tricks build up (${seen.join(', ')})`, order, true);
+    check(`${char} ${hz} Hz tricks finish in the air`, Math.min(...left.slice(1)), 0.9, 1);
+
+    check(`${char} ${hz} Hz lands feet first (rad off upright)`, lean, 0, 0.45);
+
+    const still = makePlayer([], char).player;
+    key('keydown', 'Space');
+    still.update(1 / hz);
+    key('keyup', 'Space');
+    let coil = 1 / hz;
+    for (; coil < 0.5 && still.grounded; coil += 1 / hz) still.update(1 / hz);
+    check(`${char} ${hz} Hz standing tap coils first (s)`, coil, 0.1, 0.12 + 2.5 / hz); // to the nearest couple of frames
+  }
+}
+// On the way down from a double jump the limbs keep moving, and the next one comes down in another shape.
+for (const char of Object.keys(JUMP_PROFILES)) {
+  if (char === 'prowler') continue;
+  const { player, rig } = makePlayer([], char);
+  const limbs = () => {
+    const [torso, ...legs] = rig.children[0].children.filter(c => c.type === 'Group').sort((a, b) => b.children.length - a.children.length);
+    return [...torso.children, ...legs].flatMap(c => c.type === 'Group' ? [c.rotation.x, c.rotation.z] : []);
+  };
+  const apart = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
+  const shapes = [];
+  let still = Infinity;
+  for (let jump = 0; jump < 3; jump++) {
+    key('keydown', 'Space');
+    for (let i = 0; i < 12 && player.grounded; i++) { player.update(1 / 60); key('keyup', 'Space'); }
+    for (let i = 0; i < 20; i++) player.update(1 / 60);
+    key('keydown', 'Space');
+    player.update(1 / 60);
+    key('keyup', 'Space');
+    let held = 0, before = null;
+    for (let i = 0; i < 200 && !player.grounded; i++) {
+      player.update(1 / 60);
+      if (player.jump.progress < 1) continue;
+      if (held === 0) shapes.push(limbs());
+      if (held % 10 === 0 && !player.grounded) {
+        if (before) still = Math.min(still, apart(limbs(), before));
+        before = limbs();
+      }
+      held++;
+    }
+    for (let i = 0; i < 60; i++) player.update(1 / 60);
+  }
+  check(char + ' never freezes on the way down (rad per 1/6 s)', still, 0.05, 3);
+  check(char + ' comes down in a new shape each time (rad)', Math.min(apart(shapes[0], shapes[1]), apart(shapes[1], shapes[2])), 0.3, 6);
 }
 const flat = sprintTap('peter', null);
 for (const hz of [30, 60, 120]) {
@@ -352,7 +430,7 @@ for (const hz of [30, 60, 120]) {
   check(hz + ' Hz lands on roof', lip.landed, true);
 }
 const far = sprintTap('peter', 45);
-check('wide avenue still gets a trick', far.trick === JUMP_PROFILES.peter.chainTricks.at(-1), true);
+check('roof edge from cold is a stride leap', JUMP_PROFILES.peter.groundHops.includes(far.trick), true);
 check('distant roof gives no boost', far.speed - flat.speed, -0.01, 0.01);
 check('distant roof still misses', far.landed, false);
 
@@ -421,7 +499,7 @@ for (const bar of [false, true]) {
   key('keydown', 'Space');
   player.update(1 / 60);
   key('keyup', 'Space');
-  player.update(1 / 60);
+  for (let i = 0; i < 12 && player.grounded; i++) player.update(1 / 60);
   check('inherit car velocity', vel.x, 8.8, 9.1);
   check('spring off roof', vel.y > 12, true);
 }

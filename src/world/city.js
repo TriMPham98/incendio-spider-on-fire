@@ -658,8 +658,9 @@ export function createCity(scene, camera = null) {
       for (const spot of [-121, -86, -20.5, 19.5, 80, 111]) {
         const x = spot + (rng() - 0.5) * 3;
         const z = street + dir * (8 + rng() * 0.2);
-        trafficCars.push({ axis: 'x', fixed: z, coord: x, dir, moving: false });
-        collider(x, 0, z, 4.4, 1.52, 1.85).parked = true;
+        const car = { axis: 'x', fixed: z, coord: x, dir, moving: false };
+        trafficCars.push(car);
+        Object.assign(collider(x, 0, z, 4.4, 1.52, 1.85), { parked: true, car });
         tagSurface(colliders.length - 1, { surface: 'metal' });
       }
     }
@@ -715,13 +716,16 @@ export function createCity(scene, camera = null) {
     let taxiCount = 0;
     for (let i = 0; i < trafficCars.length; i++) {
       const c = trafficCars[i];
-      if (!c.moving && trafficInited) continue;
+      if (!c.moving && trafficInited && !c.jolted) continue;
       if (c.moving) {
         c.hidden = tier >= 2 && i % (tier === 3 ? 4 : 2) !== 0;
       }
       _p.y = 0.02;
       c.yaw = roadPose(c, _p);
       _q.setFromAxisAngle(_up, c.yaw);
+      const lastX = c.x ?? _p.x, lastZ = c.z ?? _p.z;
+      c.x = _p.x;
+      c.z = _p.z;
       if (c.moving) {
         // Keep moving vehicle bounds out of the static web / wall grid.
         const roof = c.roof ??= Object.assign(new THREE.Box3(), { vehicle: c, surface: 'metal' });
@@ -729,12 +733,10 @@ export function createCity(scene, camera = null) {
         const w = sin * 2.22 * c.size[2] + cos * 0.94 * c.size[0];
         const d = cos * 2.22 * c.size[2] + sin * 0.94 * c.size[0];
         const y = _p.y + 1.50 * c.size[1];
-        c.dx = _p.x - (c.x ?? _p.x);
-        c.dz = _p.z - (c.z ?? _p.z);
+        c.dx = _p.x - lastX;
+        c.dz = _p.z - lastZ;
         c.vx = dt && Math.abs(c.dx) < 3 ? c.dx / dt : 0;
         c.vz = dt && Math.abs(c.dz) < 3 ? c.dz / dt : 0;
-        c.x = _p.x;
-        c.z = _p.z;
         roof.min.set(c.x - w, 0, c.z - d);
         roof.max.set(c.x + w, y, c.z + d);
       }

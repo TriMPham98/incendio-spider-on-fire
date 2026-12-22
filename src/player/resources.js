@@ -18,6 +18,7 @@ export const FOCUS_HEAVY_COST = 30;
 export const FOCUS_SPECIAL_COST = 100;
 
 export const SWING_REFIRE_CD = 0.5;       // s minimum beat after releasing a swing before LMB can fire again
+export const SWING_REFIRE_PERFECT = 0.15;  // s that beat shrinks to after a real swing let go at the right moment
 export const SWING_COMMIT = 1.0;          // s minimum between two swing shots, however early the first is let go
 export const SWING_SPAM_WINDOW = 1.20;    // s window where immediate re-latches incur escalating fluid surcharge
 export const SWING_SPAM_STEP = 0.55;      // +55% fluid cost per rapid re-latch stack (up to 3 stacks)
@@ -326,9 +327,9 @@ export function createResources({ getCharacter, audio = null } = {}) {
   }
 
   /** Called when an LMB swing ends so the crisp anti-spam re-fire beat kicks in. */
-  function onSwingRelease({ wasZip = false, isPerfect = false } = {}) {
+  function onSwingRelease({ wasZip = false, isPerfect = false, earned = false } = {}) {
     syncProfile();
-    if (!wasZip) swingRefireCd = Math.max(swingRefireCd, SWING_REFIRE_CD);
+    if (!wasZip) swingRefireCd = earned ? SWING_REFIRE_PERFECT : Math.max(swingRefireCd, SWING_REFIRE_CD);
     if (isPerfect) {
       spamStack = 0;
       rapidWindow = 0;
@@ -357,6 +358,13 @@ export function createResources({ getCharacter, audio = null } = {}) {
     spamStack = 0;
     addFocus(8);
     addWeb(6);
+  }
+
+  /** The `count`th car in a row vaulted without a break. */
+  function onCarCombo(count) {
+    syncProfile();
+    addFocus(Math.min(12, 3 + 2 * count));
+    addWeb(5);
   }
 
   function onNearMiss() {
@@ -518,6 +526,7 @@ export function createResources({ getCharacter, audio = null } = {}) {
     onWallKick,
     onAirTrick,
     onNearMiss,
+    onCarCombo,
     onDodge,
     canSpecial,
     trySpendSpecial,

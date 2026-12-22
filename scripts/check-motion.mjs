@@ -2,7 +2,7 @@ import { createPoseClock } from '../src/net/poseClock.js';
 import assert from 'node:assert/strict';
 import { Group, Vector3 } from 'three';
 import { animate, buildHero } from '../src/player/hero.js';
-import { JUMP_PROFILES, JUMP_TRICKS, sampleJumpPose } from '../src/player/jumpData.js';
+import { JUMP_PROFILES, JUMP_TRICKS, sampleJumpPose, tumbleInertia } from '../src/player/jumpData.js';
 import { createJump } from '../src/player/jump.js';
 import { createFootfalls } from '../src/player/footfalls.js';
 
@@ -38,7 +38,7 @@ for (const profile of Object.values(JUMP_PROFILES)) {
   }
   jump.reset();
   const leap = frame(true, 12);
-  assert.equal(leap.kind, 'chain');
+  assert.equal(leap.kind, 'ground', 'no trick from cold');
   forward(leap);
   for (let i = 0; i < 4; i++) {
     forward(frame(false, 12));
@@ -72,6 +72,21 @@ for (const trick of Object.values(JUMP_TRICKS)) {
     }
   }
 }
+// In the air a somersault may only speed up by tucking: spin rate times inertia stays put
+// between the push-off and the reach for the ground, and the rate stays within an athlete's.
+for (const trick of Object.values(JUMP_TRICKS)) {
+  if (trick.kind !== 'chain' || Math.abs(sample(trick, 1).flipPitch) < 6) continue;
+  let low = Infinity, high = 0, fastest = 0;
+  for (let u = 0.14; u < 0.85; u += 0.02) {
+    const rate = Math.abs(sample(trick, u + 0.005).flipPitch - sample(trick, u - 0.005).flipPitch) / 0.01;
+    const momentum = rate * tumbleInertia(sample(trick, u));
+    low = Math.min(low, momentum); high = Math.max(high, momentum);
+    fastest = Math.max(fastest, rate / trick.duration);
+  }
+  assert(high / low < 1.06, `${trick.id} gains spin in the air: ${high / low}`);
+  assert(fastest < 15, `${trick.id} spins at ${fastest} rad/s`);
+  assert(Math.abs(sample(trick, 0.14).hipsY) < 0.8, trick.id + ' twists before leaving the ground');
+}
 const backflip = Object.values(JUMP_TRICKS).find(t => t.keys[1].flipPitch < -2);
 const mid = backflip.keys[1].t;
 const pitch = u => sample(backflip, u).flipPitch;
@@ -97,7 +112,9 @@ for (const fps of [30, 60, 144]) {
   for (let i = 0; i <= Math.ceil(fps * backflip.duration); i++) {
     const u = Math.min(1, i / (fps * backflip.duration));
     frame({ grounded: false, jump: { id: backflip.id, u } });
-    assert(Math.abs(rig.group.rotation.x - pitch(u)) < 0.01, 'backflip lost rotation at ' + fps);
+    // past the flip itself he tips a little over his knees for the way down (DESCENTS in hero.js)
+    const spare = u <= 0.7 ? 0.01 : 0.25;
+    assert(Math.abs(rig.group.rotation.x - pitch(u)) < spare, 'backflip lost rotation at ' + fps);
   }
   const anchor = new Vector3(4, 14, 10);
   for (const zipping of [false, true]) {

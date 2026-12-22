@@ -229,9 +229,14 @@ const ZERO_JUMP_POSE = {
   hipsY: 0, flipPitch: 0, bodyRoll: 0,
 };
 
+const POSE_KEYS = Object.keys(ZERO_JUMP_POSE);
+
 // Give the limb springs time to reach the launch pose before the fastest rotation.
 const FRONT_DRIVE = { t: 0.16, flipPitch: 0.38, lArm: -0.38, rArm: -0.64, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.52, rFore: -0.58, lLeg: -1.36, rLeg: -0.65, lLegZ: -0.26, rLegZ: 0.18, lKnee: 1.86, rKnee: 1.32, lFoot: 0.44, rFoot: 0.54, lean: 0.34, headX: 0.12, bob: 0.05 };
 const BACK_DRIVE = { t: 0.16, flipPitch: -0.38, lArm: -2.42, rArm: -2.28, lArmZ: -0.48, rArmZ: 0.54, lFore: -0.52, rFore: -0.58, lLeg: -1.36, rLeg: 0.36, lLegZ: -0.26, rLegZ: 0.18, lKnee: 1.86, rKnee: 0.38, lFoot: 0.44, rFoot: 0.54, lean: -0.24, headX: -0.28, bob: 0.05 };
+
+// A running takeoff leaves from one leg: straight at the knee, up on the toes, body at full height.
+const TOE_OFF = { rLeg: 0.50, rLegZ: 0.10, rKnee: 0.16, rFoot: 0.58, bob: 0.03 };
 
 // Gwen leads with a long push-off toe extension, suspends cleanly at the apex, then reaches for the ground.
 // Mirror the whole stride so the takeoff can follow either foot of the run.
@@ -326,7 +331,7 @@ export const JUMP_TRICKS = {
   },
   miles_venom_vault: {
     id: 'miles_venom_vault', char: 'miles', kind: 'charge',
-    label: 'Venom Catapult', duration: 1.08, w: 25, z: 0.74,
+    label: 'Venom Catapult', duration: 1.40, w: 25, z: 0.74,
     vfx: 'venom',
     keys: [
       // Explosive upward rocket launch off sneakers (zero vertical spin)
@@ -342,10 +347,10 @@ export const JUMP_TRICKS = {
   },
   miles_vault_twist: {
     id: 'miles_vault_twist', char: 'miles', kind: 'chain',
-    label: 'Brooklyn Webster', duration: 0.64, w: 28, z: 0.75,
+    label: 'Brooklyn Webster', duration: 0.86, w: 28, z: 0.75,
     vfx: 'venom',
     keys: [
-      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.45, rArm: 0.45, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.78, rFore: -0.85, lLeg: -1.08, rLeg: 0.46, lKnee: 1.55, rKnee: 0.34, lean: 0.28, bob: 0.02 },
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.45, rArm: 0.45, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.78, rFore: -0.85, lLeg: -1.08, rLeg: 0.46, lKnee: 1.55, rKnee: 0.34, lean: 0.28, bob: 0.02, ...TOE_OFF },
       // Compact off-axis parkour Webster front tuck over the shoulder
       { ...FRONT_DRIVE, bodyRoll: 0.22 },
       { t: 0.42, flipPitch: Math.PI * 1.02, bodyRoll: 0.38, lArm: -0.74, rArm: -0.62, lArmZ: -0.24, rArmZ: 0.24, lFore: -1.68, rFore: -1.58, lLeg: -1.78, rLeg: -1.46, lLegZ: -0.26, rLegZ: 0.22, lKnee: 2.26, rKnee: 1.98, lFoot: 0.42, rFoot: 0.40, lean: 0.54, headX: 0.28, bob: 0.08 },
@@ -355,25 +360,28 @@ export const JUMP_TRICKS = {
   },
   miles_side_flip: {
     id: 'miles_side_flip', char: 'miles', kind: 'chain',
-    label: 'Brooklyn Sideflip', duration: 0.66, w: 28, z: 0.76,
+    label: 'Brooklyn Sideflip', duration: 0.88, w: 28, z: 0.76,
     vfx: 'venom',
     keys: [
-      { t: 0.0, bodyRoll: 0, lArm: -1.55, rArm: -0.85, lArmZ: -0.55, rArmZ: 0.65, lFore: -0.75, rFore: -0.85, lLeg: -0.85, rLeg: 0.35, lKnee: 1.25, rKnee: 0.45, lean: 0.22, bob: -0.12 },
-      // Tight parkour side-tuck roll
-      { t: 0.40, bodyRoll: Math.PI * 1.02, lArm: -0.72, rArm: -0.68, lArmZ: 0.18, rArmZ: -0.18, lFore: -1.65, rFore: -1.60, lLeg: -1.72, rLeg: -1.42, lKnee: 2.22, rKnee: 1.95, lFoot: 0.45, rFoot: 0.42, lean: 0.42, headX: 0.22 },
-      { t: 0.76, bodyRoll: Math.PI * 1.88, lArm: -1.45, rArm: -0.95, lArmZ: -0.82, rArmZ: 0.88, lFore: -0.42, rFore: -0.52, lLeg: -0.95, rLeg: 0.18, lKnee: 1.32, rKnee: 0.52, lean: 0.16, headX: -0.10 },
-      { t: 1.0, bodyRoll: TAU, lArm: -1.15, rArm: -0.85, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.52, rLeg: 0.22, lKnee: 0.80, rKnee: 0.38, lean: 0.10, headX: 0 },
+      { t: 0.0, bodyRoll: 0, lArm: -1.55, rArm: -0.85, lArmZ: -0.55, rArmZ: 0.65, lFore: -0.75, rFore: -0.85, lLeg: -0.85, rLeg: 0.35, lKnee: 1.25, rKnee: 0.45, lean: 0.22, bob: -0.12, ...TOE_OFF },
+      // A quarter turn off the foot puts his side to the run, so the run itself tips him over
+      { ...FRONT_DRIVE, hipsY: -0.80 },
+      { t: 0.42, flipPitch: Math.PI, hipsY: -1.45, lArm: -0.72, rArm: -0.68, lArmZ: 0.18, rArmZ: -0.18, lFore: -1.65, rFore: -1.60, lLeg: -1.72, rLeg: -1.42, lKnee: 2.22, rKnee: 1.95, lFoot: 0.45, rFoot: 0.42, lean: 0.42, headX: 0.22 },
+      { t: 0.76, flipPitch: Math.PI * 1.88, hipsY: -1.10, lArm: -1.45, rArm: -0.95, lArmZ: -0.82, rArmZ: 0.88, lFore: -0.42, rFore: -0.52, lLeg: -0.95, rLeg: -0.10, lKnee: 1.32, rKnee: 0.60, lean: 0.16, headX: -0.10 },
+      { t: 1.0, flipPitch: TAU, hipsY: 0, lArm: -1.15, rArm: -0.85, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.62, rLeg: -0.20, lKnee: 1.08, rKnee: 0.82, lean: 0.18, headX: 0 },
     ],
   },
   miles_cork: {
     id: 'miles_cork', char: 'miles', kind: 'chain',
-    label: 'Brooklyn Corkscrew', duration: 0.72, w: 28, z: 0.76,
+    label: 'Brooklyn Corkscrew', duration: 0.94, w: 28, z: 0.76,
     vfx: 'venom',
     keys: [
-      { t: 0.0, flipPitch: 0, hipsY: 0, bodyRoll: 0, lArm: -2.05, rArm: -1.8, lArmZ: -0.42, rArmZ: 0.42, lFore: -0.48, rFore: -0.52, lLeg: -0.6, rLeg: 0.42, lKnee: 1.0, rKnee: 0.35, lean: 0.15, bob: -0.1 },
-      { t: 0.36, flipPitch: Math.PI * 0.96, hipsY: Math.PI * 0.92, bodyRoll: 0.45, lArm: -0.75, rArm: -0.58, lArmZ: 0.20, rArmZ: -0.20, lFore: -1.72, rFore: -1.62, lLeg: -1.80, rLeg: -1.35, lKnee: 2.30, rKnee: 1.98, lFoot: 0.50, rFoot: 0.45, lean: 0.52, headX: 0.32 },
-      { t: 0.72, flipPitch: Math.PI * 1.84, hipsY: Math.PI * 1.86, bodyRoll: 0.20, lArm: -1.55, rArm: -1.15, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.38, rFore: -0.48, lLeg: -1.00, rLeg: -0.22, lKnee: 1.25, rKnee: 0.62, lFoot: 0.20, rFoot: 0.25, lean: 0.18, headX: -0.12 },
-      { t: 1.0, flipPitch: TAU, hipsY: TAU, bodyRoll: 0, lArm: -1.18, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.38, lean: 0.10, headX: -0.06 },
+      { t: 0.0, flipPitch: 0, hipsY: 0, bodyRoll: 0, lArm: -2.05, rArm: -1.8, lArmZ: -0.42, rArmZ: 0.42, lFore: -0.48, rFore: -0.52, lLeg: -0.6, rLeg: 0.42, lKnee: 1.0, rKnee: 0.35, lean: 0.15, bob: -0.1, ...TOE_OFF },
+      // The somersault leaves the ground first. One shoulder drops, the arms wrap, and only then does he twist.
+      { ...FRONT_DRIVE, hipsY: 0.18, bodyRoll: 0.16 },
+      { t: 0.46, flipPitch: Math.PI, hipsY: Math.PI * 0.90, bodyRoll: 0.36, lArm: -0.75, rArm: -0.58, lArmZ: 0.20, rArmZ: -0.20, lFore: -1.72, rFore: -1.62, lLeg: -1.70, rLeg: -1.35, lKnee: 2.20, rKnee: 1.94, lFoot: 0.50, rFoot: 0.45, lean: 0.52, headX: 0.32 },
+      { t: 0.80, flipPitch: Math.PI * 1.88, hipsY: Math.PI * 1.92, bodyRoll: 0.12, lArm: -1.45, rArm: -1.15, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.38, rFore: -0.48, lLeg: -0.95, rLeg: -0.30, lKnee: 1.30, rKnee: 0.72, lFoot: 0.16, rFoot: 0.20, lean: 0.20, headX: -0.10 },
+      { t: 1.0, flipPitch: TAU, hipsY: TAU, bodyRoll: 0, lArm: -1.18, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.42, rFore: -0.48, lLeg: -0.62, rLeg: -0.22, lKnee: 1.08, rKnee: 0.84, lean: 0.18, headX: 0 },
     ],
   },
   miles_venom_leap: {
@@ -439,7 +447,7 @@ export const JUMP_TRICKS = {
   },
   gwen_silk_soar: {
     id: 'gwen_silk_soar', char: 'gwen', kind: 'charge',
-    label: 'Silk Bound', duration: 1.14, w: 24, z: 0.72, vfx: 'silk',
+    label: 'Silk Bound', duration: 1.40, w: 24, z: 0.72, vfx: 'silk',
     keys: [
       // Long soaring balletic push-off
       { t: 0.0, lArm: -2.35, rArm: -1.95, lArmZ: -0.42, rArmZ: 0.54, lFore: -0.28, rFore: -0.34, lLeg: -0.96, rLeg: 0.64, lLegZ: -0.16, rLegZ: 0.10, lKnee: 1.18, rKnee: 0.12, lFoot: 0.66, rFoot: 0.78, lean: -0.14, twist: 0.16, headX: -0.20, bob: 0.08 },
@@ -465,7 +473,7 @@ export const JUMP_TRICKS = {
   },
   gwen_ribbon_tuck: {
     id: 'gwen_ribbon_tuck', char: 'gwen', kind: 'chain',
-    label: 'Running Tuck', duration: 0.68, w: 28, z: 0.76, vfx: 'silk',
+    label: 'Running Tuck', duration: 0.88, w: 28, z: 0.76, vfx: 'silk',
     keys: [
       GWEN_SWITCH[0],
       { ...FRONT_DRIVE, bodyRoll: 0.12 },
@@ -476,7 +484,7 @@ export const JUMP_TRICKS = {
   },
   gwen_aerial_turn: {
     id: 'gwen_aerial_turn', char: 'gwen', kind: 'chain',
-    label: 'Aerial Tuck', duration: 0.70, w: 27, z: 0.74, vfx: 'silk',
+    label: 'Aerial Tuck', duration: 0.92, w: 27, z: 0.74, vfx: 'silk',
     keys: [
       GWEN_STRIDE[0],
       { ...FRONT_DRIVE, bodyRoll: -0.24 },
@@ -549,7 +557,7 @@ export const JUMP_TRICKS = {
   },
   noir_gargoyle_leap: {
     id: 'noir_gargoyle_leap', char: 'noir', kind: 'charge',
-    label: 'Gargoyle Vault', duration: 1.12, w: 22, z: 0.82,
+    label: 'Gargoyle Vault', duration: 1.40, w: 22, z: 0.82,
     vfx: 'shadow',
     keys: [
       // Heavy vertical rooftop push-off, trenchcoat flaring back
@@ -568,7 +576,7 @@ export const JUMP_TRICKS = {
     label: 'Trenchcoat Vault', duration: 0.62, w: 24, z: 0.80,
     vfx: 'shadow',
     keys: [
-      { t: 0.0, bodyRoll: 0, lArm: -1.35, rArm: 0.50, lArmZ: -0.35, rArmZ: 0.52, lFore: -0.70, rFore: -0.98, lLeg: -0.82, rLeg: 0.42, lKnee: 1.28, rKnee: 0.40, lean: 0.30, bob: -0.12 },
+      { t: 0.0, bodyRoll: 0, lArm: -1.35, rArm: 0.50, lArmZ: -0.35, rArmZ: 0.52, lFore: -0.70, rFore: -0.98, lLeg: -0.82, rLeg: 0.42, lKnee: 1.28, rKnee: 0.40, lean: 0.30, bob: -0.12, ...TOE_OFF },
       // Rugged side-angled rooftop hurdle
       { t: 0.40, bodyRoll: -0.62, lArm: -1.62, rArm: 0.35, lArmZ: -0.20, rArmZ: 0.92, lFore: -0.32, rFore: -0.95, lLeg: -1.28, rLeg: -0.82, lLegZ: -0.32, rLegZ: 0.32, lKnee: 1.68, rKnee: 1.38, lean: 0.42, twist: 0.38, bob: 0.10 },
       { t: 0.78, bodyRoll: -0.20, lArm: -1.08, rArm: -0.35, lArmZ: -0.55, rArmZ: 0.65, lFore: -0.82, rFore: -0.85, lLeg: -0.88, rLeg: -0.12, lKnee: 1.28, rKnee: 0.64, lean: 0.32, twist: 0.12, bob: 0.04 },
@@ -577,10 +585,10 @@ export const JUMP_TRICKS = {
   },
   noir_shoulder_tuck: {
     id: 'noir_shoulder_tuck', char: 'noir', kind: 'chain',
-    label: 'Shadow Tuck', duration: 0.68, w: 26, z: 0.80,
+    label: 'Shadow Tuck', duration: 0.86, w: 26, z: 0.80,
     vfx: 'shadow',
     keys: [
-      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.55, rArm: -1.25, lArmZ: -0.30, rArmZ: 0.35, lFore: -1.05, rFore: -1.05, lLeg: -0.72, rLeg: 0.38, lKnee: 1.05, rKnee: 0.48, lean: 0.28, bob: -0.12 },
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.55, rArm: -1.25, lArmZ: -0.30, rArmZ: 0.35, lFore: -1.05, rFore: -1.05, lLeg: -0.72, rLeg: 0.38, lKnee: 1.05, rKnee: 0.48, lean: 0.28, bob: -0.12, ...TOE_OFF },
       // Tight gritty combat-roll tuck in midair
       { t: 0.40, flipPitch: Math.PI * 1.04, bodyRoll: 0.28, lArm: -0.75, rArm: -0.75, lArmZ: 0.26, rArmZ: -0.26, lFore: -1.80, rFore: -1.80, lLeg: -1.78, rLeg: -1.62, lKnee: 2.28, rKnee: 2.15, lean: 0.62, headX: 0.36 },
       { t: 0.76, flipPitch: Math.PI * 1.92, bodyRoll: 0.10, lArm: -1.02, rArm: -0.68, lArmZ: -0.58, rArmZ: 0.62, lFore: -1.08, rFore: -0.96, lLeg: -1.18, rLeg: -0.45, lKnee: 1.72, rKnee: 1.05, lean: 0.38, headX: 0.16 },
@@ -589,10 +597,10 @@ export const JUMP_TRICKS = {
   },
   noir_gargoyle_flip: {
     id: 'noir_gargoyle_flip', char: 'noir', kind: 'chain',
-    label: 'Gargoyle Flip', duration: 0.72, w: 26, z: 0.80,
+    label: 'Gargoyle Flip', duration: 0.90, w: 26, z: 0.80,
     vfx: 'shadow',
     keys: [
-      { t: 0.0, flipPitch: 0, lArm: -1.95, rArm: -1.95, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.92, rFore: -0.92, lLeg: -0.60, rLeg: 0.40, lKnee: 0.90, rKnee: 0.50, lean: 0.24, bob: -0.14 },
+      { t: 0.0, flipPitch: 0, lArm: -1.95, rArm: -1.95, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.92, rFore: -0.92, lLeg: -0.60, rLeg: 0.40, lKnee: 0.90, rKnee: 0.50, lean: 0.24, bob: -0.14, ...TOE_OFF },
       { t: 0.38, flipPitch: Math.PI * 1.04, lArm: -0.72, rArm: -0.72, lArmZ: 0.26, rArmZ: -0.26, lFore: -1.82, rFore: -1.82, lLeg: -1.82, rLeg: -1.72, lKnee: 2.32, rKnee: 2.20, lean: 0.64, headX: 0.38 },
       { t: 0.74, flipPitch: Math.PI * 1.94, lArm: -1.02, rArm: -0.92, lArmZ: -0.64, rArmZ: 0.66, lFore: -1.15, rFore: -1.10, lLeg: -1.32, rLeg: -0.98, lLegZ: -0.30, rLegZ: 0.30, lKnee: 1.92, rKnee: 1.65, lean: 0.46, headX: 0.20 },
       { t: 1.0, flipPitch: TAU, lArm: -0.95, rArm: -0.55, lArmZ: -0.48, rArmZ: 0.56, lFore: -0.90, rFore: -0.82, lLeg: -0.70, rLeg: 0.08, lKnee: 1.08, rKnee: 0.58, lean: 0.26, headX: 0.08 },
@@ -662,7 +670,7 @@ export const JUMP_TRICKS = {
   },
   peter_super_leap: {
     id: 'peter_super_leap', char: 'peter', kind: 'charge',
-    label: 'Spider-Leap', duration: 1.12, w: 25, z: 0.74,
+    label: 'Spider-Leap', duration: 1.40, w: 25, z: 0.74,
     vfx: 'ring',
     keys: [
       // Explosive vertical comic launch: arms shooting skyward, push-off legs snapping long
@@ -677,7 +685,7 @@ export const JUMP_TRICKS = {
   },
   peter_backflip: {
     id: 'peter_backflip', char: 'peter', kind: 'chain',
-    label: 'Classic Backflip', duration: 0.66, w: 28, z: 0.74,
+    label: 'Classic Backflip', duration: 0.86, w: 28, z: 0.74,
     vfx: 'ring',
     keys: [
       { t: 0.0, flipPitch: 0, lArm: -2.2, rArm: -2.2, lArmZ: -0.32, rArmZ: 0.32, lFore: -0.38, rFore: -0.38, lLeg: -0.55, rLeg: 0.35, lKnee: 0.85, rKnee: 0.40, lean: -0.16, bob: -0.10 },
@@ -688,10 +696,10 @@ export const JUMP_TRICKS = {
   },
   peter_front_tuck: {
     id: 'peter_front_tuck', char: 'peter', kind: 'chain',
-    label: 'Spider-Tuck', duration: 0.64, w: 28, z: 0.74,
+    label: 'Spider-Tuck', duration: 0.86, w: 28, z: 0.74,
     vfx: 'ring',
     keys: [
-      { t: 0.0, flipPitch: 0, lArm: -1.85, rArm: -1.85, lArmZ: -0.35, rArmZ: 0.35, lFore: -0.55, rFore: -0.55, lLeg: -0.68, rLeg: 0.38, lKnee: 1.05, rKnee: 0.42, lean: 0.20, bob: -0.10 },
+      { t: 0.0, flipPitch: 0, lArm: -1.85, rArm: -1.85, lArmZ: -0.35, rArmZ: 0.35, lFore: -0.55, rFore: -0.55, lLeg: -0.68, rLeg: 0.38, lKnee: 1.05, rKnee: 0.42, lean: 0.20, bob: -0.10, ...TOE_OFF },
       { t: 0.38, flipPitch: Math.PI * 1.02, lArm: -0.76, rArm: -0.76, lArmZ: 0.22, rArmZ: -0.22, lFore: -1.72, rFore: -1.72, lLeg: -1.84, rLeg: -1.62, lKnee: 2.34, rKnee: 2.12, lFoot: 0.50, rFoot: 0.50, lean: 0.58, headX: 0.30 },
       { t: 0.74, flipPitch: Math.PI * 1.90, lArm: -1.65, rArm: -0.60, lArmZ: -0.58, rArmZ: 0.85, lFore: -0.38, rFore: -0.72, lLeg: -1.35, rLeg: 0.35, lKnee: 1.85, rKnee: 0.48, lean: 0.26, headX: -0.12 },
       { t: 1.0, flipPitch: TAU, lArm: -1.28, rArm: -0.78, lArmZ: -0.42, rArmZ: 0.52, lFore: -0.42, rFore: -0.50, lLeg: -0.60, rLeg: 0.22, lKnee: 0.90, rKnee: 0.40, lean: 0.14 },
@@ -699,13 +707,14 @@ export const JUMP_TRICKS = {
   },
   peter_twist_flip: {
     id: 'peter_twist_flip', char: 'peter', kind: 'chain',
-    label: 'Queens Twist', duration: 0.72, w: 30, z: 0.74,
+    label: 'Queens Twist', duration: 0.94, w: 30, z: 0.74,
     vfx: 'ring',
     keys: [
-      { t: 0.0, flipPitch: 0, hipsY: 0, lArm: -2.05, rArm: -1.9, lArmZ: -0.38, rArmZ: 0.38, lFore: -0.42, rFore: -0.46, lLeg: -0.60, rLeg: 0.40, lKnee: 0.95, rKnee: 0.38, lean: 0.14, bob: -0.10 },
-      { t: 0.36, flipPitch: Math.PI * 0.98, hipsY: Math.PI, lArm: -0.82, rArm: -0.82, lArmZ: 0.20, rArmZ: -0.20, lFore: -1.68, rFore: -1.68, lLeg: -1.78, rLeg: -1.40, lKnee: 2.28, rKnee: 1.94, lFoot: 0.52, rFoot: 0.52, lean: 0.54, headX: 0.28 },
-      { t: 0.74, flipPitch: Math.PI * 1.88, hipsY: Math.PI * 1.90, lArm: -1.58, rArm: -1.18, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.32, rFore: -0.45, lLeg: -1.12, rLeg: 0.18, lKnee: 1.42, rKnee: 0.50, lFoot: 0.28, rFoot: 0.34, lean: 0.20, headX: -0.14 },
-      { t: 1.0, flipPitch: TAU, hipsY: TAU, lArm: -1.28, rArm: -0.82, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.40, rFore: -0.48, lLeg: -0.60, rLeg: 0.22, lKnee: 0.90, rKnee: 0.40, lean: 0.14 },
+      { t: 0.0, flipPitch: 0, hipsY: 0, lArm: -2.05, rArm: -1.9, lArmZ: -0.38, rArmZ: 0.38, lFore: -0.42, rFore: -0.46, lLeg: -0.60, rLeg: 0.40, lKnee: 0.95, rKnee: 0.38, lean: 0.14, bob: -0.10, ...TOE_OFF },
+      { ...FRONT_DRIVE, hipsY: 0.18, bodyRoll: -0.12 },
+      { t: 0.46, flipPitch: Math.PI, hipsY: Math.PI * 0.92, bodyRoll: -0.28, lArm: -0.82, rArm: -0.82, lArmZ: 0.20, rArmZ: -0.20, lFore: -1.68, rFore: -1.68, lLeg: -1.70, rLeg: -1.40, lKnee: 2.20, rKnee: 1.94, lFoot: 0.52, rFoot: 0.52, lean: 0.54, headX: 0.28 },
+      { t: 0.80, flipPitch: Math.PI * 1.90, hipsY: Math.PI * 1.93, bodyRoll: -0.08, lArm: -1.48, rArm: -1.12, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.32, rFore: -0.45, lLeg: -1.02, rLeg: -0.24, lKnee: 1.36, rKnee: 0.68, lFoot: 0.20, rFoot: 0.26, lean: 0.22, headX: -0.12 },
+      { t: 1.0, flipPitch: TAU, hipsY: TAU, bodyRoll: 0, lArm: -1.28, rArm: -0.82, lArmZ: -0.45, rArmZ: 0.52, lFore: -0.40, rFore: -0.48, lLeg: -0.64, rLeg: -0.24, lKnee: 1.10, rKnee: 0.84, lean: 0.18, headX: 0 },
     ],
   },
   peter_web_zip: {
@@ -771,7 +780,7 @@ export const JUMP_TRICKS = {
   },
   incendio_solar_vault: {
     id: 'incendio_solar_vault', char: 'incendio', kind: 'charge',
-    label: 'Solar Vault', duration: 1.10, w: 24, z: 0.76,
+    label: 'Solar Vault', duration: 1.40, w: 24, z: 0.76,
     vfx: 'flare',
     keys: [
       { t: 0.0, lArm: -2.42, rArm: -2.42, lArmZ: -0.34, rArmZ: 0.34, lFore: -0.28, rFore: -0.28, lLeg: -0.88, rLeg: 0.56, lLegZ: -0.22, rLegZ: 0.14, lKnee: 1.20, rKnee: 0.14, lFoot: 0.42, rFoot: 0.66, lean: -0.14, headX: -0.22, bob: 0.08 },
@@ -783,20 +792,23 @@ export const JUMP_TRICKS = {
   },
   incendio_barrel: {
     id: 'incendio_barrel', char: 'incendio', kind: 'chain',
-    label: 'Ember Barrel', duration: 0.64, w: 26, z: 0.76,
+    label: 'Ember Barrel', duration: 0.90, w: 26, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, bodyRoll: 0, lArm: -1.42, rArm: -1.42, lArmZ: -0.72, rArmZ: 0.72, lFore: -0.42, rFore: -0.42, lLeg: -0.60, rLeg: 0.38, lKnee: 0.90, rKnee: 0.40, lean: 0.16 },
-      { t: 0.48, bodyRoll: Math.PI, lArm: -1.15, rArm: -1.15, lArmZ: -1.08, rArmZ: 1.08, lFore: -0.35, rFore: -0.35, lLeg: -1.08, rLeg: -0.58, lKnee: 1.48, rKnee: 0.98, lFoot: 0.46, rFoot: 0.46, lean: 0.14 },
-      { t: 1.0, bodyRoll: TAU, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.36, lean: 0.10 },
+      { t: 0.0, bodyRoll: 0, lArm: -1.42, rArm: -1.42, lArmZ: -0.72, rArmZ: 0.72, lFore: -0.42, rFore: -0.42, lLeg: -0.60, rLeg: 0.38, lKnee: 0.90, rKnee: 0.40, lean: 0.16, ...TOE_OFF },
+      // An open aerial cartwheel: side to the run, legs wide, turning slower than a tuck
+      { ...FRONT_DRIVE, hipsY: 0.80, lLeg: -0.90, lKnee: 1.10, rLeg: 0.10, rKnee: 0.50 },
+      { t: 0.46, flipPitch: Math.PI, hipsY: 1.45, lArm: -1.15, rArm: -1.15, lArmZ: -1.08, rArmZ: 1.08, lFore: -0.35, rFore: -0.35, lLeg: -0.78, rLeg: -0.48, lLegZ: -0.62, rLegZ: 0.62, lKnee: 0.82, rKnee: 0.62, lFoot: 0.46, rFoot: 0.46, lean: 0.24 },
+      { t: 0.78, flipPitch: Math.PI * 1.80, hipsY: 1.05, lArm: -1.25, rArm: -1.05, lArmZ: -0.84, rArmZ: 0.88, lFore: -0.38, rFore: -0.42, lLeg: -0.82, rLeg: -0.26, lLegZ: -0.32, rLegZ: 0.32, lKnee: 1.06, rKnee: 0.70, lFoot: 0.16, rFoot: 0.24, lean: 0.18 },
+      { t: 1.0, flipPitch: TAU, hipsY: 0, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.62, rLeg: -0.20, lKnee: 1.06, rKnee: 0.80, lean: 0.18 },
     ],
   },
   incendio_tuck_spin: {
     id: 'incendio_tuck_spin', char: 'incendio', kind: 'chain',
-    label: 'Cinder Tuck', duration: 0.64, w: 28, z: 0.76,
+    label: 'Cinder Tuck', duration: 0.86, w: 28, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.42, rArm: -1.12, lArmZ: -0.45, rArmZ: 0.45, lFore: -0.75, rFore: -0.75, lLeg: -0.92, rLeg: 0.36, lKnee: 1.38, rKnee: 0.42, lean: 0.22 },
+      { t: 0.0, flipPitch: 0, bodyRoll: 0, lArm: -1.42, rArm: -1.12, lArmZ: -0.45, rArmZ: 0.45, lFore: -0.75, rFore: -0.75, lLeg: -0.92, rLeg: 0.36, lKnee: 1.38, rKnee: 0.42, lean: 0.22, ...TOE_OFF },
       { ...FRONT_DRIVE, bodyRoll: -0.22 },
       { t: 0.44, flipPitch: Math.PI * 1.02, bodyRoll: -0.36, lArm: -0.74, rArm: -0.74, lArmZ: -0.24, rArmZ: 0.24, lFore: -1.68, rFore: -1.68, lLeg: -1.78, rLeg: -1.54, lKnee: 2.26, rKnee: 2.02, lFoot: 0.44, rFoot: 0.44, lean: 0.54, headX: 0.28 },
       { t: 0.76, flipPitch: Math.PI * 1.90, bodyRoll: -0.12, lArm: -1.36, rArm: -0.92, lArmZ: -0.78, rArmZ: 0.78, lFore: -0.48, rFore: -0.56, lLeg: -0.96, rLeg: 0.12, lKnee: 1.36, rKnee: 0.58, lean: 0.20 },
@@ -805,10 +817,10 @@ export const JUMP_TRICKS = {
   },
   incendio_flare_flip: {
     id: 'incendio_flare_flip', char: 'incendio', kind: 'chain',
-    label: 'Blaze Flip', duration: 0.68, w: 28, z: 0.76,
+    label: 'Blaze Flip', duration: 0.90, w: 28, z: 0.76,
     vfx: 'flare',
     keys: [
-      { t: 0.0, flipPitch: 0, lArm: -2.05, rArm: -2.05, lArmZ: -0.34, rArmZ: 0.34, lFore: -0.42, rFore: -0.42, lLeg: -0.50, rLeg: 0.35, lKnee: 0.80, rKnee: 0.40, lean: 0.10 },
+      { t: 0.0, flipPitch: 0, lArm: -2.05, rArm: -2.05, lArmZ: -0.34, rArmZ: 0.34, lFore: -0.42, rFore: -0.42, lLeg: -0.50, rLeg: 0.35, lKnee: 0.80, rKnee: 0.40, lean: 0.10, ...TOE_OFF },
       { t: 0.38, flipPitch: Math.PI, lArm: -0.80, rArm: -0.80, lArmZ: 0.20, rArmZ: -0.20, lFore: -1.72, rFore: -1.72, lLeg: -1.82, rLeg: -1.68, lKnee: 2.32, rKnee: 2.18, lean: 0.58, headX: 0.32 },
       { t: 0.75, flipPitch: Math.PI * 1.88, lArm: -1.45, rArm: -1.45, lArmZ: -0.92, rArmZ: 0.92, lFore: -0.36, rFore: -0.36, lLeg: -0.80, rLeg: -0.18, lKnee: 1.02, rKnee: 0.50, lean: 0.16 },
       { t: 1.0, flipPitch: TAU, lArm: -1.20, rArm: -0.88, lArmZ: -0.48, rArmZ: 0.52, lFore: -0.40, rFore: -0.45, lLeg: -0.50, rLeg: 0.22, lKnee: 0.75, rKnee: 0.36, lean: 0.10 },
@@ -986,6 +998,54 @@ export const JUMP_TRICKS = {
   },
 };
 
+// ===========================================================================
+// Somersaults off the ground
+// Nothing in the air can add to a spin: the push-off sets it, and the body only turns faster
+// by tucking and slower by opening. So the keys say how the limbs move, and the rate comes from them.
+// ===========================================================================
+const SPIN_STEPS = 256;
+
+// Moment of inertia side-on about the centre of mass, for a body of mass 1 (m^2).
+export function tumbleInertia(p) {
+  let m = 0, y = 0, z = 0, sq = 0;
+  const add = (mass, py, pz) => { m += mass; y += mass * py; z += mass * pz; sq += mass * (py * py + pz * pz); };
+  const up = d => [Math.cos(p.lean) * d, Math.sin(p.lean) * d];
+  add(0.48, ...up(0.28));
+  add(0.08, ...up(0.72));
+  const [sy, sz] = up(0.50);
+  for (const side of ['l', 'r']) {
+    const thigh = p[side + 'Leg'], shin = thigh + p[side + 'Knee'];
+    const ky = -0.42 * Math.cos(thigh), kz = -0.42 * Math.sin(thigh);
+    add(0.10, ky / 2, kz / 2);
+    add(0.065, ky - 0.24 * Math.cos(shin), kz - 0.24 * Math.sin(shin));
+    const arm = p.lean + p[side + 'Arm'], fore = arm + p[side + 'Fore'];
+    const ey = sy - 0.28 * Math.cos(arm), ez = sz - 0.28 * Math.sin(arm);
+    add(0.03, (sy + ey) / 2, (sz + ez) / 2);
+    add(0.025, ey - 0.16 * Math.cos(fore), ez - 0.16 * Math.sin(fore));
+  }
+  return 0.02 + sq - (y * y + z * z) / m; // 0.02: the trunk's own
+}
+
+function conserveSpin(trick) {
+  const total = trick.keys.at(-1).flipPitch ?? 0;
+  if (Math.abs(total) < TAU - 0.01) return;
+  const pose = {}, table = new Float32Array(SPIN_STEPS + 1);
+  const ease = x => { const c = Math.min(1, Math.max(0, x)); return c * c * (3 - 2 * c); };
+  let turned = 0, last = 0;
+  for (let i = 0; i <= SPIN_STEPS; i++) {
+    const u = i / SPIN_STEPS;
+    // The last of the push winds it up, and the feet reaching for the ground take it out.
+    const feet = (0.3 + 0.7 * ease(u / 0.12)) * (1 - 0.85 * ease((u - 0.86) / 0.14));
+    const rate = feet / tumbleInertia(sampleJumpPose(trick, u, pose));
+    if (i) turned += (rate + last) / 2;
+    last = rate;
+    table[i] = turned;
+  }
+  for (let i = 0; i <= SPIN_STEPS; i++) table[i] *= total / turned;
+  trick.spin = table;
+}
+for (const trick of Object.values(JUMP_TRICKS)) if (trick.kind === 'chain') conserveSpin(trick);
+
 // Prowler shares the weighted vault poses, but owns the trick IDs sent to
 // the HUD and to other players, including manual directional tricks.
 function prowlerTrick(source) {
@@ -1012,8 +1072,6 @@ export function getJumpTrick(trickId) {
   return trickId ? JUMP_TRICKS[trickId] ?? null : null;
 }
 
-const POSE_KEYS = Object.keys(ZERO_JUMP_POSE);
-
 // Evaluate keyframed 3D jump trick pose into `out` (zero allocation).
 // `u` is normalized trick progress in [0, 1].
 export function sampleJumpPose(trick, u, out) {
@@ -1032,6 +1090,10 @@ export function sampleJumpPose(trick, u, out) {
     const v1 = k1[key] !== undefined ? k1[key] : ZERO_JUMP_POSE[key];
     out[key] = poseSegment(f, span, prev?.[key] ?? ZERO_JUMP_POSE[key], v0, v1,
       next?.[key] ?? ZERO_JUMP_POSE[key], prev && k0.t - prev.t, next && next.t - k1.t);
+  }
+  if (trick.spin) {
+    const at = clamped * SPIN_STEPS, n = Math.min(SPIN_STEPS - 1, Math.floor(at));
+    out.flipPitch = trick.spin[n] + (trick.spin[n + 1] - trick.spin[n]) * (at - n);
   }
   return out;
 }

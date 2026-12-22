@@ -4,6 +4,7 @@ import { poseSegment } from './motionCurve.js';
 import * as THREE from 'three';
 import { getAttack, sampleAttackPose } from './attackData.js';
 import { getJumpTrick, sampleJumpPose } from './jumpData.js';
+import { sampleVault } from './vaultTricks.js';
 import { createWallGait } from './wallGait.js';
 import { LEDGE_POSES, CATCHES, HANGS, PULL_ACROSS } from './poses.js';
 import { webRadius } from './webVisuals.js';
@@ -380,6 +381,69 @@ const TRAIL_POSES = {
   gwen: { ...TRAIL, lFore: -0.58, rFore: -0.34, lKnee: 0.9, rKnee: 1.16, lean: 0.38, lFoot: 0.32, rFoot: 0.46 },
   noir: { ...TRAIL, lFore: -0.65, rFore: -0.65, lean: 0.5, roll: -0.1, lFoot: 0.35, rFoot: 0.35, dive: 0.22 },
 };
+// Coming down from a jump: no hero locks into a landing stance on the way. The trick opens into a loose crouch,
+// one arm high and one wide, knees gathered unevenly, which the air lifts and stirs until the feet reach for the
+// ground. Two shapes each, written for one lead side and
+// mirrored for the other, so the same one never comes round twice running. A hero with no entry keeps the trick's own end.
+const DESCENTS = {
+  miles: { lArm: -0.58, rArm: -1.34, lArmZ: -1.0, rArmZ: 0.8, lFore: -0.8, rFore: -0.55, lLeg: -1.3, rLeg: -0.36, lLegZ: -0.44, rLegZ: 0.32, lLegY: -0.24, rLegY: 0.2, lKnee: 1.88, rKnee: 1.55, lFoot: 0.2, rFoot: 0.35, lHand: -0.1, rHand: 0.1, lean: 0.35, twist: -0.18, torsoZ: -0.12, headX: -0.04, sway: 1.2 },
+  // the comic-book crouch: knees wide, one arm out ahead, the other thrown back
+  peter: { lArm: -1.45, rArm: 0.3, lArmZ: -0.85, rArmZ: 1.15, lFore: -0.5, rFore: -0.7, lLeg: -1.45, rLeg: -0.72, lLegZ: -0.52, rLegZ: 0.52, lLegY: -0.4, rLegY: 0.34, lKnee: 2.0, rKnee: 1.75, lFoot: 0.36, rFoot: 0.46, lHand: -0.15, rHand: 0.15, lean: 0.42, twist: 0.2, torsoZ: -0.1, headX: -0.08, sway: 1 },
+  // long arms, one knee folded, the back leg trailing off a pointed toe
+  gwen: { lArm: -0.35, rArm: -1.2, lArmZ: -1.35, rArmZ: 1.1, lFore: -0.3, rFore: -0.38, lLeg: -1.15, rLeg: 0.05, lLegZ: -0.28, rLegZ: 0.2, lLegY: -0.16, rLegY: 0.12, lKnee: 1.8, rKnee: 1.2, lFoot: 0.5, rFoot: 0.66, lHand: 0.12, rHand: -0.12, lean: 0.2, twist: -0.2, torsoZ: 0.1, headX: -0.04, sway: 0.9 },
+  // heavy and hunched, elbows bent, the coat doing the work
+  noir: { lArm: -0.85, rArm: -0.2, lArmZ: -0.8, rArmZ: 1.0, lFore: -1.1, rFore: -0.9, lLeg: -1.25, rLeg: -0.62, lLegZ: -0.36, rLegZ: 0.36, lLegY: -0.22, rLegY: 0.24, lKnee: 1.9, rKnee: 1.55, lFoot: 0, rFoot: 0.12, lHand: 0, rHand: 0, lean: 0.46, twist: 0.14, torsoZ: -0.08, headX: 0.12, sway: 0.6 },
+  incendio: { lArm: -0.5, rArm: -1.4, lArmZ: -1.1, rArmZ: 0.9, lFore: -0.6, rFore: -0.5, lLeg: -1.25, rLeg: -0.3, lLegZ: -0.4, rLegZ: 0.34, lLegY: -0.2, rLegY: 0.18, lKnee: 1.8, rKnee: 1.45, lFoot: 0.3, rFoot: 0.42, lHand: 0, rHand: 0, lean: 0.32, twist: -0.14, torsoZ: -0.1, headX: -0.04, sway: 1 },
+};
+const DESCENTS_ALT = {
+  // the low arm flung back, one leg hanging long
+  miles: { ...DESCENTS.miles, lArm: 0.4, rArm: -2.0, lArmZ: -1.2, rArmZ: 0.85, lFore: -0.6, rFore: -0.65, lLeg: -1.5, rLeg: 0.05, lKnee: 2.1, rKnee: 1.05, lean: 0.28, twist: 0.26, torsoZ: 0.12 },
+  // chest open, one arm up and the other wide, both knees under him
+  peter: { ...DESCENTS.peter, lArm: -2.25, rArm: -0.4, lArmZ: -0.85, rArmZ: 1.55, lFore: -0.55, rFore: -0.4, lLeg: -0.75, rLeg: -1.35, lKnee: 1.45, rKnee: 2.05, lean: 0.3, twist: -0.26, torsoZ: 0.16 },
+  // both arms open wide, knees folded together to one side
+  gwen: { ...DESCENTS.gwen, lArm: -0.75, rArm: -0.35, lArmZ: -1.5, rArmZ: 1.6, lFore: -0.35, rFore: -0.25, lLeg: -0.7, rLeg: -1.2, lKnee: 1.6, rKnee: 1.95, lean: 0.26, twist: 0.22, torsoZ: -0.14 },
+  // one forearm up in front of the brim, the other elbow drawn back, knees tucked
+  noir: { ...DESCENTS.noir, lArm: -1.6, rArm: 0.2, lArmZ: -0.55, rArmZ: 1.05, lFore: -1.2, rFore: -0.75, lLeg: -1.05, rLeg: -1.3, lKnee: 1.75, rKnee: 1.95, lean: 0.55, twist: -0.18, torsoZ: 0.1 },
+  incendio: { ...DESCENTS.incendio, lArm: 0.35, rArm: -1.9, lArmZ: -1.1, rArmZ: 1.0, lLeg: -1.4, rLeg: -0.05, lKnee: 1.95, rKnee: 1.1, twist: 0.2, torsoZ: 0.1 },
+};
+// Four in turn: a single jump moves on by one, a double jump by two, and either way both shape and side change soon.
+const DESCENT_SETS = Object.fromEntries(Object.keys(DESCENTS).map((id) => {
+  const a = DESCENTS[id], b = DESCENTS_ALT[id];
+  return [id, [a, b, mirrorPose(b), mirrorPose(a)]];
+}));
+const DESCENT_KEYS = Object.keys(DESCENTS.peter).filter((key) => key !== 'sway');
+const DESCENT_KINDS = new Set(['ground', 'charge', 'chain', 'air']);
+/** Open the end of a jump `pose` into the hero's descent. Returns how far it is in, 0..1. */
+function descend(pose, id, s, u, fallSpd, steer) {
+  const loose = DESCENT_SETS[id]?.[(s.jump.seq ?? 0) & 3];
+  if (!loose) return 0;
+  // Remote heroes do not measure the ground below them: half gathered suits either end of the fall.
+  const left = fallSpd < 3 ? Infinity : s.groundDist === undefined ? 0.27 : s.groundDist / fallSpd;
+  const open = smooth(0.7, 1, u);
+  const legs = open * smooth(0.1, 0.42, left);
+  const upper = open * (0.5 + 0.5 * smooth(0.06, 0.34, left)); // the arms stay out for balance through the touchdown
+  if (upper < 0.001) return 0;
+  for (const key of DESCENT_KEYS) pose[key] += (loose[key] - pose[key]) * (/Leg|Knee|Foot/.test(key) ? legs : upper);
+  // The faster the fall, the higher the arms float; hands and feet lag behind the shoulders and hips.
+  const lift = upper * smooth(2, 18, fallSpd);
+  pose.lArmZ -= 0.45 * lift; pose.rArmZ += 0.45 * lift;
+  pose.lArm -= 0.35 * lift; pose.rArm -= 0.35 * lift;
+  pose.lKnee -= 0.35 * legs * lift; pose.rKnee -= 0.35 * legs * lift; // and the legs let down
+  pose.flipPitch += 0.24 * legs * (1 - 0.5 * lift); // tipped over the knees, upright again by the time the feet are down
+  const t = s.time * 6.2, k = upper * loose.sway;
+  const a = Math.sin(t), b = Math.sin(t * 0.71 + 1.2), late = Math.sin(t - 0.9);
+  pose.lArm += 0.16 * a * k; pose.rArm -= 0.14 * b * k;
+  pose.lArmZ -= 0.12 * b * k; pose.rArmZ += 0.12 * a * k;
+  pose.lFore += 0.14 * late * k; pose.rFore -= 0.14 * late * k;
+  pose.lHand += 0.2 * late * k; pose.rHand -= 0.2 * late * k;
+  pose.torsoZ += 0.05 * b * k;
+  const m = legs * loose.sway;
+  pose.lKnee += 0.1 * late * m; pose.rKnee += 0.1 * b * m;
+  // and he leans into a turn
+  pose.bodyRoll -= 0.24 * steer * upper;
+  pose.twist += 0.26 * steer * upper;
+  return upper;
+}
 // It unfolds in order, over about a second: m/s of fall over which each part lets go of the soar.
 const UNFOLD = { legs: [2, 17], body: [3, 22], arms: [6, 23], head: [10, 27] };
 const MIRRORED = new Map([SOAR, TRAIL, ...Object.values(SOAR_POSES), ...Object.values(TRAIL_POSES)].map((p) => [p, mirrorPose(p)]));
@@ -578,7 +642,7 @@ export function animate(rig, dt, s) {
       const rightAhead = legR.pivot.rotation.x < legL.pivot.rotation.x;
       rig._phase = (rightAhead ? Math.PI : 0) - STRIKE;
     }
-    rig._phase += dt * cadence;
+    rig._phase += s.sling ? -dt * cadence : dt * cadence; // hauling the slingshot he walks backwards
   }
   rig._running = running;
   if (dt > 0) {
@@ -627,7 +691,7 @@ export function animate(rig, dt, s) {
   }
 
   const jumpSpec = (!atkSpec && !s.swinging && !s.climbing && !wallRun && move !== MOVE.MANTLE && move !== MOVE.OVERHANG && move !== MOVE.ALIGHT && move !== MOVE.ROLL && s.jump) ? getJumpTrick(s.jump.id) : null;
-  const jumpKey = jumpSpec ? `${s.jump.id}:${s.jump.seq ?? 0}` : null;
+  const jumpKey = jumpSpec ? `${s.jump.id}:${s.jump.seq ?? 0}` : move === MOVE.VAULT ? `vault${s.vault}` : null;
   const jumpChanged = jumpKey !== rig._lastJumpKey;
   if (jumpChanged) {
     // Wrap spin & roll springs cleanly on trick start/end so 360/720 spins never unwind backwards
@@ -1312,18 +1376,22 @@ export function animate(rig, dt, s) {
       _jumpPose.headX -= 0.08 * drive;
       const standW = 1 - smooth(0.08, 0.42, amp);
       if (standW > 0.01) {
-        const arc = Math.sin(Math.PI * u);
+        // Both feet leave together: legs snap straight, knees come up under the hips, then reach for the ground
+        const tuck = smooth(0.10, 0.44, u) * (1 - smooth(0.58, 0.92, u));
+        const reach = smooth(0.62, 0.96, u);
         const rise = 1 - smooth(0.18, 0.52, u);
-        // Pull the back leg under the hips and keep both arms driving cleanly upward on a standing jump
-        const avgLeg = (_jumpPose.lLeg + _jumpPose.rLeg) * 0.5;
-        const tuckLeg = Math.min(avgLeg, -0.45 - 0.55 * arc);
-        _jumpPose.lLeg += (tuckLeg - 0.14 * arc - _jumpPose.lLeg) * standW * 0.72;
-        _jumpPose.rLeg += (tuckLeg + 0.10 * arc - _jumpPose.rLeg) * standW * 0.72;
-        const tuckKnee = Math.max(0.42, 0.55 + 1.15 * arc);
-        _jumpPose.lKnee += (tuckKnee - _jumpPose.lKnee) * standW * 0.72;
-        _jumpPose.rKnee += (tuckKnee * 0.88 - _jumpPose.rKnee) * standW * 0.72;
-        _jumpPose.lArm += (-1.55 * rise - 0.82 * (1 - rise) - _jumpPose.lArm) * standW * 0.58;
-        _jumpPose.rArm += (-1.55 * rise - 0.82 * (1 - rise) - _jumpPose.rArm) * standW * 0.58;
+        const k = standW * (0.94 - 0.24 * tuck);
+        const leg = -0.92 * tuck - 0.40 * reach;
+        _jumpPose.lLeg += (leg - 0.12 * tuck - _jumpPose.lLeg) * k;
+        _jumpPose.rLeg += (leg + 0.10 * tuck - _jumpPose.rLeg) * k;
+        const knee = 0.10 + 1.45 * tuck + 0.62 * reach;
+        _jumpPose.lKnee += (knee - _jumpPose.lKnee) * k;
+        _jumpPose.rKnee += (knee * 0.9 - _jumpPose.rKnee) * k;
+        const foot = 0.62 * (1 - reach) - 0.14 * reach;
+        _jumpPose.lFoot += (foot - _jumpPose.lFoot) * k;
+        _jumpPose.rFoot += (foot - _jumpPose.rFoot) * k;
+        _jumpPose.lArm += (-2.05 * rise - 0.82 * (1 - rise) - _jumpPose.lArm) * standW * 0.66;
+        _jumpPose.rArm += (-2.05 * rise - 0.82 * (1 - rise) - _jumpPose.rArm) * standW * 0.66;
         _jumpPose.lean *= 1 - 0.38 * standW;
         _jumpPose.twist *= 1 - 0.55 * standW;
       }
@@ -1332,7 +1400,17 @@ export function animate(rig, dt, s) {
       const drive = amp * (1 - smooth(0.65, 1, u));
       _jumpPose.lean += 0.22 * drive;
       _jumpPose.headX -= 0.10 * drive;
+      // From a standing crouch both legs push, and the pose opens up once they have left the ground
+      const push = (1 - smooth(0.08, 0.42, amp)) * (1 - smooth(0.06, 0.24, u));
+      _jumpPose.lLeg += (0.04 - _jumpPose.lLeg) * push;
+      _jumpPose.rLeg += (0.04 - _jumpPose.rLeg) * push;
+      _jumpPose.lKnee += (0.10 - _jumpPose.lKnee) * push;
+      _jumpPose.rKnee += (0.10 - _jumpPose.rKnee) * push;
+      _jumpPose.lFoot += (0.66 - _jumpPose.lFoot) * push;
+      _jumpPose.rFoot += (0.66 - _jumpPose.rFoot) * push;
     }
+    const loose = !rig._soaring && DESCENT_KINDS.has(jumpSpec.kind)
+      ? descend(_jumpPose, charId, s, u, fallSpd, clamp(s.airSteerX ?? 0, -1, 1)) : 0;
     if (rig._soaring) { // a flip off the web opens straight out into the soar
       const soar = swingFlight(charId, rig._soarHand, fallSpd);
       const k = rig._soar = smooth(0.6, 0.95, u);
@@ -1357,8 +1435,8 @@ export function animate(rig, dt, s) {
     hipsY = _jumpPose.hipsY;
     jumpFlip = _jumpPose.flipPitch;
     bodyRoll = _jumpPose.bodyRoll;
-    headTrack = Math.abs(jumpFlip) > 0.35 ? 0.25 : 0.85;
-    w = jumpSpec.w ?? 26;
+    headTrack = Math.abs(wrapAngle(jumpFlip)) > 0.35 ? 0.25 : 0.85;
+    w = (jumpSpec.w ?? 26) * (1 - 0.4 * loose); // looser limbs on the way down
     z = jumpSpec.z ?? 0.76;
 
     // Environmental second-jump web-snap / canyon slingshot: reach and yank toward the real city anchor(s)
@@ -1382,19 +1460,12 @@ export function animate(rig, dt, s) {
       }
     }
   } else if (move === MOVE.VAULT) {
-    // Fold the trailing leg under the hips while the leading leg clears the hood.
-    const tuck = Math.sin(Math.PI * mu);
-    const slide = charId === 'noir' || charId === 'gwen';
-    lean = 0.48 + 0.72 * tuck;
-    bob = -0.18 - 0.42 * tuck;
-    twist = slide ? -0.72 * tuck : 0.24 * tuck;
-    bodyRoll = (slide ? 0.48 : -0.22) * tuck;
-    lArm = -0.8; rArm = 0.35; lArmZ = -0.46; rArmZ = 0.58;
-    lFore = -0.24; rFore = -0.85;
-    lLeg = -1.72 * tuck; lKnee = 1.9 * tuck;
-    rLeg = -0.55 - tuck; rKnee = (slide ? 0.65 : 2.15) * tuck;
-    rLegZ = 0.72 * tuck; headX = -0.52 * tuck;
-    w = 32; z = 0.8;
+    const p = sampleVault(s.vault ?? 0, mu, _jumpPose);
+    ({ lArm, rArm, lArmZ, rArmZ, lArmY, rArmY, lFore, rFore, lHand, rHand, lLeg, rLeg, lLegZ, rLegZ, lLegY, rLegY,
+      lKnee, rKnee, lFoot, rFoot, lean, twist, torsoZ, bob, headX, headY, hipsY, bodyRoll } = p);
+    jumpFlip = p.flipPitch;
+    headTrack = Math.abs(jumpFlip) > 1.2 ? 0.25 : 0.85;
+    w = 32; z = 0.9;
   } else if (move === MOVE.BAR) {
     const tuck = Math.sin(Math.PI * mu) ** 2;
     jumpFlip = -BAR_SWEEP * mu;
@@ -2090,6 +2161,20 @@ export function animate(rig, dt, s) {
     headX -= 0.05;
   }
 
+  // ---- ground slingshot: a web in each hand, leaning back against them as they load
+  if (s.sling && !atkSpec) {
+    aimL = aimR = true; // box armL = model right hand
+    aimTargetL = s.sling.a; aimTargetR = s.sling.b;
+    const load = s.sling.load;
+    lFore = rFore = -0.1 - 0.3 * load;
+    lHand = rHand = -0.1;
+    lean -= 0.12 + 0.3 * load;
+    bob -= 0.05 + 0.13 * load;
+    lKnee += 0.35 * load; rKnee += 0.35 * load;
+    lLeg -= 0.3 * load; rLeg -= 0.3 * load;
+    headX += 0.1 + 0.2 * load;
+  }
+
   // ---- whole-body orientation: pitch (tilt + flip + attack pitch) and roll about the body centre
   const posed = Boolean(atkSpec || jumpSpec || streetMove);
   const zipPose = Boolean(zipArm);
@@ -2192,7 +2277,7 @@ export function animate(rig, dt, s) {
   }
   rig.recoil = recoil;
   // ---- trunk
-  hips.position.y = 0.95 + spring(rig, 'bob', bob, dt, posed || zipPose || land > 0.3 ? 26 : 18, zipPose ? 0.68 : 0.85);
+  hips.position.y = 0.95 - (s.street?.sink ?? 0) + spring(rig, 'bob', bob, dt, posed || zipPose || land > 0.3 || move === MOVE.CHARGE ? 26 : 18, zipPose ? 0.68 : 0.85);
   hips.rotation.y = spring(rig, 'hipsY', hipsY, dt, posed || zipPose ? 26 : 14, zipPose ? 0.68 : 0.82, false);
   hips.rotation.x = spring(rig, 'hipsX', hipsX, dt, 10, 0.85);
   hips.rotation.z = spring(rig, 'hipsZ', hipsZ, dt, 14, 0.8);
@@ -2207,7 +2292,8 @@ export function animate(rig, dt, s) {
   head.rotation.x = spring(rig, 'headX', headX, dt, 12, 0.85)
     + (-torso.rotation.x * 0.5 - (s.swinging ? s.tilt * 0.35 : 0)) * headTrack;
   head.rotation.y = spring(rig, 'headY', headY, dt, 8, 0.9)
-    - (posed ? torso.rotation.y * 0.45 : (hips.rotation.y + torso.rotation.y) * (s.climbing ? 0.6 + 0.35 * (rig._crawl ?? 0) : 0.6));
+    // round a full twist the neck leads into the turn and comes back, it does not wind up with the hips
+    - (move === MOVE.VAULT ? Math.sin(hips.rotation.y) * 0.45 + torso.rotation.y * 0.6 : posed ? torso.rotation.y * 0.45 : (hips.rotation.y + torso.rotation.y) * (s.climbing ? 0.6 + 0.35 * (rig._crawl ?? 0) : 0.6));
   const headCounterRoll = s.climbing ? climbLean : g.rotation.z;
   head.rotation.z = -headCounterRoll * 0.4 - torso.rotation.z * (s.climbing ? 0.35 + 0.5 * (rig._crawl ?? 0) : 0.35) + spring(rig, 'headZ', headZ, dt, 7, 0.9);
 
@@ -2490,7 +2576,7 @@ function updateContact(rig, dt, s, p) {
       ? (s.attack.u ?? 0) < (p.atkSpec.pullPeak ?? 0.42)
       : p.jumpSpec
         ? (s.jump?.u ?? 0) < 0.12
-        : (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
+        : !s.sling && (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
     const grip = s.point && !p.atkSpec ? 'point' : cast ? castShape : 'grip';
     if (p.aimL) hl.shape = grip;
     if (p.aimR) hr.shape = grip;
@@ -2537,10 +2623,10 @@ function updateContact(rig, dt, s, p) {
     const vault = p.move === MOVE.VAULT;
     if (skid) c.pull = rig._bar.pull;
     for (let i = 0; i < 2; i++) {
-      if (!bar && i !== (p.move === MOVE.POLE_R ? 1 : 0)) continue;
+      if (!bar && !(vault && s.street.hands === 2) && i !== (p.move === MOVE.POLE_R ? 1 : 0)) continue;
       const h = c.hands[i];
       h.kind = bar ? 'bar' : vault ? 'vault' : 'post';
-      h.at = s.street.grip;
+      h.at = (vault && s.street.grips?.[i]) || s.street.grip;
       h.along = skid ? s.street.along : null;
       h.turns = skid; // this bar turns with the hero; a traffic bar lies along x
       h.shape = vault ? 'splay' : bar ? 'bar' : 'grip';
