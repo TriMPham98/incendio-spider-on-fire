@@ -1224,18 +1224,18 @@ export function animate(rig, dt, s) {
     const surgeAmp = style.surge * (1 + 0.35 * sprintCrawl);
     const idleShift = (1 - m) * cid.shift * 0.03;
     bob = style.bob + surgeAmp * surgeWave * (1 - 0.55 * Math.abs(toSide)) + 0.007 * still - 0.04 * sprintCrawl;
-    hipsPZ = style.hipsPZ - m * (0.21 + 0.03 * surgeWave) + 0.025 * sprintCrawl - 0.045 * down; // hug closer on fast sprint, ease out looking down
+    hipsPZ = style.hipsPZ - m * (0.08 + 0.03 * surgeWave) + 0.025 * sprintCrawl - 0.045 * down; // hug closer on fast sprint, ease out looking down
     // moving, the whole spine works: hips swing over the bent leg, ribs over the hand that holds. At rest it settles.
     const work = (rest, crawl) => rest + (crawl - rest) * m;
-    hipsPX = -work(0.055, 0.12) * rY - work(0.065, 0.09) * rX + surgeAmp * 0.8 * surgeWave * toSide + idleShift;
-    hipsZ = work(0.075, 0.2) * rY + work(0.095, 0.14) * rX + idleShift * 1.4;
-    torsoZ = -work(0.12, 0.34) * rY - work(0.11, 0.2) * rX - idleShift * 1.8; // reaching shoulder lifts cleanly
-    twist = (work(0.11, 0.32) + 0.04 * sprintCrawl) * drive;
-    hipsY = -(work(0.08, 0.24) + 0.03 * sprintCrawl) * drive;
+    hipsPX = -work(0.055, 0.08) * rY - work(0.065, 0.075) * rX + surgeAmp * 0.8 * surgeWave * toSide + idleShift;
+    hipsZ = work(0.075, 0.13) * rY + work(0.095, 0.11) * rX + idleShift * 1.4;
+    torsoZ = -work(0.12, 0.22) * rY - work(0.11, 0.15) * rX - idleShift * 1.8; // reaching shoulder lifts cleanly
+    twist = (work(0.11, 0.2) + 0.04 * sprintCrawl) * drive;
+    hipsY = -(work(0.08, 0.15) + 0.03 * sprintCrawl) * drive;
     // pelvis tucked under and the lower back rounded over it, for a build that would otherwise stick out behind
     const tuck = style.tuck ?? 0;
     hipsX = -tuck;
-    lean = style.lean + tuck + 0.02 * m + 0.08 * sprintCrawl - 0.07 * down; // hips back off the wall, chest held off it on the arms
+    lean = style.lean + tuck + 0.02 * m + 0.08 * sprintCrawl - 0.07 * down; // hips back off the wall, chest close to it, as at rest
 
     // head: neck craned back so the eyes are up the route, not on the wall, level and steady while the shoulders roll under it for the next hold (never cancel S+D into staring at brick!)
     if (Math.abs(toSide) > 0.18) rig._downSide = Math.sign(toSide);

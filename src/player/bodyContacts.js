@@ -1142,7 +1142,7 @@ export function createBodyContacts({ rig, meshes, legs, arms, hands, headBone, c
       hint.copy(limbUpR).multiplyScalar(-2.2 * crawl * reach / size).addScaledVector(limbInto, 2.2 * crawl * rise / size)
         .addScaledVector(limbInto, still * (-1.85 + 1.15 * hang))
         .addScaledVector(limbUpR, still * (-1.25 - 0.35 * hang - 0.6 * low))
-        .addScaledVector(limbRightR, out * (0.66 * crawl + still * (0.9 + 1.47 * hang + 0.2 * low)));
+        .addScaledVector(limbRightR, out * (0.62 * crawl + still * (0.9 + 1.47 * hang + 0.2 * low)));
       wallGuard.point = limb.point;
       wallGuard.into = limbInto;
       wgOut.copy(limbRightR).multiplyScalar(out);
