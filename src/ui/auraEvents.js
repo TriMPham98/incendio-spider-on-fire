@@ -8,6 +8,7 @@ import { setDuck } from '../audio/bus.js';
 // plain: swinging stays free of the hero's own colour, so its words are lettered in white
 const MOMENTS = {
   point_launch: { word: 'FWOOSH!', impact: 0.45 },
+  sling_launch: { word: 'FWOOSH!', impact: 0.45 },
   trick_catch: { word: 'THWIP!', plain: true },
   heavy_catch: { word: 'THWIP!', plain: true },
   dive_skim_catch: { word: 'WHOOM!', plain: true, big: true, impact: 0.7, bass: 1, startle: 16 },

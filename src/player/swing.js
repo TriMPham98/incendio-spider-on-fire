@@ -22,6 +22,7 @@ import {
 //             A line too long for the street does not end there: the hero runs it out, hurdles what is in
 //             the way and kicks off into the next arc. Holding S lands instead.
 //             On the ground a quick tap is a melee hit (see takeTap); holding past TAP_TIME hops, then fires.
+//             With A / D held near a street corner, the line goes to that corner and whips the hero round it.
 //   W        : reel in harder + pump.   A/D : steer.   Mouse: the arc bends toward where you look.
 //   RMB / Q  : zip - hold to be yanked straight to the anchor (vaults roof edges).
 //             Look down and it goes to the exact point under the crosshair: roof, street or wall.
@@ -61,6 +62,27 @@ export const SWING = {
   SPEED_CAP: 33,          // m/s; a faster dive eases down to this instead of being cut
   DIVE_CAP: 7,            // m/s more than that for a moment after catching a steep dive
   CAP_EASE: 2.5,          // 1/s
+  // momentum: good moves in a row raise SPEED_CAP for a while
+  FLOW_MAX: 9,            // m/s on top of SPEED_CAP at most
+  FLOW_PERFECT: 2,        // m/s for a perfect release of a real swing
+  FLOW_SKIM: 1.5,         // m/s for skimming the street, once a swing
+  FLOW_SKIM_TIME: 0.35,   // s of skimming that takes
+  FLOW_HOLD: 4,           // s it stays after the last gain
+  FLOW_FADE: 1.5,         // m/s lost per second after that
+  FLOW_STOP: 5,           // m/s below which the hero has stopped, and it drains at FLOW_DRAIN
+  FLOW_DRAIN: 12,         // m/s per second
+  EARNED_TIME: 0.6,       // s on the line that makes it a real swing: tapping webs while rising earns nothing
+  // corner whip
+  WHIP_SPEED: 12,         // m/s along the street it takes
+  WHIP_AHEAD: 18,         // m, furthest corner ahead
+  WHIP_NEAR: 7,           // m beside the hero, closest and furthest corner
+  WHIP_FAR: 22,
+  WHIP_RISE: 3,           // m of building needed above the hand
+  WHIP_EXIT: 25,          // m of open street needed round the corner
+  WHIP_HEADING: 0.55,     // rad off the street's own direction at most
+  WHIP_DIP: -3,           // m/s down on the way in
+  WHIP_LIFT: 0.42,        // rise on the way out, as a share of the speed along the street
+  WHIP_LIFT_MAX: 13,      // m/s
   ZIP_CAP: 44,            // m/s, a zip has to reach its anchor and keeps its own limit
   ZIP_CAP_EASE: 6,        // 1/s
   GROUND_ASSIST: 4,       // m/s^2 subtle cushion right above asphalt (SMART_REEL does the real work)
@@ -159,6 +181,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   let lastReleaseStyle = 'none';
   let pointLaunchWindow = false;
   let previewOK = false;
+  let flow = 0, flowT = 0, skimT0 = 0; // flow: m/s that good moves have added to the speed cap
+  let corner = null;    // corner the last pickSwing chose, null for an ordinary anchor
+  let whip = null;      // { x, z, fx, fz, sx, sz, lat, speed, turned, done } while whipping round one
+  let whipCount = 0, whipYaw = 0; // whipYaw: rad turned that the camera has not taken over yet
   let needRepress = false, fireSpent = false, wallT = 0, stuckT = 0;
   let lastReleaseQuality = 0, perfectCount = 0, releaseHint = 0;
   let swingHand = 1;
@@ -489,6 +515,110 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     return false;
   }
 
+  const speedCap = () => P.SPEED_CAP + flow;
+
+  function addFlow(amount) {
+    flow = Math.min(P.FLOW_MAX, flow + amount);
+    flowT = P.FLOW_HOLD;
+  }
+
+  function fadeFlow(ctx, dt) {
+    flowT = Math.max(0, flowT - dt);
+    if (ctx.vel.length() < P.FLOW_STOP && !attached) flow = Math.max(0, flow - P.FLOW_DRAIN * dt);
+    else if (flowT === 0) flow = Math.max(0, flow - P.FLOW_FADE * dt);
+  }
+
+  // The near corner of the street that opens on the side held with A / D. Same outputs as pickAnchor, plus `corner`.
+  function pickCorner(ctx, out) {
+    const lat = (ctx.keys.KeyD ? 1 : 0) - (ctx.keys.KeyA ? 1 : 0);
+    const { pos, vel } = ctx, speed = Math.hypot(vel.x, vel.z);
+    if (lat === 0 || ctx.keys.KeyS || ctx.grounded || ctx.climbing || speed < P.WHIP_SPEED) return false;
+    // the street runs along one axis: F is that direction, T the way he wants to turn
+    const alongX = Math.abs(vel.x) > Math.abs(vel.z);
+    const fx = alongX ? Math.sign(vel.x) : 0, fz = alongX ? 0 : Math.sign(vel.z);
+    if ((vel.x * fx + vel.z * fz) / speed < Math.cos(P.WHIP_HEADING)) return false;
+    camera.getWorldDirection(_f);
+    const side = Math.sign((-_f.z * -fz + _f.x * fx) * lat); // camera right against the street's right
+    const sx = -fz * side, sz = fx * side;
+    if ((-_f.z * sx + _f.x * sz) * lat < 0.5 * Math.hypot(_f.x, _f.z)) return false; // the camera looks across the street
+    hand.set(pos.x, pos.y + P.BODY_HEIGHT, pos.z);
+    let best = Infinity;
+    grid.nearby(pos.x, pos.z, P.WHIP_AHEAD + P.WHIP_FAR, near);
+    for (let i = 0; i < near.length; i++) {
+      const b = near[i];
+      if (b.max.y < hand.y + P.WHIP_RISE || b.min.y > pos.y || b.vehicle || b.spire) continue;
+      if (b.max.x - b.min.x < 5 || b.max.z - b.min.z < 5) continue; // a building, not its trim
+      const cx = fx - sx > 0 ? b.max.x : b.min.x, cz = fz - sz > 0 ? b.max.z : b.min.z; // far along F, near along T
+      const ahead = (cx - pos.x) * fx + (cz - pos.z) * fz, r = (cx - pos.x) * sx + (cz - pos.z) * sz;
+      if (ahead < 0 || ahead > P.WHIP_AHEAD || r < P.WHIP_NEAR || r > P.WHIP_FAR || ahead >= best) continue;
+      const { minX, maxX, minZ, maxZ } = WORLD.land;
+      const ex = cx + fx * r, ez = cz + fz * r;
+      if (ex < minX + 3 || ex > maxX - 3 || ez < minZ + 3 || ez > maxZ - 3) continue;
+      // open street on the way there, through the bend and out the other side
+      _s2.set(fx, 0, fz);
+      if (grid.raycast(hand, _s2, ahead + r + 2)) continue;
+      _vc.set(ex, hand.y, ez);
+      _s2.set(sx, 0, sz);
+      if (grid.raycast(_vc, _s2, P.WHIP_EXIT)) continue;
+      const nx = (fx - sx) * Math.SQRT1_2, nz = (fz - sz) * Math.SQRT1_2;
+      for (let k = 1.2; k > 0.5; k -= 0.3) {
+        const y = Math.min(b.max.y - 1.6, hand.y + Math.max(9, r * k)); // under the cornice
+        _p.set(cx + nx * 0.2, y, cz + nz * 0.2);
+        if (isInSanctuary(_p) || pointInsideAnyBox(_p) || blocked(hand, _p, b)) continue;
+        out.copy(_p);
+        previewSurface.set(cx + nx * 0.035, y, cz + nz * 0.035);
+        previewNormal.set(nx, 0, nz);
+        previewBox = b;
+        corner = { x: cx, z: cz, fx, fz, sx, sz, lat, speed, turned: 0, done: false };
+        best = ahead;
+        break;
+      }
+    }
+    return best < Infinity;
+  }
+
+  /** What a swing web grabs: the corner to turn round when there is one, else the usual anchor. */
+  function pickSwing(ctx, out) {
+    corner = null;
+    return pickCorner(ctx, out) || pickAnchor(ctx, out);
+  }
+
+  // Round the corner at arm's length. The web steers, carries the weight and lifts him into the new street.
+  function whipStep(ctx, h, lat) {
+    const { pos, vel } = ctx, w = whip;
+    const rx = pos.x - w.x, rz = pos.z - w.z, r = Math.hypot(rx, rz) || 1;
+    const passed = rx * w.fx + rz * w.fz; // m beyond the corner
+    const speed = Math.max(Math.hypot(vel.x, vel.z), Math.min(w.speed, speedCap()));
+    let tx = w.fx, tz = w.fz;
+    if (passed > 0) { // along the circle, from F to T
+      const out = Math.max(0, -(rx * w.sx + rz * w.sz));
+      const l = Math.hypot(out, passed) || 1;
+      tx = (w.fx * out + w.sx * passed) / l; tz = (w.fz * out + w.sz * passed) / l;
+      w.turned = Math.atan2(passed, out);
+      if (w.turned > 1.5) w.done = true;
+    }
+    const was = Math.atan2(vel.x, vel.z);
+    let turn = Math.atan2(tx, tz) - was;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    const lim = Math.max(1.5, (1.6 * speed) / r) * h; // enough to hold the circle and to ease onto it
+    turn = THREE.MathUtils.clamp(turn, -lim, lim);
+    vel.x = Math.sin(was + turn) * speed; vel.z = Math.cos(was + turn) * speed;
+    if (passed > 0) whipYaw += turn;
+    const u = THREE.MathUtils.smoothstep(w.turned, 0.1, 1.2);
+    const vy = P.WHIP_DIP + (Math.min(P.WHIP_LIFT_MAX, speed * P.WHIP_LIFT) - P.WHIP_DIP) * u;
+    vel.y += (vy - vel.y) * (1 - Math.exp(-7 * h));
+    tension += ((passed > 0 ? 1 : 0.45) - tension) * Math.min(1, h * 20);
+    const contact = ctx.moveBody(vel.x * h, vel.y * h, vel.z * h);
+    if (contact || ctx.grounded || lat !== w.lat) endWhip(ctx); // let go of the key: an ordinary swing from here
+    return contact;
+  }
+
+  function endWhip(ctx) {
+    whip = null;
+    hand.set(ctx.pos.x, ctx.pos.y + P.BODY_HEIGHT, ctx.pos.z);
+    L = Math.max(P.MIN_ROPE, hand.distanceTo(anchor));
+  }
+
   // Downward zip: the exact point under the crosshair, when it is clearly below the hero.
   // Fills downTarget / downBox / downFloor.
   function pickDown(ctx) {
@@ -670,6 +800,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     else if (sideFrac < -0.18) swingHand = 0;
     else swingHand = 1 - swingHand;
     catchImpact = Math.min(1, Math.max(0, (-ctx.vel.y - 8) / 24));
+    whip = !zip && corner ? corner : null;
+    if (whip) whipCount++;
+    corner = null;
+    skimT0 = 0;
     hanging = false;
     pumping = false;
     steerInput = 0;
@@ -726,6 +860,8 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const wasLatched = latched;
     const wasZipReleased = zipWebReleased;
     const swingLaunch = Boolean(isLaunch && boost && wasLatched && !wasZip);
+    const realSwing = wasLatched && !wasZip && (latchAge >= P.EARNED_TIME || Boolean(whip?.done));
+    whip = null;
     if (attached && extend > 0.18 && !wasZipReleased) {
       const charId = getCharId();
       detachedWebs.spawn(path, ctx.vel, { charId, length: lastPathLen, dur: 0.54 });
@@ -760,6 +896,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (q >= P.PERFECT && speed > 15) {
         perfectCount++;
         wasPerfect = true;
+        if (realSwing) addFlow(P.FLOW_PERFECT);
       }
       const qb = 0.2 + q;
       const h = Math.hypot(vel.x, vel.z);
@@ -770,7 +907,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (vel.y > -6) vel.y += P.RELEASE_UP * (swingLaunch ? 2.15 : 0.85) * (0.5 + 0.5 * sf) * qb;
       vel.multiplyScalar(1 + P.SLING * sf * lastTension * q);
       const s = vel.length();
-      const cap = Math.max(wasZip ? P.ZIP_CAP : P.SPEED_CAP, speed); // the boost stops at the cap, carried speed is kept
+      const cap = Math.max(wasZip ? P.ZIP_CAP : speedCap(), speed); // the boost stops at the cap, carried speed is kept
       if (s > cap) vel.multiplyScalar(cap / s);
       lastReleaseSpeed = vel.length();
       if (swingLaunch) {
@@ -782,7 +919,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     if (!silent && !(wasZip && wasZipReleased)) {
       audio?.release?.(getCharId(), boost ? lastReleaseQuality : 0, boost ? lastReleaseSpeed : 0, wasZip ? 0 : handSide(), swingLaunch);
     }
-    resources?.onSwingRelease?.({ wasZip, wasLatched, isPerfect: wasPerfect });
+    resources?.onSwingRelease?.({ wasZip, wasLatched, isPerfect: wasPerfect, earned: wasPerfect && realSwing });
   }
   let lastTension = 0;
 
@@ -1014,6 +1151,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
 
     latchAge += h;
+    if (whip) return whipStep(ctx, h, lat);
     let ramp = Math.min(1, latchAge / P.TENSION_TIME);
     ramp = ramp * ramp * (3 - 2 * ramp);
     let tv = 0;
@@ -1125,7 +1263,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         const l = _p.length();
         const nadir = Math.max(0, 1 - Math.abs(vel.y) / 22);
         const pumpEff = (0.2 + 0.8 * nadir) * (0.25 + 0.75 * lineLoad);
-        if (l > 1) vel.addScaledVector(_p, (P.PUMP * pumpEff * (0.94 + 0.22 * (ctx.tuck ?? 0)) * h * Math.max(0, 1 - vel.length() / P.SPEED_CAP)) / l);
+        if (l > 1) vel.addScaledVector(_p, (P.PUMP * pumpEff * (0.94 + 0.22 * (ctx.tuck ?? 0)) * h * Math.max(0, 1 - vel.length() / speedCap())) / l);
       }
       const steerLoad = 0.4 + 0.6 * lineLoad;
       if (lat !== 0) { // steer along camera right (horizontal), scaled by rope load
@@ -1158,10 +1296,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     }
     // drag + cap (temporary dive slingshot cap bonus when catching a steep dive)
     applyDrag(vel, DRAG.SWING, h);
-    let effCap = P.SPEED_CAP;
+    let effCap = speedCap();
     if (!zipping && catchImpact > 0.3) {
       const bonusFade = vel.y > 0 ? Math.exp(-Math.max(0, latchAge - 0.5) * 0.9) * Math.max(0, 1 - vel.y / 38) : 1;
-      effCap = P.SPEED_CAP + P.DIVE_CAP * catchImpact * bonusFade;
+      effCap = speedCap() + P.DIVE_CAP * catchImpact * bonusFade;
     }
     const sp = vel.length();
     const effZipCap = spireZipCommitted ? 66 : zipping ? P.ZIP_CAP : effCap;
@@ -1206,6 +1344,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
   function hangFrom(ctx, hold, startYaw, yaw) {
     const top = hold ? _e.set(hold.x + hold.nx * 0.03, hold.y - 0.07, hold.z + hold.nz * 0.03) : _e.copy(heli.grip);
     _nTmp.set(hold ? hold.nx : 0, hold ? 0 : -1, hold ? hold.nz : 0);
+    corner = null;
     attach(ctx, top, hold ? hold.box : { heli: true }, false, false, top, _nTmp);
     const deepest = hold ? Math.min(P.LINE_MAX, hold.clear - P.BODY_HEIGHT - P.LINE_FLOOR) : 12;
     line = { hold, startYaw, yaw, deepest, t: 0, climb: false, latch: true, from: ctx.pos.clone().sub(top) };
@@ -1284,6 +1423,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     const spacePressed = !!keys.Space && !prevSpace;
     prevSpace = !!keys.Space;
     time += dt;
+    fadeFlow(ctx, dt);
 
     if (isInSanctuary(ctx.pos)) {
       if (attached) {
@@ -1321,7 +1461,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
         downSurface.copy(downTarget);
         downNormal.set(0,1,0);
       } else downOK = !spireOK && pickDown(ctx); // every frame: the mark sits under the crosshair, so lag would show
-      if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickAnchor(ctx, preview); }
+      if (previewTimer <= 0) { previewTimer = P.PREVIEW_INTERVAL; previewOK = pickSwing(ctx, preview); }
       if (!fire && !zip) { needRepress = false; missArmed = false; }
       if (firePressed || zipPressed) missArmed = true;
       if (zip || !ctx.grounded || ctx.climbing) groundPress = -1;
@@ -1363,7 +1503,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
               attemptCd = 0.18;
               missArmed = false;
             }
-          } else if (pickAnchor(ctx, _e)) {
+          } else if (zip ? pickAnchor(ctx, _e) : pickSwing(ctx, _e)) {
             const allowed = !resources
               ? true
               : (zip ? resources.trySpendZip(handSide()) : resources.trySpendSwing(handSide()));
@@ -1449,6 +1589,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       if (up > 0 && up > ctx.vel.y) { ctx.vel.y = up; planted = runT = 0; }
     }
     if (dt > 0) for (let i = 0; i < n; i++) if (step(ctx, h, wDown, lat, brake)) contact = true;
+    if (whip?.done) { fireSpent = true; release(ctx, true); return false; } // round it: the web lets go into the new street
     if (!ctx.grounded) leftGround = true;
     if (brake && !hanging && age > 0.5 && lat === 0 && ctx.vel.length() < P.HANG_SPEED && ropeDir.y < -P.HANG_ROPE) hanging = true;
 
@@ -1520,6 +1661,10 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
       : 0;
     skimIntensity += (skimT - skimIntensity) * Math.min(1, dt * 10);
 
+    if (skimIntensity > 0.5 && skimT0 < P.FLOW_SKIM_TIME) {
+      skimT0 += dt;
+      if (skimT0 >= P.FLOW_SKIM_TIME) addFlow(P.FLOW_SKIM);
+    }
     if (skimIntensity > 0.25) {
       skimSparkAcc += dt * (14 + skimIntensity * 26);
       while (skimSparkAcc >= 1) {
@@ -1540,7 +1685,7 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     // end conditions
     const landing = brake || (latched && runTotal > P.RUN_GIVE_UP);
     if (!zipping && landing && (leftGround || age > Math.max(0.25, fireTime + 0.12)) && ctx.grounded && ctx.vel.y <= 0.5) { fireSpent = true; release(ctx, false); return false; }
-    if (!zipping && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { fireSpent = true; release(ctx, true); return false; }
+    if (!zipping && !whip && latched && (dFinal < 3 || (!wrapped && hand.y > anchor.y + 1.5))) { fireSpent = true; release(ctx, true); return false; }
     return true;
   }
 
@@ -1858,6 +2003,13 @@ export function createSwing(scene, domElement, camera, gauntlets, grid, audio, g
     get active() { return attached; },
     get zipping() { return attached && zipping; },
     get tension() { return tension; },
+    /** m/s the current run of good moves has added to the speed cap. */
+    get flow() { return flow; },
+    addFlow,
+    get whipping() { return attached && Boolean(whip); },
+    get whipCount() { return whipCount; },
+    /** rad the hero has been whipped round since the last call, for the camera to follow. */
+    takeWhipTurn() { const t = whipYaw; whipYaw = 0; return t; },
     get ropeDir() { return ropeDir; },
     get wrapped() { return wrapped; },
     get wrapCount() { return wrapCount; },

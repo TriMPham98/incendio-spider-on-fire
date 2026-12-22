@@ -7,6 +7,7 @@ import { createSurfaceProbe } from '../audio/surfaces.js';
 import { buildHero, animate, lerpAngle, climbTurn, applyHeroPalette, MOVE, ROLL_TIME } from './hero.js';
 import { LEDGE_EDGE } from './poses.js';
 import { pointYaw } from './pointPose.js';
+import { createSlingshot } from './slingshot.js';
 import { createCharacterSkin } from './characterRig.js';
 import { createAttackVfx } from './attackVfx.js';
 import { createCombat } from './combat.js';
@@ -279,6 +280,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
 
   let manualTrick = false, counterTime = 0, recoil = 0, recoilSide = 0;
   function clearInputs() {
+    sling.cancel(vel); // losing the keys must not fire it
     manualTrick = false;
     for (const k in keys) keys[k] = false;
     jumpQueued = false;
@@ -471,6 +473,27 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
   });
   abilities.register(combat);
 
+  const sling = createSlingshot({
+    scene, grid, audio, resources,
+    hands: rig.gauntlets,
+    getCharId: () => skin.wanted || 'incendio',
+    canStart: () => grounded && !groundBox?.vehicle && !perching && !climbing && !wallRun && mantleT < 0 && recoverT <= 0
+      && tumbleT < 0 && !reflection && !inspecting && !swing.active && !combat.active && !heliRide.active
+      && !street.busy && !jumpCtrl.charging && !isInSanctuary(pos),
+    onLaunch: (load) => {
+      swing.addFlow(3 * load);
+      grounded = false;
+      groundBox = null;
+      jumpCtrl.triggerSwingFlip();
+      fovKick = Math.max(fovKick, 5 + 6 * load);
+      shake = Math.max(shake, 0.05 + 0.1 * load);
+      releaseLag = Math.max(releaseLag, load);
+      attackVfx.dustBurst(pos, _upVec, 0.6 + 0.6 * load, 'land');
+      if (load > 0.5) onAuraEvent?.('sling_launch', { pos, charId: skin.wanted || 'incendio' });
+    },
+  });
+  abilities.register(sling);
+
   // --------------------------------------------------------------- helpers
   function exitCornerWrap() {
     if (wrapT < 0) return;
@@ -609,6 +632,12 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
         s.p2z = r2(pointTarget2.z);
         if (pointTargetId2) s.p2i = pointTargetId2;
       }
+    }
+    if (sling.active) {
+      const [a, b] = sling.anchors;
+      s.sl = r2(sling.load);
+      s.lax = r2(a.x); s.lay = r2(a.y); s.laz = r2(a.z);
+      s.lbx = r2(b.x); s.lby = r2(b.y); s.lbz = r2(b.z);
     }
     if (swinging) {
       s.ax = r2(swing.anchor.x);
@@ -2451,6 +2480,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       }
     }
 
+    if (dodgeBuffer > 0 && dodgeCd <= 0 && sling.active) sling.cancel(vel);
     // Active Dodge / Parkour Roll on ground (also cancels hard-land recovery & jump charge) or quick-detach off walls
     if (dodgeBuffer > 0 && dodgeCd <= 0 && !swing.active && !combat.active && mantleT < 0) {
       if (grounded && !dodgeActive) {
@@ -2722,6 +2752,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       if (trickBoostTimer > 0) {
         trickBoostTimer = 0;
         const spd = vel.length();
+        swing.addFlow(2);
         if (spd > 4) vel.multiplyScalar((spd + 4.2) / spd);
         fovKick = Math.max(fovKick, 8.5);
         onAuraEvent?.('trick_catch', { pos, charId: skin.wanted || 'incendio' });
@@ -2853,6 +2884,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     } else if (swing.hanging && !combat.active) moveId = MOVE.HANG;
     if (combat.active) {
       facing = lerpAngle(facing, combat.facing, 1 - Math.exp(-dt * 22));
+    } else if (sling.active) {
+      facing = lerpAngle(facing, sling.facing, 1 - Math.exp(-dt * 14));
     } else if (swing.line) {
       facing = lerpAngle(facing, swing.lineYaw, 1 - Math.exp(-dt * 5)); // a lazy turn on the line
     } else if (moveId === MOVE.PERCH && groundBox?.vehicle) {
@@ -2882,7 +2915,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       moveId = MOVE.REFLECT;
       facing = lerpAngle(facing, Math.PI, 1 - Math.exp(-dt * 12));
     }
-    pointing = !reflection && pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
+    pointing = !reflection && !sling.active && pointWanted && !swinging && !climbing && !combat.active && moveId === MOVE.NONE;
     if (pointing && hSpeed < 3) {
       // square up to whoever we are pointing at
       facing = lerpAngle(facing, pointYaw(pos, pointTarget, pointTwo ? pointTarget2 : null, facing), 1 - Math.exp(-dt * 10));
@@ -3019,6 +3052,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       groundDist,
       point: pointing ? pointTarget : null,
       point2: pointing && pointTwo ? pointTarget2 : null,
+      sling: sling.active ? { a: sling.anchors[0], b: sling.anchors[1], load: sling.load } : null,
       attack: atkState,
       jump: jumpState,
       move: moveId,
@@ -3036,6 +3070,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     skin.update(dt);
     root.updateMatrixWorld(true);
     swing.render(dt);
+    sling.render(dt);
     attackVfx.update(dt, {
       rootPos: pos,
       facing,
@@ -3648,6 +3683,8 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     const lz = THREE.MathUtils.clamp(vel.z * la, -5, 5);
     lead.x += (lx - lead.x) * kl; lead.y += (ly - lead.y) * kl; lead.z += (lz - lead.z) * kl;
 
+    const whipTurn = swing.takeWhipTurn();
+    if (mouseIdleT > 0.12 && cameraMotion) lineCamRem += whipTurn; // look into the new street
     let wantSwingPull = 0;
     let wantSwingDrop = 0;
     let wantSwingSide = 0;
@@ -3824,6 +3861,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
     abilities,
     respawn,
     swing,
+    sling,
     combat,
     jump: jumpCtrl,
     resources,
@@ -3839,6 +3877,7 @@ export function createPlayer(scene, camera, domElement, { colliders = [], poles 
       recoil = isPull ? 0.4 : 1;
       recoilSide = Math.tanh((impulse.x * Math.cos(facing) - impulse.z * Math.sin(facing)) / 9);
       if (swing.active) swing.cancel(ctx);
+      sling.cancel(vel);
       cancelMoves();
       vel.x = (isPull ? 0 : vel.x * 0.35) + (impulse.x || 0);
       vel.y = Math.max(vel.y * 0.25, impulse.y || 0);

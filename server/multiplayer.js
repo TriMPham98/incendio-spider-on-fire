@@ -64,6 +64,10 @@ function sanitizeState(raw) {
       }
     }
   }
+  if (typeof raw.sl === 'number' && !swinging) { // loading a ground slingshot: how far, and where its webs hold
+    state.sl = Math.max(0, Math.min(1, finite(raw.sl, 0)));
+    for (const k of ['lax', 'lay', 'laz', 'lbx', 'lby', 'lbz']) state[k] = finite(raw[k], state[k[2]]);
+  }
   if (swinging) {
     state.sh = raw.sh === 0 ? 0 : 1;
     state.pm = Boolean(raw.pm);

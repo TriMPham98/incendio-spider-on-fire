@@ -280,6 +280,8 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
   const anchor = new THREE.Vector3();
   const finalAnchor = new THREE.Vector3();
 
+  const sling = { a: new THREE.Vector3(), b: new THREE.Vector3(), load: 0 };
+  let slinging = false;
   let hasState = false;
   let look = null;
   const _look = new THREE.Vector3();
@@ -368,6 +370,12 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
     tension = s.tn || 0;
     wrapped = Boolean(s.wr);
     pointing = Boolean(s.pt);
+    slinging = typeof s.sl === 'number' && !swinging;
+    if (slinging) {
+      sling.load = s.sl;
+      sling.a.set(s.lax, s.lay, s.laz);
+      sling.b.set(s.lbx, s.lby, s.lbz);
+    }
     pointTargetId = pointing && typeof s.pi === 'string' && s.pi.length > 0 ? s.pi : null;
     if (pointing) pointGoal.set(s.px ?? s.x, s.py ?? s.y + 1.3, s.pz ?? s.z);
     pointTwo = pointing && typeof s.p2x === 'number';
@@ -619,6 +627,7 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
         time,
         point: activePoint,
         point2: activePoint && pointTwo ? pointTarget2 : null,
+        sling: slinging ? sling : null,
         attack: atkState,
         jump: jumpState,
         move: moveId,
@@ -704,6 +713,15 @@ export function createRemotePlayer(scene, { id, slot = 0, name = 'Player', chara
           strand2.setVisible(false);
         }
       }
+    } else if (slinging) {
+      extend = 1;
+      wrapped = false;
+      tension = sling.load;
+      anchor.copy(finalAnchor.copy(sling.a));
+      updateStrand(rig.gauntlets[0], strand1, path, 0, 0);
+      anchor.copy(finalAnchor.copy(sling.b));
+      updateStrand(rig.gauntlets[1], strand2, path2, 1.8, 3.1);
+      extend = 0;
     } else {
       strand1.setVisible(false);
       strand2.setVisible(false);

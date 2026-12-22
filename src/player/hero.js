@@ -578,7 +578,7 @@ export function animate(rig, dt, s) {
       const rightAhead = legR.pivot.rotation.x < legL.pivot.rotation.x;
       rig._phase = (rightAhead ? Math.PI : 0) - STRIKE;
     }
-    rig._phase += dt * cadence;
+    rig._phase += s.sling ? -dt * cadence : dt * cadence; // hauling the slingshot he walks backwards
   }
   rig._running = running;
   if (dt > 0) {
@@ -2085,6 +2085,20 @@ export function animate(rig, dt, s) {
     headX -= 0.05;
   }
 
+  // ---- ground slingshot: a web in each hand, leaning back against them as they load
+  if (s.sling && !atkSpec) {
+    aimL = aimR = true; // box armL = model right hand
+    aimTargetL = s.sling.a; aimTargetR = s.sling.b;
+    const load = s.sling.load;
+    lFore = rFore = -0.1 - 0.3 * load;
+    lHand = rHand = -0.1;
+    lean -= 0.12 + 0.3 * load;
+    bob -= 0.05 + 0.13 * load;
+    lKnee += 0.35 * load; rKnee += 0.35 * load;
+    lLeg -= 0.3 * load; rLeg -= 0.3 * load;
+    headX += 0.1 + 0.2 * load;
+  }
+
   // ---- whole-body orientation: pitch (tilt + flip + attack pitch) and roll about the body centre
   const posed = Boolean(atkSpec || jumpSpec || streetMove);
   const zipPose = Boolean(zipArm);
@@ -2485,7 +2499,7 @@ function updateContact(rig, dt, s, p) {
       ? (s.attack.u ?? 0) < (p.atkSpec.pullPeak ?? 0.42)
       : p.jumpSpec
         ? (s.jump?.u ?? 0) < 0.12
-        : (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
+        : !s.sling && (latched === false || (latched === undefined && (s.swingAge ?? 1) < 0.16));
     const grip = s.point && !p.atkSpec ? 'point' : cast ? castShape : 'grip';
     if (p.aimL) hl.shape = grip;
     if (p.aimR) hr.shape = grip;
